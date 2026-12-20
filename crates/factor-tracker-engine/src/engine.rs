@@ -39,6 +39,7 @@ use crate::diagnostics::{
 };
 use crate::error::{EngineError, EngineResult};
 use crate::geometry::{inverse, Box3DShape, Calibration, ProjectedBox};
+use crate::health::{FrameHealth, HealthConfig, HealthMonitor, ScanFacts};
 use crate::input::{CameraBatch, EngineBatch, LidarBatch};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
 use crate::reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig};
@@ -94,6 +95,16 @@ pub struct EngineConfig {
     /// ([`TrackOutput::confidence`]), in `(0, 1]`; 1 keeps only the newest
     /// detection's score.
     pub confidence_alpha: f64,
+    /// Thresholds of the per-frame health ([`crate::health`]).
+    pub health: HealthConfig,
+    /// When a batch's event time is this much (ns) older than the last
+    /// processed one, the timeline is taken to have restarted (a log replayed
+    /// from the start, a simulator reset, a clock jump): the batches still
+    /// buffered are processed, every track is dropped and tracking restarts
+    /// at the new time, with new ids. Smaller jumps are late batches and are
+    /// dropped. `None` drops every late batch, so a restarted timeline is
+    /// never tracked again.
+    pub reset_on_time_jump_ns: Option<i64>,
 }
 
 impl Default for EngineConfig {
@@ -118,6 +129,8 @@ impl Default for EngineConfig {
             // Tuned on half of the KITTI tracking validation split; see
             // docs/evaluation.md ("Track confidence").
             confidence_alpha: 0.3,
+            health: HealthConfig::default(),
+            reset_on_time_jump_ns: Some(2_000_000_000),
         }
     }
 }
@@ -144,6 +157,14 @@ impl EngineConfig {
         }
         if !(self.confidence_alpha > 0.0 && self.confidence_alpha <= 1.0) {
             return Err(EngineError::config("confidence_alpha must be in (0, 1]"));
+        }
+        self.health.validate()?;
+        if let Some(jump) = self.reset_on_time_jump_ns {
+            if jump <= self.reorder.window_ns.max(0) {
+                return Err(EngineError::config(
+                    "reset_on_time_jump_ns must be larger than the reorder window",
+                ));
+            }
         }
         Ok(())
     }
@@ -188,6 +209,77 @@ pub struct TrackOutput {
     /// for tracks without a detection score (the factor-graph refiner).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
+    /// Moving average of the normalized innovation squared of the track's
+    /// updates (expectation 3 for a consistent filter); see
+    /// `Track3DSnapshot::nis_average`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nis_average: Option<f64>,
+    /// Standard deviations and the horizontal 95 % ellipse derived from
+    /// `covariance`, for consumers that do not want the full matrix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertainty: Option<TrackUncertainty>,
+}
+
+/// Summary of a track's covariance ([`TrackOutput::uncertainty`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackUncertainty {
+    /// Standard deviation of `[x, y, z]` (m).
+    pub position_std: Vec<f64>,
+    /// Standard deviation of `[vx, vy, vz]` (m/s).
+    pub velocity_std: Vec<f64>,
+    /// Horizontal position ellipse holding the object with 95 % probability
+    /// (chi-square, 2 degrees of freedom): semi-axes (m) and the major
+    /// axis's angle from the x axis (rad, in `(-pi/2, pi/2]`).
+    pub position_ellipse_95: PositionEllipse,
+}
+
+/// A horizontal ellipse ([`TrackUncertainty::position_ellipse_95`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PositionEllipse {
+    /// Semi-major axis (m).
+    pub semi_major_m: f64,
+    /// Semi-minor axis (m).
+    pub semi_minor_m: f64,
+    /// Angle of the major axis from the x axis (rad).
+    pub yaw_rad: f64,
+}
+
+/// 0.95 quantile of the chi-square distribution with 2 degrees of freedom.
+const CHI2_2DOF_95: f64 = 5.991_464_547_107_979;
+
+impl TrackUncertainty {
+    /// Derives the summary from a row-major `6x6` covariance; `None` when it
+    /// is malformed.
+    pub fn from_covariance(covariance: &[f64]) -> Option<Self> {
+        if covariance.len() != 36 || !covariance.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let variance = |k: usize| covariance[7 * k].max(0.0);
+        let (a, b, c) = (covariance[0], covariance[1], covariance[7]);
+        // Eigenvalues of [[a, b], [b, c]].
+        let mean = 0.5 * (a + c);
+        let radius = (0.25 * (a - c) * (a - c) + b * b).sqrt();
+        let major = (mean + radius).max(0.0);
+        let minor = (mean - radius).max(0.0);
+        let yaw = 0.5 * (2.0 * b).atan2(a - c);
+        Some(TrackUncertainty {
+            position_std: (0..3).map(|k| variance(k).sqrt()).collect(),
+            velocity_std: (3..6).map(|k| variance(k).sqrt()).collect(),
+            position_ellipse_95: PositionEllipse {
+                semi_major_m: (CHI2_2DOF_95 * major).sqrt(),
+                semi_minor_m: (CHI2_2DOF_95 * minor).sqrt(),
+                yaw_rad: yaw,
+            },
+        })
+    }
+}
+
+impl TrackOutput {
+    /// Recomputes [`TrackOutput::uncertainty`] from the covariance, after
+    /// the covariance changed (smoothing, refinement).
+    pub fn refresh_uncertainty(&mut self) {
+        self.uncertainty = TrackUncertainty::from_covariance(&self.covariance);
+    }
 }
 
 /// Association summary for one LiDAR observation.
@@ -228,6 +320,18 @@ pub struct LidarFrameOutput {
     /// ([`crate::smoother::FixedLagSmoother`]); the frame is emitted late.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub smoothed: bool,
+    /// Health of the pipeline at this scan ([`crate::health`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<FrameHealth>,
+}
+
+impl LidarFrameOutput {
+    /// Timeline epoch of the frame: the number of timeline resets before it
+    /// (see [`EngineConfig::reset_on_time_jump_ns`]). Frames of different
+    /// epochs must not be smoothed or refined together.
+    pub fn epoch(&self) -> u64 {
+        self.health.as_ref().map_or(0, |health| health.epoch)
+    }
 }
 
 /// One camera association record.
@@ -294,6 +398,7 @@ pub struct CameraAssistedLidarEngine {
     confidence: HashMap<TrackId, f64>,
     buffer: AsyncReorderBuffer,
     pose_corrector: Option<LandmarkPoseCorrector>,
+    health: HealthMonitor,
     counters: EngineCounters,
     log: DiagnosticLog,
     lidar_frames: Vec<LidarFrameOutput>,
@@ -323,6 +428,7 @@ impl CameraAssistedLidarEngine {
             .clone()
             .map(LandmarkPoseCorrector::new)
             .transpose()?;
+        let health = HealthMonitor::new(config.health.clone());
         Ok(CameraAssistedLidarEngine {
             config,
             calibration,
@@ -334,6 +440,7 @@ impl CameraAssistedLidarEngine {
             confidence: HashMap::new(),
             buffer,
             pose_corrector,
+            health,
             counters: EngineCounters::default(),
             log: DiagnosticLog::default(),
             lidar_frames: Vec::new(),
@@ -397,11 +504,64 @@ impl CameraAssistedLidarEngine {
         self.buffer.pending_len()
     }
 
+    /// Removes and returns the diagnostic events logged so far. A
+    /// long-running caller drains them so the bounded log keeps recording.
+    pub fn take_diagnostics(&mut self) -> Vec<DiagnosticEvent> {
+        self.log.take_events()
+    }
+
+    /// Number of timeline resets so far
+    /// ([`EngineConfig::reset_on_time_jump_ns`]).
+    pub fn epoch(&self) -> u64 {
+        self.health.epoch()
+    }
+
+    /// Drops every track and restarts tracking on a new timeline, after
+    /// processing the batches still buffered. Track ids are never reused.
+    /// Called on a backward time jump; a caller may also call it when it
+    /// knows the timeline restarted (for example on a simulator reset).
+    pub fn reset_timeline(&mut self, arrival_time: Timestamp) {
+        for batch in self.buffer.flush() {
+            self.process_isolated(batch, arrival_time);
+        }
+        self.tracker.reset();
+        self.buffer.reset();
+        self.shapes.clear();
+        self.class_evidence.clear();
+        self.last_camera_support.clear();
+        self.confidence.clear();
+        if let Some(config) = self.config.pose_correction.clone() {
+            self.pose_corrector =
+                Some(LandmarkPoseCorrector::new(config).expect("validated at construction"));
+        }
+        self.health.note_reset();
+        self.counters.timeline_resets += 1;
+        self.log.push(DiagnosticEvent {
+            arrival_time,
+            event_time: None,
+            sensor_id: None,
+            code: "timeline_reset",
+            level: DiagnosticLevel::Warn,
+            message: "timeline restarted: all tracks dropped".to_string(),
+        });
+    }
+
     /// Ingests a batch at `arrival_time`. Does not process it.
     pub fn ingest(&mut self, batch: EngineBatch, arrival_time: Timestamp) -> IngestOutcome {
         let event_time = batch.event_time();
         let sensor = batch.sensor_id();
+        if let (Some(jump), Some(last)) = (
+            self.config.reset_on_time_jump_ns,
+            self.buffer.last_released_time(),
+        ) {
+            if last.as_nanos().saturating_sub(event_time.as_nanos()) > jump {
+                self.reset_timeline(arrival_time);
+            }
+        }
         let outcome = self.buffer.ingest(batch, arrival_time);
+        if outcome != IngestOutcome::Queued {
+            self.health.events_mut().dropped_batches += 1;
+        }
         if outcome != IngestOutcome::Queued {
             let (code, message) = match outcome {
                 IngestOutcome::Late => ("late_batch", "batch older than last released event time"),
@@ -424,11 +584,15 @@ impl CameraAssistedLidarEngine {
     /// Releases and processes all batches ready at `arrival_now`.
     ///
     /// Returns the number of batches processed.
+    ///
+    /// A batch that cannot be processed (invalid content, a numerical
+    /// failure) is skipped and logged (`batch_failed`); it never stops the
+    /// batches after it, and the tracker state is left as before it.
     pub fn poll(&mut self, arrival_now: Timestamp) -> EngineResult<usize> {
         let released = self.buffer.poll(arrival_now);
         let count = released.len();
         for batch in released {
-            self.process_batch(batch, arrival_now)?;
+            self.process_isolated(batch, arrival_now);
         }
         Ok(count)
     }
@@ -438,9 +602,27 @@ impl CameraAssistedLidarEngine {
         let released = self.buffer.flush();
         let count = released.len();
         for batch in released {
-            self.process_batch(batch, Timestamp::from_nanos(i64::MAX))?;
+            self.process_isolated(batch, Timestamp::from_nanos(i64::MAX));
         }
         Ok(count)
+    }
+
+    /// Processes one batch; a failure is logged and counted, not returned.
+    fn process_isolated(&mut self, batch: EngineBatch, arrival_time: Timestamp) {
+        let event_time = batch.event_time();
+        let sensor = batch.sensor_id();
+        if let Err(error) = self.process_batch(batch, arrival_time) {
+            self.counters.rejected_invalid += 1;
+            self.health.events_mut().rejected_batches += 1;
+            self.log.push(DiagnosticEvent {
+                arrival_time,
+                event_time: Some(event_time),
+                sensor_id: Some(sensor),
+                code: "batch_failed",
+                level: DiagnosticLevel::Warn,
+                message: format!("batch skipped: {error}"),
+            });
+        }
     }
 
     fn process_batch(&mut self, batch: EngineBatch, arrival_time: Timestamp) -> EngineResult<()> {
@@ -468,6 +650,7 @@ impl CameraAssistedLidarEngine {
     fn process_lidar(&mut self, batch: &LidarBatch, arrival_time: Timestamp) -> EngineResult<()> {
         if batch.frame_id != self.calibration.lidar_frame {
             self.counters.rejected_invalid += 1;
+            self.health.events_mut().rejected_batches += 1;
             self.log.push(DiagnosticEvent {
                 arrival_time,
                 event_time: Some(batch.event_time),
@@ -487,6 +670,7 @@ impl CameraAssistedLidarEngine {
                 Ok(transform) => transform,
                 Err(error) => {
                     self.counters.transform_unavailable += 1;
+                    self.health.events_mut().transform_unavailable += 1;
                     self.log.push(DiagnosticEvent {
                         arrival_time,
                         event_time: Some(batch.event_time),
@@ -544,9 +728,19 @@ impl CameraAssistedLidarEngine {
             observations,
         };
 
+        let established_before: Vec<TrackId> = self
+            .tracker
+            .snapshots()
+            .iter()
+            .filter(|s| s.lifecycle != TrackLifecycleState::Tentative)
+            .map(|s| s.track_id)
+            .collect();
         let (snapshots, report) = match self.tracker.process_batch_reported(&core_batch) {
             Ok(value) => value,
             Err(error) => {
+                // The tracker rolled back; the batch is skipped.
+                self.counters.rejected_invalid += 1;
+                self.health.events_mut().rejected_batches += 1;
                 self.log.push(DiagnosticEvent {
                     arrival_time,
                     event_time: Some(batch.event_time),
@@ -555,9 +749,57 @@ impl CameraAssistedLidarEngine {
                     level: DiagnosticLevel::Warn,
                     message: format!("tracker rejected lidar batch: {error}"),
                 });
-                return Err(EngineError::Core(error));
+                return Ok(());
             }
         };
+        for &track_id in &report.failed_track_ids {
+            self.log.push(DiagnosticEvent {
+                arrival_time,
+                event_time: Some(batch.event_time),
+                sensor_id: Some(batch.sensor_id),
+                code: "track_failure",
+                level: DiagnosticLevel::Warn,
+                message: format!("track {track_id} removed after a filter failure"),
+            });
+        }
+        let reacquired = report
+            .associations
+            .iter()
+            .filter(|a| a.outcome == ObservationOutcome::Reacquired)
+            .count() as u64;
+        {
+            let events = self.health.events_mut();
+            events.failed_tracks += report.failed_track_ids.len() as u64;
+            events.speed_clamped_tracks += report.speed_clamped_track_ids.len() as u64;
+            events.reacquired_tracks += reacquired;
+        }
+        self.counters.failed_tracks += report.failed_track_ids.len() as u64;
+        self.counters.speed_clamped_tracks += report.speed_clamped_track_ids.len() as u64;
+        self.counters.reacquired_tracks += reacquired;
+        let updated_established = report
+            .associations
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.outcome,
+                    ObservationOutcome::Updated | ObservationOutcome::Reacquired
+                ) && a
+                    .track_id
+                    .is_some_and(|id| established_before.contains(&id))
+            })
+            .count();
+        let health = self.health.frame(ScanFacts {
+            event_ns: batch.event_time.as_nanos(),
+            latency_ns: (arrival_time.as_nanos() != i64::MAX).then(|| {
+                arrival_time
+                    .as_nanos()
+                    .saturating_sub(batch.event_time.as_nanos())
+            }),
+            detections: batch.detections.len(),
+            established_tracks: established_before.len(),
+            updated_established_tracks: updated_established,
+            scan_nis: report.mean_nis,
+        });
 
         // Attach shape metadata and confidence to updated/spawned tracks.
         for association in &report.associations {
@@ -565,7 +807,9 @@ impl CameraAssistedLidarEngine {
                 continue;
             };
             match association.outcome {
-                ObservationOutcome::Updated | ObservationOutcome::Spawned => {
+                ObservationOutcome::Updated
+                | ObservationOutcome::Spawned
+                | ObservationOutcome::Reacquired => {
                     let detection = &batch.detections[association.observation_index];
                     let log_odds = log_odds(detection.score);
                     let alpha = self.config.confidence_alpha;
@@ -600,6 +844,7 @@ impl CameraAssistedLidarEngine {
                     ObservationOutcome::Updated => "updated",
                     ObservationOutcome::Spawned => "spawned",
                     ObservationOutcome::Unmatched => "unmatched",
+                    ObservationOutcome::Reacquired => "reacquired",
                 }
                 .to_string(),
                 cost: association.cost,
@@ -624,8 +869,8 @@ impl CameraAssistedLidarEngine {
                 .collect(),
             pose_correction,
             smoothed: false,
+            health: Some(health),
         });
-        let _ = report;
         Ok(())
     }
 
@@ -664,6 +909,7 @@ impl CameraAssistedLidarEngine {
             Ok(transform) => transform,
             Err(error) => {
                 self.counters.transform_unavailable += 1;
+                self.health.events_mut().transform_unavailable += 1;
                 self.log.push(DiagnosticEvent {
                     arrival_time,
                     event_time: Some(batch.event_time),
@@ -868,7 +1114,13 @@ impl CameraAssistedLidarEngine {
                         .confidence
                         .get(&snapshot.track_id)
                         .map(|log_odds| 1.0 / (1.0 + (-log_odds).exp())),
+                    nis_average: snapshot.nis_average,
+                    uncertainty: None,
                 }
+            })
+            .map(|mut track| {
+                track.refresh_uncertainty();
+                track
             })
             .collect()
     }

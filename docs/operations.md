@@ -1,0 +1,246 @@
+# Running the tracker on a robot
+
+Accuracy on a benchmark is not enough for a tracker that a robot depends on.
+The pipeline has to tell when its output should not be trusted, report how
+uncertain each track is, and recover by itself when the input breaks. This
+page describes what the engine, `factor-tracker stream` and the ROS 2 node do
+for that. Everything here applies to the 3D LiDAR pipeline
+(`CameraAssistedLidarEngine`).
+
+| Concern | What happens |
+| --- | --- |
+| [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics`. |
+| [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). |
+| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
+
+## Failure detection
+
+### Frame health
+
+Each `lidar_frame` record has a `health` object:
+
+```json
+"health": {
+  "status": "ok",
+  "faults": [],
+  "epoch": 0,
+  "latency_ns": 0,
+  "scan_gap_ns": 100000000,
+  "detections": 3,
+  "established_tracks": 3,
+  "updated_established_tracks": 3,
+  "all_missed_streak": 0,
+  "scan_nis": 0.41,
+  "nis_average": 0.44,
+  "events": {"rejected_batches": 0, "dropped_batches": 0, "transform_unavailable": 0,
+             "failed_tracks": 0, "reacquired_tracks": 0, "speed_clamped_tracks": 0,
+             "timeline_resets": 0}
+}
+```
+
+`status` is the worst status among the faults:
+
+| Fault | Status | Raised when | Typical cause |
+| --- | --- | --- | --- |
+| `scan_gap` | degraded, or failed above 2 s | The event time since the previous scan exceeds 500 ms | The LiDAR or detector stalled, or scans were dropped |
+| `high_latency` | degraded | Arrival time minus event time exceeds 500 ms | The detector is too slow, so the output is stale |
+| `all_tracks_missed` | degraded | For 3 scans in a row, none of 2 or more established tracks got a detection | Detector dropout, or an ego-pose jump that moved every detection |
+| `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
+| `batch_rejected` | degraded | A batch was invalid and skipped | Non-finite values, a covariance that is not positive definite, a wrong frame |
+| `batches_dropped` | degraded | Batches were late, duplicated, or overflowed the reorder buffer | Network jitter, or a reorder window that is too small |
+| `transform_unavailable` | degraded | A batch had no pose or transform | Missing odometry |
+| `track_failure` | degraded | A track's filter failed numerically and was removed | Extreme inputs |
+| `timeline_reset` | degraded | Tracking restarted after a backward time jump | See [timeline resets](#timeline-resets) |
+
+Event faults (`batch_rejected` and the rows after it) appear on the next
+frame after the event and are cleared after that frame. `events` counts what
+happened since the previous frame. The thresholds are fields of
+`EngineConfig::health` (`HealthConfig`). In the CLI, set them with
+`--health-max-scan-gap-ms`, `--health-max-latency-ms` and `--health-max-nis`.
+Faults describe the pipeline; they never change the tracking.
+
+On the GrandTour ETH-2 benchmark (`benchmarks/grandtour_eth2`, 201 scans),
+all 201 frames are `ok`.
+
+### Silent input
+
+When the detector process dies, no scan reaches the engine, so the engine
+produces no frame that could carry a fault. With `stream --input-timeout-ms N`,
+the stream writes a `health` record whenever no input line has arrived for N
+ms of wall-clock time, and repeats it every N ms until input resumes:
+
+```json
+{"type":"health","status":"failed","faults":["input_timeout"],
+ "since_last_input_ns":1000412000,"last_event_ns":1727776472000417024,"epoch":0}
+```
+
+The ROS 2 node runs the same check with the ROS clock (`input_timeout`,
+default 1 s).
+
+### Diagnostic events
+
+The engine logs every skipped or dropped batch, timeline reset and track
+failure with a code and a message. `stream` prints the warnings to stderr.
+With `--emit-diagnostics`, it also writes them as records:
+
+```json
+{"type":"diagnostic","arrival_ns":500000000,"event_ns":500000000,"sensor_id":1,
+ "code":"core_rejected","level":"warn","message":"tracker rejected lidar batch: ..."}
+```
+
+A long-running caller of the Rust API drains them with
+`CameraAssistedLidarEngine::take_diagnostics`, so the bounded log keeps
+recording.
+
+### ROS 2 `/diagnostics`
+
+The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
+`factor_tracker_node: tracking`. Its level is the worst of these sources:
+
+- The latest frame health: `ok` → OK, `degraded` → WARN, `failed` → ERROR.
+  The fault codes appear in the message; latency, scan gap, NIS and nonzero
+  event counts appear in the values.
+- "engine process not running" → ERROR.
+- "no detections for X s" → ERROR, after `input_timeout`.
+- STALE before the first frame.
+
+## Uncertainty output
+
+Each track in a `lidar_frame` carries:
+
+| Field | Content |
+| --- | --- |
+| `covariance` | Row-major 6x6 covariance of `[x, y, z, vx, vy, vz]` (m², m²/s², with the position-velocity cross terms) |
+| `uncertainty.position_std`, `uncertainty.velocity_std` | Per-axis standard deviations (m, m/s) |
+| `uncertainty.position_ellipse_95` | Horizontal ellipse that holds the object with 95 % probability: `semi_major_m`, `semi_minor_m` and `yaw_rad` (major axis from the x axis) |
+| `nis_average` | Moving average (weight 0.2) of the track's normalized innovation squared |
+| `prediction_only`, `age_since_spatial_update_ns` | Whether the estimate is a prediction, and how old its last LiDAR evidence is |
+
+The covariance keeps growing while a track coasts, so the ellipse of an
+occluded person widens with time. Smoothed frames (`--smooth-lag`) and refined
+frames (`--fgo-lag`) recompute `uncertainty` from their own covariance. The
+ROS 2 node publishes the position and velocity blocks in
+`ObjectWithCovariance` (`pose.covariance`, `twist.covariance`; ROS has no
+field for the cross terms) and draws the 95 % ellipse in `tracks/markers`
+(namespace `covariance`).
+
+### Is the covariance right?
+
+A covariance is only useful if it matches the actual errors. The normalized
+innovation squared (NIS) checks this online, without ground truth. For each
+associated detection, NIS is the squared Mahalanobis distance of the
+detection from the track's prediction, under the predicted covariance plus
+the detection's covariance. For a consistent filter its mean equals the
+measurement dimension, 3:
+
+- **Well above 3**: the errors are larger than the filter assumes. The
+  reported covariance is overconfident. Raise the detection covariance or
+  `--accel-spectral-density`. Health raises `filter_inconsistent` above 12.
+- **Well below 3**: the reported covariance is conservative. This is safe
+  for a planner but makes the Mahalanobis gate loose.
+
+On GrandTour ETH-2 with the ROS 2 node's settings, `nis_average` is about
+0.26: the detections scatter around the tracks' predictions much less than
+the 0.2 m standard deviation they are given. A smaller detection covariance
+would tighten every reported covariance. The labels there are the detector's
+own boxes, so they cannot confirm the detector's true error; check that
+against independent positions before you change the covariance.
+
+## Recovery
+
+### Invalid input
+
+A batch that cannot be processed (non-finite values, a covariance that is not
+positive definite, a wrong frame, a numerical failure) is skipped. The
+tracker state rolls back to what it was before the batch, the event is
+logged, and the batches after it are processed as usual. Earlier versions
+stopped `stream` with an error. Lines that are not valid JSON are skipped
+with a message on stderr.
+
+### Track failure isolation
+
+If one track's Kalman prediction or update fails, or produces non-finite
+values, only that track is removed (`BatchReport3D::failed_track_ids`, fault
+`track_failure`). The other tracks are updated from the same batch, and the
+failed track's detection may start a new track. Before this change, the
+whole batch was rejected and the same broken track could block every
+following batch.
+
+### Timeline resets
+
+A batch whose event time is more than `reset_on_time_jump_ns` (default 2 s,
+`--reset-on-time-jump-ms`, 0 disables) older than the last processed batch
+means the timeline restarted. This happens when a log is replayed from the
+start, a simulator resets, or a sensor clock jumps. The engine then:
+
+1. Processes the batches still buffered.
+2. Drops every track, forgets the timeline and sequence numbers, and
+   restarts the pose corrector.
+3. Tracks the new timeline from that batch.
+
+Track ids continue from the previous timeline and are never reused.
+`health.epoch` counts the resets, and the first frame after a reset carries
+`timeline_reset`. `stream` drains `--smooth-lag` and `--fgo-lag` at the
+boundary, so frames of two timelines are never smoothed or re-associated
+together. Smaller backward jumps are late batches; they are dropped and
+counted as before.
+
+A spurious forward jump also recovers: after one batch stamped far in the
+future, every correct batch looks too old, so the first one triggers a reset.
+
+Duplicate detection in the reorder buffer forgets keys 10 s of event time
+after release, so a process can run for days without its memory growing.
+
+### Re-acquiring lost tracks (opt-in)
+
+When a person is occluded, the constant-velocity prediction keeps moving, but
+the person often stops or turns. When they reappear outside the association
+gate, they get a new id. With `--reacquire` (`Cartesian3DTrackerConfig::reacquisition`),
+a second, conservative stage runs after the normal assignment:
+
+- **Eligible tracks**: confirmed or lost tracks that got no detection in
+  this scan and have been unobserved for at least 0.2 s.
+- **Eligible detections**: those left over after the normal assignment that
+  score high enough to start a track and are not next to a confirmed track
+  updated in this scan (`--min-birth-distance-m`), because such a detection
+  is likely a second box on that track's object.
+- **Search radius**: 1 m, growing by `--reacquire-growth-mps` (default 1 m/s)
+  per second of coasting, up to `--reacquire-max-distance-m` (default 3 m).
+  The radius is measured from the prediction and from the last sighting, and
+  the nearer of the two counts.
+- **Assignment**: a Hungarian assignment on the horizontal distance. Class
+  and appearance gates still apply.
+
+A re-acquired track keeps its id and is re-initialized at the detection. The
+velocity is the mean velocity since the last sighting, or the measured
+velocity with `--velocity-std`, with the initial velocity variance. The
+association outcome is `reacquired`.
+
+This stage never takes a detection from a track that matched normally, but it
+can give a reappearing person the id of a different lost person. On GrandTour
+ETH-2 it re-acquired 13 times. Only 2 of those detections are labelled (the
+labels cover 8 m around the robot): 1 was right and 1 was wrong. ID switches
+went from 21 to 22, or 19 with `--reacquire-growth-mps 0.5
+--reacquire-max-distance-m 2`. That is too little evidence to turn it on by
+default. Evaluate it on your own data first; the outcome in the output
+makes every re-acquisition auditable.
+
+### Implausible velocities
+
+After a wrong association, a track can get a velocity no person reaches, and
+then drift away from its object. With `--max-speed-mps V`, a horizontal speed
+above V is scaled down to V. The velocity variance is raised to at least the
+initial velocity variance, and the velocity's correlation with the position
+is dropped, so the next detections pull the track back. The fault list does not include it; it
+is counted in `events.speed_clamped_tracks`. The ROS 2 node sets 4 m/s by
+default. On GrandTour ETH-2 it never triggers, even at 3 m/s.
+
+### Engine process supervision (ROS 2)
+
+The node runs `factor-tracker stream` as a child process. If the process
+exits, the node logs the exit code and restarts it after 0.5 s, doubling the
+delay for each consecutive failure up to 10 s (`restart_engine`, default
+true). While it is down, `/diagnostics` reports ERROR, and detections are
+dropped. The new process starts with no tracks. Its ids are shifted past
+every id published before, so a downstream consumer never sees an old id
+reused for a new person.

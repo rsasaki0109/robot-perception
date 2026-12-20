@@ -215,9 +215,17 @@ estimation always uses event time; arrival time only drives buffering.
 - `flush` releases everything in event-time order; the tracker's internal time
   is never advanced for display reasons.
 
+- A batch more than `reset_on_time_jump_ns` (default 2 s) older than the last
+  released one restarts the timeline instead of being dropped as late
+  (`docs/operations.md`).
+- Duplicate keys are remembered for 10 s of event time after release, so the
+  buffer's memory stays bounded in a long-running process.
+
 Counters: `accepted`, `reordered`, `late`, `duplicate`, `overflow`, `flushed`
 (reorder) and `transform_unavailable`, `association_rejected`,
-`camera_matches`, `camera_unmatched`, `rejected_invalid` (engine).
+`camera_matches`, `camera_unmatched`, `rejected_invalid`, `timeline_resets`,
+`failed_tracks`, `reacquired_tracks`, `speed_clamped_tracks` (engine). Each
+LiDAR frame also carries a `health` object; see `docs/operations.md`.
 
 ## Fault injection
 

@@ -72,3 +72,54 @@ def test_tracks_from_output_reports_smoothed_frames():
     assert convert.tracks_from_output(line)["smoothed"] is False
     line = json.dumps({"type": "lidar_frame", "timestamp_ns": 5, "tracks": [], "smoothed": True})
     assert convert.tracks_from_output(line)["smoothed"] is True
+
+
+def test_tracks_carry_the_95_percent_ellipse_and_health():
+    covariance = [0.0] * 36
+    covariance[0], covariance[7] = 4.0, 1.0
+    track = {"track_id": 1, "lifecycle": "confirmed", "state_timestamp_ns": 5, "position": [0, 0, 0],
+             "velocity": [0, 0, 0], "covariance": covariance, "class_label": None, "prediction_only": False}
+    health = {"status": "ok", "faults": []}
+    frame = convert.tracks_from_output(json.dumps(
+        {"type": "lidar_frame", "timestamp_ns": 5, "tracks": [track], "health": health}))
+    major, minor, yaw = frame["tracks"][0]["ellipse_95"]
+    assert abs(major - math.sqrt(5.991464547107979 * 4.0)) < 1e-9
+    assert abs(minor - math.sqrt(5.991464547107979)) < 1e-9 and abs(yaw) < 1e-12
+    assert frame["health"] == health
+    # The engine's own summary wins when present.
+    track["uncertainty"] = {"position_ellipse_95": {"semi_major_m": 3.0, "semi_minor_m": 2.0, "yaw_rad": 0.5}}
+    frame = convert.tracks_from_output(json.dumps({"type": "lidar_frame", "timestamp_ns": 5, "tracks": [track]}))
+    assert frame["tracks"][0]["ellipse_95"] == (3.0, 2.0, 0.5)
+    assert frame["health"] is None
+
+
+def test_ellipse_of_a_correlated_covariance_points_along_the_diagonal():
+    major, minor, yaw = convert.ellipse_95(1.0, 0.9, 1.0)
+    assert abs(yaw - math.pi / 4) < 1e-12 and major > minor
+
+
+def test_diagnostic_status_combines_engine_health_and_node_problems():
+    level, message, values = convert.diagnostic_status(
+        {"status": "degraded", "faults": ["scan_gap"], "epoch": 0, "scan_gap_ns": 800_000_000,
+         "latency_ns": None, "nis_average": 2.5, "events": {"rejected_batches": 0, "dropped_batches": 2}})
+    assert level == convert.DIAGNOSTIC_WARN and message == "scan_gap"
+    assert ("scan_gap_ms", "800.0") in values and ("dropped_batches", "2") in values
+    assert all(key != "rejected_batches" for key, _ in values)
+    level, message, _ = convert.diagnostic_status(
+        {"status": "ok", "faults": []}, [(convert.DIAGNOSTIC_ERROR, "no detections for 2.0 s")])
+    assert level == convert.DIAGNOSTIC_ERROR and message == "no detections for 2.0 s"
+    assert convert.diagnostic_status(None)[0] == convert.DIAGNOSTIC_STALE
+    assert convert.diagnostic_status({"status": "failed", "faults": ["input_timeout"]})[0] == convert.DIAGNOSTIC_ERROR
+
+
+def test_ids_stay_unique_across_engine_restarts():
+    remap = convert.IdRemapper()
+    assert [remap(1), remap(2), remap(7)] == [1, 2, 7]
+    remap.engine_restarted()
+    assert remap(1) == 8 and remap(3) == 10
+    remap.engine_restarted()
+    assert remap(1) == 11
+
+
+def test_restart_delay_backs_off():
+    assert [convert.restart_delay(n) for n in (1, 2, 3, 10)] == [0.5, 1.0, 2.0, 10.0]

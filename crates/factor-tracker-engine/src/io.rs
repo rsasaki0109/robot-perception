@@ -159,6 +159,9 @@ pub enum TruthRecord {
 /// An engine output record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+// Records are written or read one at a time; boxing the frame would only
+// complicate every match.
+#[allow(clippy::large_enum_variant)]
 pub enum EngineOutputRecord {
     /// A processed LiDAR frame.
     #[serde(rename = "lidar_frame")]
@@ -166,6 +169,63 @@ pub enum EngineOutputRecord {
     /// A processed camera frame.
     #[serde(rename = "camera_frame")]
     Camera(CameraFrameOutput),
+    /// A diagnostic event (`stream --emit-diagnostics`).
+    #[serde(rename = "diagnostic")]
+    Diagnostic(DiagnosticRecord),
+    /// Pipeline health written without a LiDAR frame: by `stream
+    /// --input-timeout-ms` when no input arrived in time.
+    #[serde(rename = "health")]
+    Health(StandaloneHealth),
+}
+
+/// A diagnostic event as an output record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticRecord {
+    /// Arrival time of the event (ns).
+    pub arrival_ns: i64,
+    /// Event time of the batch concerned (ns), if any.
+    pub event_ns: Option<i64>,
+    /// Sensor concerned, if any.
+    pub sensor_id: Option<u32>,
+    /// Machine-readable code.
+    pub code: String,
+    /// `info` or `warn`.
+    pub level: String,
+    /// Human-readable message.
+    pub message: String,
+}
+
+impl From<&crate::diagnostics::DiagnosticEvent> for DiagnosticRecord {
+    fn from(event: &crate::diagnostics::DiagnosticEvent) -> Self {
+        DiagnosticRecord {
+            arrival_ns: event.arrival_time.as_nanos(),
+            event_ns: event.event_time.map(|t| t.as_nanos()),
+            sensor_id: event.sensor_id.map(|s| s.value()),
+            code: event.code.to_string(),
+            level: match event.level {
+                crate::diagnostics::DiagnosticLevel::Info => "info",
+                crate::diagnostics::DiagnosticLevel::Warn => "warn",
+            }
+            .to_string(),
+            message: event.message.clone(),
+        }
+    }
+}
+
+/// Pipeline health without a frame ([`EngineOutputRecord::Health`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StandaloneHealth {
+    /// Status (`failed` for an input timeout).
+    pub status: crate::health::HealthStatus,
+    /// Fault codes, e.g. `input_timeout`.
+    pub faults: Vec<String>,
+    /// Wall-clock time since the last input line (ns).
+    pub since_last_input_ns: i64,
+    /// Event time of the last processed LiDAR frame (ns), if any. The
+    /// tracks of that frame are this old plus `since_last_input_ns`.
+    pub last_event_ns: Option<i64>,
+    /// Timeline epoch.
+    pub epoch: u64,
 }
 
 fn check_version(version: u32) -> EngineResult<()> {
@@ -441,6 +501,8 @@ impl EngineOutputRecord {
         match self {
             EngineOutputRecord::Lidar(frame) => frame.timestamp_ns,
             EngineOutputRecord::Camera(frame) => frame.timestamp_ns,
+            EngineOutputRecord::Diagnostic(record) => record.event_ns.unwrap_or(record.arrival_ns),
+            EngineOutputRecord::Health(health) => health.last_event_ns.unwrap_or(0),
         }
     }
 }

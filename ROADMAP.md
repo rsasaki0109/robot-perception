@@ -86,6 +86,14 @@ each group.
   0.628 -> 0.636 on CODa, and robust to 1° / 0.1 m pose noise; on clean
   poses it costs up to 0.01 HOTA. The ROS 2 node sends `landmark_classes`
   as landmarks. Next: a gate that leaves good poses alone.
+- Operational robustness (`docs/operations.md`): per-frame health with fault
+  codes, a per-track covariance summary (standard deviations, 95 % ellipse)
+  and NIS consistency check, invalid batches and numerically broken tracks
+  isolated instead of stopping the stream, timeline resets on backward time
+  jumps, an input watchdog in `stream`, `/diagnostics` and engine restart in
+  the ROS 2 node, a speed bound, and opt-in re-acquisition of lost tracks.
+  Next: score re-acquisition on CODa (on GrandTour ETH-2 the evidence is
+  two labelled events), and an adaptive noise model driven by the NIS.
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.

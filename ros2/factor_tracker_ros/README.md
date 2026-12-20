@@ -10,8 +10,12 @@ process); the node only converts messages and applies TF.
 | --- | --- | --- |
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
-| out | `tracks/markers` | `visualization_msgs/MarkerArray` (body, velocity arrow, ID) |
+| out | `tracks/markers` | `visualization_msgs/MarkerArray` (body, velocity arrow, ID, 95 % position ellipse) |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the engine's per-frame health (`ok` / `degraded` / `failed` with fault codes), engine process down, no detections for `input_timeout` |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
+
+Failure detection, the uncertainty output and the recovery behaviour are
+described in [`docs/operations.md`](../../docs/operations.md).
 
 Each detection is placed at its box centre and transformed into
 `tracking_frame` (default `odom`) with TF at the array's stamp, so the robot's
@@ -51,6 +55,11 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `default_position_std` | `0.15` | position std (m) when the detection carries no covariance |
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
 | `tf_timeout` | `0.1` | seconds an array may wait for its transform |
+| `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |
+| `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
+| `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
+| `reacquire` | `false` | re-acquire lost tracks with their id within a growing radius (opt-in; `docs/operations.md`) |
+| `diagnostics_hardware_id` | `factor_tracker` | `hardware_id` of the diagnostic status |
 
 ## Tests
 

@@ -26,6 +26,17 @@ fn read_lines(path: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Removes `health.latency_ns`, which depends on when a batch was processed
+/// (a replay holds batches for its reorder window, a stream does not).
+fn without_latency(mut records: Vec<Value>) -> Vec<Value> {
+    for record in &mut records {
+        if let Some(health) = record.get_mut("health").and_then(Value::as_object_mut) {
+            health.remove("latency_ns");
+        }
+    }
+    records
+}
+
 #[test]
 fn demo_writes_all_outputs() {
     let dir = temp_dir("demo");
@@ -308,7 +319,7 @@ fn stream_with_fgo_lag_matches_replay_with_fgo_lag() {
         .collect();
     let expected = read_lines(&replayed);
     assert_eq!(streamed.len(), expected.len());
-    assert_eq!(streamed, expected);
+    assert_eq!(without_latency(streamed), without_latency(expected));
 }
 
 #[test]
@@ -359,4 +370,160 @@ fn stream_with_smoothing_writes_realtime_and_smoothed_frames() {
         };
         assert_eq!(ids(s), ids(p));
     }
+}
+
+fn fixture_inputs(name: &str) -> (PathBuf, Vec<String>) {
+    let dir = temp_dir(name);
+    assert!(cli()
+        .args(["cam-fixture", "--out-dir"])
+        .arg(&dir)
+        .status()
+        .unwrap()
+        .success());
+    let lines = std::fs::read_to_string(dir.join("inputs.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (dir, lines)
+}
+
+fn run_stream(dir: &Path, extra: &[&str], input: &str) -> (Vec<Value>, String) {
+    use std::io::Write;
+    let mut child = cli()
+        .args(["stream", "--mode", "lidar_only", "--setup"])
+        .arg(dir.join("setup.json"))
+        .args(extra)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let records = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (records, String::from_utf8(output.stderr).unwrap())
+}
+
+#[test]
+fn stream_survives_an_invalid_batch_and_reports_it() {
+    let (dir, lines) = fixture_inputs("stream-invalid");
+    let lidar: Vec<&String> = lines.iter().filter(|l| l.contains("lidar_batch")).collect();
+    let mut bad: Value = serde_json::from_str(lidar[5]).unwrap();
+    bad["detections"][0]["covariance"] = serde_json::json!(vec![0.0; 9]);
+    let mut input = String::new();
+    for (k, line) in lidar.iter().enumerate() {
+        if k == 5 {
+            input.push_str(&bad.to_string());
+        } else {
+            input.push_str(line);
+        }
+        input.push('\n');
+    }
+    let (records, stderr) = run_stream(&dir, &["--emit-diagnostics"], &input);
+    let frames: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["type"] == "lidar_frame")
+        .collect();
+    assert_eq!(frames.len(), lidar.len() - 1);
+    assert_eq!(frames[5]["health"]["status"], "degraded");
+    assert_eq!(frames[5]["health"]["faults"][0], "batch_rejected");
+    assert_eq!(frames[6]["health"]["status"], "ok");
+    assert!(records
+        .iter()
+        .any(|r| r["type"] == "diagnostic" && r["code"] == "core_rejected"));
+    assert!(stderr.contains("core_rejected"));
+}
+
+#[test]
+fn stream_restarts_when_the_log_is_replayed_from_the_start() {
+    let (dir, lines) = fixture_inputs("stream-restart");
+    let lidar: Vec<&String> = lines.iter().filter(|l| l.contains("lidar_batch")).collect();
+    let once: String = lidar.iter().map(|l| format!("{l}\n")).collect();
+    let (records, _) = run_stream(&dir, &["--smooth-lag", "3"], &format!("{once}{once}"));
+    let frames: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["type"] == "lidar_frame")
+        .collect();
+    assert_eq!(
+        frames.len(),
+        2 * lidar.len(),
+        "the replayed log is tracked too"
+    );
+    let epochs: Vec<u64> = frames
+        .iter()
+        .map(|f| f["health"]["epoch"].as_u64().unwrap())
+        .collect();
+    assert!(epochs[..lidar.len()].iter().all(|&e| e == 0));
+    assert!(epochs[lidar.len()..].iter().all(|&e| e == 1));
+    // Smoothing never mixes the two timelines: each epoch's times increase.
+    for half in frames.chunks(lidar.len()) {
+        let times: Vec<i64> = half
+            .iter()
+            .map(|f| f["timestamp_ns"].as_i64().unwrap())
+            .collect();
+        assert!(times.windows(2).all(|w| w[0] < w[1]));
+    }
+    let old_ids: std::collections::BTreeSet<u64> = frames[..lidar.len()]
+        .iter()
+        .flat_map(|f| f["tracks"].as_array().unwrap().iter())
+        .map(|t| t["track_id"].as_u64().unwrap())
+        .collect();
+    let new_ids: std::collections::BTreeSet<u64> = frames[lidar.len()..]
+        .iter()
+        .flat_map(|f| f["tracks"].as_array().unwrap().iter())
+        .map(|t| t["track_id"].as_u64().unwrap())
+        .collect();
+    assert!(!new_ids.is_empty());
+    assert!(old_ids.is_disjoint(&new_ids), "ids are never reused");
+}
+
+#[test]
+fn stream_reports_an_input_timeout() {
+    use std::io::{BufRead, BufReader, Write};
+    let (dir, lines) = fixture_inputs("stream-timeout");
+    let mut child = cli()
+        .args([
+            "stream",
+            "--mode",
+            "lidar_only",
+            "--input-timeout-ms",
+            "100",
+            "--setup",
+        ])
+        .arg(dir.join("setup.json"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let first = lines.iter().find(|l| l.contains("lidar_batch")).unwrap();
+    writeln!(stdin, "{first}").unwrap();
+    stdin.flush().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut read = || {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    assert_eq!(read()["type"], "lidar_frame");
+    // Nothing more arrives: a health record follows within the timeout.
+    let health = read();
+    assert_eq!(health["type"], "health");
+    assert_eq!(health["status"], "failed");
+    assert_eq!(health["faults"][0], "input_timeout");
+    assert_eq!(health["last_event_ns"], 0);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }

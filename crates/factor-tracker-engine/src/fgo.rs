@@ -252,6 +252,18 @@ impl FixedLagRefiner {
         out
     }
 
+    /// Emits every frame still in the window ([`FixedLagRefiner::finish`])
+    /// and forgets the tracks, for a new timeline (an engine timeline reset):
+    /// later frames are never associated with earlier ones. Ids continue.
+    pub fn restart(&mut self) -> Vec<LidarFrameOutput> {
+        let out = self.finish();
+        self.tracks.clear();
+        self.clutter.clear();
+        self.engine_owner.clear();
+        self.engine_of.clear();
+        out
+    }
+
     fn position(&self, det: Det) -> &[f64] {
         &self.scans[det.0 - self.first].output.observations[det.1]
     }
@@ -585,12 +597,14 @@ impl FixedLagRefiner {
                 prediction_only: age > 0,
                 position: vec![kf.x[0], kf.x[1], height],
                 velocity: vec![kf.v[0], kf.v[1], 0.0],
-                covariance,
                 class_label: prefix.class_label,
                 class_prior: None,
                 contributing_sensors: sensors.clone(),
                 observation_times_count: prefix.count,
                 confidence: None,
+                nis_average: None,
+                uncertainty: crate::engine::TrackUncertainty::from_covariance(&covariance),
+                covariance,
             });
         }
         let forget = c.forget_after_ns;
@@ -675,6 +689,7 @@ mod tests {
                     unmatched_track_ids: Vec::new(),
                     pose_correction: None,
                     smoothed: false,
+                    health: None,
                 }
             })
             .collect()

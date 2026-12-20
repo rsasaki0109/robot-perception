@@ -50,6 +50,10 @@ For standalone 2D and 3D tracking examples, run `cargo run -p factor-tracker -- 
 - **Ego-pose correction** uses static landmarks supplied by the detector to reduce pose jitter. On the CODa pose-noise test (1° and 0.1 m), held-out HOTA was 0.767 with correction and 0.688 without.
 - **Camera association** projects 3D track boxes into the image. Camera-assisted mode uses the associated detections as class evidence. The 3D position and its covariance are estimated from LiDAR measurements.
 
+## Operating it on a robot
+
+Every output frame carries a health status (`ok` / `degraded` / `failed`, with fault codes such as `scan_gap`, `all_tracks_missed` and `filter_inconsistent`). Every track carries its 6x6 covariance, per-axis standard deviations, a 95 % position ellipse, and a NIS consistency check. An invalid batch, a broken track or a log replayed from the start no longer stops tracking. `stream --input-timeout-ms` reports a silent detector. The ROS 2 node publishes `/diagnostics` and restarts a crashed engine. Optional settings re-acquire lost tracks with their ids and reset implausible velocities. See [`docs/operations.md`](docs/operations.md).
+
 ## Results
 
 ### nuScenes (standard benchmark)
@@ -135,6 +139,7 @@ flowchart TD
 ## Documentation
 
 - [`docs/usage.md`](docs/usage.md): CLI, Rust API, input/output, algorithm overview
+- [`docs/operations.md`](docs/operations.md): failure detection, uncertainty output, recovery
 - [`docs/architecture.md`](docs/architecture.md): design, scope, assumptions, limitations, references
 - [`docs/algorithms.md`](docs/algorithms.md), [`docs/data-format.md`](docs/data-format.md), [`docs/camera-lidar.md`](docs/camera-lidar.md)
 - [`docs/datasets.md`](docs/datasets.md), [`docs/evaluation.md`](docs/evaluation.md), [`docs/detector_training.md`](docs/detector_training.md)

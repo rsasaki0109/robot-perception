@@ -14,7 +14,7 @@
 //! starvation when no new events arrive. Neither mechanism is allowed to
 //! advance the tracker's internal time.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use factor_tracker_core::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,10 @@ struct Pending {
     arrival: Timestamp,
 }
 
+/// How long (event time, ns) a released batch's key is remembered, so a
+/// retransmission is reported as a duplicate rather than as late.
+pub const DUPLICATE_MEMORY_NS: i64 = 10_000_000_000;
+
 /// A bounded reorder buffer for [`EngineBatch`] values.
 #[derive(Debug)]
 pub struct AsyncReorderBuffer {
@@ -105,7 +109,11 @@ pub struct AsyncReorderBuffer {
     pending: BTreeMap<(i64, u8, u32, u64), Pending>,
     max_event_ns: Option<i64>,
     last_released_ns: Option<i64>,
-    seen: HashSet<(u8, u32, u64)>,
+    /// Accepted `(kind, sensor, sequence)` keys with their event time.
+    /// Keys more than [`DUPLICATE_MEMORY_NS`] older than the last released
+    /// event time are forgotten (such a batch is rejected as late anyway), so
+    /// the map stays bounded in a long-running process.
+    seen: HashMap<(u8, u32, u64), i64>,
     counters: ReorderCounters,
 }
 
@@ -127,7 +135,7 @@ impl AsyncReorderBuffer {
             pending: BTreeMap::new(),
             max_event_ns: None,
             last_released_ns: None,
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             counters: ReorderCounters::default(),
         })
     }
@@ -165,7 +173,7 @@ impl AsyncReorderBuffer {
         let sequence = batch.sequence();
         let event_ns = batch.event_time().as_nanos();
 
-        if self.seen.contains(&(rank, sensor, sequence)) {
+        if self.seen.contains_key(&(rank, sensor, sequence)) {
             self.counters.duplicate = self.counters.duplicate.saturating_add(1);
             return IngestOutcome::Duplicate;
         }
@@ -188,7 +196,7 @@ impl AsyncReorderBuffer {
             Some(max) => max.max(event_ns),
             None => event_ns,
         });
-        self.seen.insert((rank, sensor, sequence));
+        self.seen.insert((rank, sensor, sequence), event_ns);
         self.pending.insert(
             (event_ns, rank, sensor, sequence),
             Pending {
@@ -226,7 +234,26 @@ impl AsyncReorderBuffer {
             self.counters.released = self.counters.released.saturating_add(1);
             released.push(released_entry.batch);
         }
+        self.forget_released();
         released
+    }
+
+    /// Drops the duplicate keys of batches released long ago.
+    fn forget_released(&mut self) {
+        if let Some(last) = self.last_released_ns {
+            let horizon = last.saturating_sub(DUPLICATE_MEMORY_NS);
+            self.seen.retain(|_, event_ns| *event_ns >= horizon);
+        }
+    }
+
+    /// Forgets the pending batches and the timeline (the last released time
+    /// and the duplicate keys), keeping the counters. After a reset any event
+    /// time is accepted again.
+    pub fn reset(&mut self) {
+        self.pending.clear();
+        self.max_event_ns = None;
+        self.last_released_ns = None;
+        self.seen.clear();
     }
 
     /// Releases all remaining batches in event-time order.
@@ -242,6 +269,7 @@ impl AsyncReorderBuffer {
             self.counters.released = self.counters.released.saturating_add(1);
             released.push(entry.batch);
         }
+        self.forget_released();
         released
     }
 }

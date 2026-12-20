@@ -140,6 +140,39 @@ struct TrackerArgs {
     /// (real-time) and when it leaves the window (`"smoothed": true`).
     #[arg(long)]
     smooth_realtime: bool,
+    /// Re-acquire tracks that lost their object: a confirmed or lost track
+    /// unobserved for 0.2 s or more may take a leftover detection within a
+    /// radius that grows from 1 m by --reacquire-growth-mps per second of
+    /// coasting, up to --reacquire-max-distance-m, measured from both the
+    /// prediction and the last sighting. The track keeps its id.
+    #[arg(long)]
+    reacquire: bool,
+    /// With --reacquire: growth of the search radius (m/s). Default 1.
+    #[arg(long)]
+    reacquire_growth_mps: Option<f64>,
+    /// With --reacquire: largest search radius (m). Default 3.
+    #[arg(long)]
+    reacquire_max_distance_m: Option<f64>,
+    /// Upper bound on a track's horizontal speed (m/s): a faster estimate
+    /// (usually a wrong association) is scaled down and its velocity
+    /// uncertainty reset. Default: no bound.
+    #[arg(long)]
+    max_speed_mps: Option<f64>,
+    /// A batch this much (ms) older than the last processed one restarts
+    /// tracking (log replayed from the start, simulator reset, clock jump);
+    /// smaller jumps are dropped as late. 0 never restarts. Default 2000.
+    #[arg(long)]
+    reset_on_time_jump_ms: Option<i64>,
+    /// Health: scan gap (ms) above which a frame is degraded. Default 500.
+    #[arg(long)]
+    health_max_scan_gap_ms: Option<i64>,
+    /// Health: arrival delay (ms) above which a frame is degraded. Default 500.
+    #[arg(long)]
+    health_max_latency_ms: Option<i64>,
+    /// Health: moving average of the normalized innovation squared above
+    /// which the filter is flagged inconsistent (3 is ideal). Default 12.
+    #[arg(long)]
+    health_max_nis: Option<f64>,
 }
 
 impl TrackerArgs {
@@ -172,6 +205,14 @@ impl TrackerArgs {
             pose_correction: self.pose_correction,
             smooth_lag: self.smooth_lag,
             smooth_realtime: self.smooth_realtime,
+            reacquire: self.reacquire,
+            reacquire_growth_mps: self.reacquire_growth_mps,
+            reacquire_max_distance_m: self.reacquire_max_distance_m,
+            max_speed_mps: self.max_speed_mps,
+            reset_on_time_jump_ms: self.reset_on_time_jump_ms,
+            health_max_scan_gap_ms: self.health_max_scan_gap_ms,
+            health_max_latency_ms: self.health_max_latency_ms,
+            health_max_nis: self.health_max_nis,
         }
     }
 }
@@ -344,6 +385,16 @@ enum Command {
         /// in-order LiDAR stream; use ~200 ms when camera batches arrive late.
         #[arg(long, default_value_t = 0)]
         reorder_window_ns: i64,
+        /// When no input line arrives for this long (ms, wall clock), write
+        /// a `health` record with status `failed` and fault `input_timeout`,
+        /// and again every this long until input resumes. 0 disables.
+        #[arg(long, default_value_t = 0)]
+        input_timeout_ms: u64,
+        /// Also write the diagnostic events (skipped and late batches,
+        /// resets, track failures) as `diagnostic` records. They always go
+        /// to stderr.
+        #[arg(long)]
+        emit_diagnostics: bool,
         #[command(flatten)]
         tracker: TrackerArgs,
     },
@@ -624,16 +675,22 @@ fn run(cli: Cli) -> CliResult<()> {
             setup,
             mode,
             reorder_window_ns,
+            input_timeout_ms,
+            emit_diagnostics,
             tracker,
         } => {
-            let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             cam::run_stream(
                 &setup,
                 &mode,
-                reorder_window_ns,
+                cam::StreamOptions {
+                    reorder_window_ns,
+                    input_timeout: (input_timeout_ms > 0)
+                        .then(|| std::time::Duration::from_millis(input_timeout_ms)),
+                    emit_diagnostics,
+                },
                 tracker.overrides(),
-                stdin.lock(),
+                std::io::BufReader::new(std::io::stdin()),
                 std::io::BufWriter::new(stdout.lock()),
             )
         }

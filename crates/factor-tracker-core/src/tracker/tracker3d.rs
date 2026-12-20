@@ -126,7 +126,82 @@ pub struct Cartesian3DTrackerConfig {
     /// a track started from it begins with that velocity. `None` ignores
     /// measured velocities.
     pub velocity_measurement_std: Option<f64>,
+    /// Re-acquisition of tracks that lost their object: after the normal
+    /// assignment, a confirmed or lost track that has coasted for a while may
+    /// take a leftover observation outside the normal gate, within a radius
+    /// that grows with the time since its last observation. The track keeps
+    /// its id and is re-initialized at the observation. `None` disables it.
+    pub reacquisition: Option<ReacquisitionConfig>,
+    /// Upper bound on a track's horizontal speed (m/s). A track whose
+    /// estimate exceeds it (usually after a wrong association) gets its
+    /// velocity scaled down to the bound and its velocity covariance reset
+    /// to `initial_velocity_variance`, so it recovers from the next
+    /// observations instead of drifting away. `None` disables the check.
+    pub max_speed_mps: Option<f64>,
 }
+
+/// Parameters of [`Cartesian3DTrackerConfig::reacquisition`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReacquisitionConfig {
+    /// Only tracks unobserved for at least this long (ns) are re-acquired;
+    /// a track that missed a single scan is left to the normal association.
+    pub min_coast_ns: i64,
+    /// Search radius (m, horizontal) at `min_coast_ns`.
+    pub base_distance_m: f64,
+    /// Growth of the search radius (m per second of coasting): how fast the
+    /// object may have moved in a way the motion model did not predict.
+    pub growth_mps: f64,
+    /// Upper bound on the search radius (m).
+    pub max_distance_m: f64,
+}
+
+impl Default for ReacquisitionConfig {
+    fn default() -> Self {
+        ReacquisitionConfig {
+            min_coast_ns: 200_000_000,
+            base_distance_m: 1.0,
+            growth_mps: 1.0,
+            max_distance_m: 3.0,
+        }
+    }
+}
+
+impl ReacquisitionConfig {
+    /// Validates the parameters.
+    pub fn validate(&self) -> Result<(), InputError> {
+        if self.min_coast_ns < 0 {
+            return Err(InputError::InvalidConfig {
+                reason: "reacquisition.min_coast_ns must be >= 0",
+            });
+        }
+        if !self.base_distance_m.is_finite() || self.base_distance_m <= 0.0 {
+            return Err(InputError::InvalidConfig {
+                reason: "reacquisition.base_distance_m must be finite and > 0",
+            });
+        }
+        if !self.growth_mps.is_finite() || self.growth_mps < 0.0 {
+            return Err(InputError::InvalidConfig {
+                reason: "reacquisition.growth_mps must be finite and >= 0",
+            });
+        }
+        if !self.max_distance_m.is_finite() || self.max_distance_m < self.base_distance_m {
+            return Err(InputError::InvalidConfig {
+                reason: "reacquisition.max_distance_m must be finite and >= base_distance_m",
+            });
+        }
+        Ok(())
+    }
+
+    /// Search radius (m) for a track unobserved for `coast_ns`.
+    pub fn radius_m(&self, coast_ns: i64) -> f64 {
+        let extra_s = (coast_ns - self.min_coast_ns).max(0) as f64 / 1.0e9;
+        (self.base_distance_m + self.growth_mps * extra_s).min(self.max_distance_m)
+    }
+}
+
+/// Weight of the newest update in a track's normalized innovation squared
+/// average ([`Track3DSnapshot::nis_average`]).
+pub const NIS_AVERAGE_WEIGHT: f64 = 0.2;
 
 impl Default for Cartesian3DTrackerConfig {
     fn default() -> Self {
@@ -147,6 +222,8 @@ impl Default for Cartesian3DTrackerConfig {
             birth_candidate_radius_m: 0.5,
             birth_candidate_timeout_ns: 300_000_000,
             velocity_measurement_std: None,
+            reacquisition: None,
+            max_speed_mps: None,
         }
     }
 }
@@ -225,6 +302,14 @@ impl Cartesian3DTrackerConfig {
                 reason: "recent_track_window_ns must be > 0",
             });
         }
+        if let Some(reacquisition) = &self.reacquisition {
+            reacquisition.validate()?;
+        }
+        if matches!(self.max_speed_mps, Some(s) if !s.is_finite() || s <= 0.0) {
+            return Err(InputError::InvalidConfig {
+                reason: "max_speed_mps must be finite and > 0",
+            });
+        }
         Ok(())
     }
 }
@@ -263,6 +348,14 @@ pub struct Track3DSnapshot {
     pub state: SVector<f64, 6>,
     /// Full state covariance.
     pub covariance: SMatrix<f64, 6, 6>,
+    /// Moving average (weight [`NIS_AVERAGE_WEIGHT`]) of the normalized
+    /// innovation squared of the track's position updates: the squared
+    /// Mahalanobis distance of each associated observation from the
+    /// prediction. For a consistent filter its expectation is 3 (the
+    /// measurement dimension); a value well above means the covariance is
+    /// too small for the actual errors (the motion or the detector is noisier
+    /// than modelled). `None` before the first update.
+    pub nis_average: Option<f64>,
 }
 
 impl Track3DSnapshot {
@@ -282,6 +375,10 @@ pub enum ObservationOutcome {
     Spawned,
     /// Did not match and did not spawn a track.
     Unmatched,
+    /// Matched a coasting track outside the normal gate
+    /// ([`Cartesian3DTrackerConfig::reacquisition`]); the track was
+    /// re-initialized at the observation and kept its id.
+    Reacquired,
 }
 
 /// Association diagnostic for one observation of a batch.
@@ -310,6 +407,17 @@ pub struct BatchReport3D {
     pub associations: Vec<ObservationAssociation>,
     /// Tracks that were not matched by any observation in this batch.
     pub unmatched_track_ids: Vec<TrackId>,
+    /// Tracks removed because their filter failed numerically (or produced
+    /// non-finite values). The rest of the batch is processed normally.
+    /// Includes failures during [`Cartesian3DTracker::predict_to`] since the
+    /// previous batch.
+    pub failed_track_ids: Vec<TrackId>,
+    /// Tracks whose velocity exceeded
+    /// [`Cartesian3DTrackerConfig::max_speed_mps`] and was reset.
+    pub speed_clamped_track_ids: Vec<TrackId>,
+    /// Mean normalized innovation squared over this batch's updates (see
+    /// [`Track3DSnapshot::nis_average`]); `None` without updates.
+    pub mean_nis: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +433,10 @@ struct Track3D {
     updated_this_batch: bool,
     /// Unit-norm appearance embedding (EMA of associated observations).
     appearance: Option<Vec<f32>>,
+    /// Moving average of the normalized innovation squared.
+    nis_average: Option<f64>,
+    /// Position of the most recent associated observation.
+    last_observed_position: Vector3<f64>,
 }
 
 /// A suppressed birth that may turn out to be a real neighbour.
@@ -431,6 +543,8 @@ pub struct Cartesian3DTracker {
     last_time: Option<Timestamp>,
     last_sequence: BTreeMap<SensorId, u64>,
     birth_candidates: Vec<BirthCandidate>,
+    /// Tracks removed after a filter failure, not yet reported.
+    failed_since_report: Vec<TrackId>,
 }
 
 impl Cartesian3DTracker {
@@ -444,6 +558,7 @@ impl Cartesian3DTracker {
             last_time: None,
             last_sequence: BTreeMap::new(),
             birth_candidates: Vec::new(),
+            failed_since_report: Vec::new(),
         })
     }
 
@@ -473,6 +588,21 @@ impl Cartesian3DTracker {
             .iter()
             .map(|track| self.snapshot_of(track))
             .collect()
+    }
+
+    /// Forgets every track, the current time and the per-sensor sequence
+    /// numbers, keeping the configuration. Track ids continue from where
+    /// they were, so an id is never reused.
+    ///
+    /// Use it to recover from a broken timeline (a log replayed from the
+    /// start, a simulator reset, a sensor clock jump): afterwards the next
+    /// batch is accepted whatever its timestamp and sequence.
+    pub fn reset(&mut self) {
+        self.tracks.clear();
+        self.last_time = None;
+        self.last_sequence.clear();
+        self.birth_candidates.clear();
+        self.failed_since_report.clear();
     }
 
     /// Advances every live track to `timestamp` without any observation.
@@ -625,17 +755,27 @@ impl Cartesian3DTracker {
         let h = measurement_h3();
         let n_tracks = self.tracks.len();
         let n_observations = batch.observations.len();
+        // Tracks whose filter failed in this batch; removed at the end.
+        let mut failed = vec![false; n_tracks];
         let mut costs = vec![vec![f64::INFINITY; n_observations]; n_tracks];
+        let mut nis = vec![vec![f64::NAN; n_observations]; n_tracks];
         for (i, track) in self.tracks.iter().enumerate() {
             for (j, observation) in batch.observations.iter().enumerate() {
                 if !classes_compatible(track.class_label, observation.class_label) {
                     continue;
                 }
-                let squared_distance = track.filter.squared_mahalanobis(
+                let squared_distance = match track.filter.squared_mahalanobis(
                     &observation.position,
                     &h,
                     &observation.covariance,
-                )?;
+                ) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        failed[i] = true;
+                        break;
+                    }
+                };
+                nis[i][j] = squared_distance;
                 let appearance_distance = if self.config.appearance_weight > 0.0 {
                     cosine_distance(
                         track.appearance.as_deref(),
@@ -680,6 +820,11 @@ impl Cartesian3DTracker {
                 }
             }
         }
+        for (i, row) in costs.iter_mut().enumerate() {
+            if failed[i] {
+                row.iter_mut().for_each(|cost| *cost = f64::INFINITY);
+            }
+        }
 
         let unmatched_cost = self
             .config
@@ -713,36 +858,35 @@ impl Cartesian3DTracker {
             })
             .collect();
 
+        let mut leftover_observations = assignment.unmatched_columns.clone();
+        let mut unmatched_rows = assignment.unmatched_rows.clone();
+        let mut nis_sum = 0.0;
+        let mut nis_count = 0usize;
+        let mut speed_clamped = Vec::new();
         for &(i, j) in &assignment.pairs {
             let observation = &batch.observations[j];
-            self.tracks[i]
-                .filter
-                .update(&observation.position, &h, &observation.covariance)?;
-            if let (Some(std), Some(velocity)) =
-                (self.config.velocity_measurement_std, observation.velocity)
-            {
-                self.tracks[i].filter.update_with(
-                    &velocity,
-                    &velocity_h(),
-                    &(Matrix2::identity() * (std * std)),
-                )?;
+            if self.update_track(i, observation).is_err() {
+                // The observation is free again; it may start a track.
+                failed[i] = true;
+                leftover_observations.push(j);
+                continue;
             }
-            self.apply_observation(i, observation.class_label, batch);
-            if let Some(observed) = normalized(observation.appearance.as_deref()) {
-                let momentum = self.config.appearance_momentum as f32;
+            let squared_distance = nis[i][j];
+            if squared_distance.is_finite() {
+                nis_sum += squared_distance;
+                nis_count += 1;
                 let track = &mut self.tracks[i];
-                track.appearance = match track.appearance.take() {
-                    Some(old) if old.len() == observed.len() => normalized(Some(
-                        &old.iter()
-                            .zip(&observed)
-                            .map(|(a, b)| momentum * a + (1.0 - momentum) * b)
-                            .collect::<Vec<f32>>(),
-                    ))
-                    .or(Some(observed)),
-                    _ => Some(observed),
-                };
+                track.nis_average = Some(match track.nis_average {
+                    Some(average) => average + NIS_AVERAGE_WEIGHT * (squared_distance - average),
+                    None => squared_distance,
+                });
             }
-            self.tracks[i].updated_this_batch = true;
+            self.apply_observation(i, observation, batch);
+            match self.clamp_speed(i) {
+                Ok(true) => speed_clamped.push(self.tracks[i].id),
+                Ok(false) => {}
+                Err(_) => failed[i] = true,
+            }
             associations[j] = ObservationAssociation {
                 observation_index: j,
                 track_id: Some(self.tracks[i].id),
@@ -750,13 +894,57 @@ impl Cartesian3DTracker {
                 cost: Some(costs[i][j]),
             };
         }
+        leftover_observations.sort_unstable();
+
+        let updated_confirmed: Vec<Vector3<f64>> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, track)| {
+                !failed[*i]
+                    && track.updated_this_batch
+                    && track.lifecycle.state() == TrackLifecycleState::Confirmed
+            })
+            .map(|(_, track)| track.filter.state().fixed_rows::<3>(0).into_owned())
+            .collect();
+        if let Some(reacquisition) = self.config.reacquisition.clone() {
+            unmatched_rows.retain(|&i| !failed[i]);
+            let reacquired = self.reacquire(
+                &reacquisition,
+                batch,
+                &unmatched_rows,
+                &leftover_observations,
+                &updated_confirmed,
+            )?;
+            for (i, j, distance) in reacquired {
+                if self
+                    .reinitialize_track(i, &batch.observations[j], batch.timestamp)
+                    .is_err()
+                {
+                    failed[i] = true;
+                    continue;
+                }
+                self.apply_observation(i, &batch.observations[j], batch);
+                leftover_observations.retain(|&k| k != j);
+                unmatched_rows.retain(|&k| k != i);
+                associations[j] = ObservationAssociation {
+                    observation_index: j,
+                    track_id: Some(self.tracks[i].id),
+                    outcome: ObservationOutcome::Reacquired,
+                    cost: Some(distance),
+                };
+            }
+        }
 
         let confirmed_positions: Vec<Vector3<f64>> = match self.config.min_birth_distance_m {
             Some(_) => self
                 .tracks
                 .iter()
-                .filter(|track| track.lifecycle.state() == TrackLifecycleState::Confirmed)
-                .map(|track| track.filter.state().fixed_rows::<3>(0).into_owned())
+                .enumerate()
+                .filter(|(i, track)| {
+                    !failed[*i] && track.lifecycle.state() == TrackLifecycleState::Confirmed
+                })
+                .map(|(_, track)| track.filter.state().fixed_rows::<3>(0).into_owned())
                 .collect(),
             None => Vec::new(),
         };
@@ -764,15 +952,10 @@ impl Cartesian3DTracker {
         let timeout = self.config.birth_candidate_timeout_ns;
         self.birth_candidates
             .retain(|c| now - c.last_seen.as_nanos() <= timeout);
-        for &j in &assignment.unmatched_columns {
+        for &j in &leftover_observations {
             let observation = &batch.observations[j];
-            if let (Some(score), Some(threshold)) = (
-                observation.score,
-                self.config.common.new_track_score_threshold,
-            ) {
-                if score < threshold {
-                    continue;
-                }
+            if !self.may_start_track(observation) {
+                continue;
             }
             let mut sightings = 1;
             if let Some(min_distance) = self.config.min_birth_distance_m {
@@ -802,11 +985,32 @@ impl Cartesian3DTracker {
             };
         }
 
-        let unmatched_track_ids = assignment
-            .unmatched_rows
+        let unmatched_track_ids = unmatched_rows
             .iter()
+            .filter(|&&i| !failed[i])
             .map(|&i| self.tracks[i].id)
             .collect();
+        let failed_now: Vec<TrackId> = (0..n_tracks)
+            .filter(|&i| failed[i])
+            .map(|i| self.tracks[i].id)
+            .collect();
+        if !failed_now.is_empty() {
+            self.tracks.retain(|track| !failed_now.contains(&track.id));
+            speed_clamped.retain(|id| !failed_now.contains(id));
+            for association in &mut associations {
+                if association.outcome == ObservationOutcome::Updated
+                    && association
+                        .track_id
+                        .is_some_and(|id| failed_now.contains(&id))
+                {
+                    association.track_id = None;
+                    association.outcome = ObservationOutcome::Unmatched;
+                    association.cost = None;
+                }
+            }
+        }
+        let mut failed_track_ids = std::mem::take(&mut self.failed_since_report);
+        failed_track_ids.extend(failed_now);
 
         self.last_sequence.insert(batch.sensor_id, batch.sequence);
         self.last_time = Some(batch.timestamp);
@@ -815,8 +1019,239 @@ impl Cartesian3DTracker {
             sensor_id: batch.sensor_id,
             associations,
             unmatched_track_ids,
+            failed_track_ids,
+            speed_clamped_track_ids: speed_clamped,
+            mean_nis: (nis_count > 0).then(|| nis_sum / nis_count as f64),
         };
         Ok((self.snapshots(), report))
+    }
+
+    /// Whether an unassociated observation is strong enough to start (or
+    /// re-acquire) a track.
+    fn may_start_track(&self, observation: &Position3DObservation) -> bool {
+        match (
+            observation.score,
+            self.config.common.new_track_score_threshold,
+        ) {
+            (Some(score), Some(threshold)) => score >= threshold,
+            _ => true,
+        }
+    }
+
+    /// Kalman update of track `i` with an associated observation (position,
+    /// then the measured velocity when configured), and its appearance.
+    fn update_track(
+        &mut self,
+        i: usize,
+        observation: &Position3DObservation,
+    ) -> Result<(), TrackerError> {
+        let track = &mut self.tracks[i];
+        track.filter.update(
+            &observation.position,
+            &measurement_h3(),
+            &observation.covariance,
+        )?;
+        if let (Some(std), Some(velocity)) =
+            (self.config.velocity_measurement_std, observation.velocity)
+        {
+            track.filter.update_with(
+                &velocity,
+                &velocity_h(),
+                &(Matrix2::identity() * (std * std)),
+            )?;
+        }
+        self.update_appearance(i, observation);
+        Ok(())
+    }
+
+    fn update_appearance(&mut self, i: usize, observation: &Position3DObservation) {
+        if let Some(observed) = normalized(observation.appearance.as_deref()) {
+            let momentum = self.config.appearance_momentum as f32;
+            let track = &mut self.tracks[i];
+            track.appearance = match track.appearance.take() {
+                Some(old) if old.len() == observed.len() => normalized(Some(
+                    &old.iter()
+                        .zip(&observed)
+                        .map(|(a, b)| momentum * a + (1.0 - momentum) * b)
+                        .collect::<Vec<f32>>(),
+                ))
+                .or(Some(observed)),
+                _ => Some(observed),
+            };
+        }
+    }
+
+    /// Scales track `i`'s horizontal velocity down to `max_speed_mps` and
+    /// resets its velocity covariance when it is above. Returns whether it
+    /// was.
+    fn clamp_speed(&mut self, i: usize) -> Result<bool, TrackerError> {
+        let Some(max_speed) = self.config.max_speed_mps else {
+            return Ok(false);
+        };
+        let track = &mut self.tracks[i];
+        let mut state = *track.filter.state();
+        let speed = state[3].hypot(state[4]);
+        if speed <= max_speed {
+            return Ok(false);
+        }
+        state[3] *= max_speed / speed;
+        state[4] *= max_speed / speed;
+        let mut covariance = *track.filter.covariance();
+        for r in 0..6 {
+            for c in 0..6 {
+                if (r >= 3) != (c >= 3) || (r >= 3 && r != c) {
+                    covariance[(r, c)] = 0.0;
+                }
+            }
+        }
+        for k in 3..6 {
+            covariance[(k, k)] = covariance[(k, k)].max(self.config.initial_velocity_variance);
+        }
+        track.filter.set_estimate(state, covariance)?;
+        Ok(true)
+    }
+
+    /// Matches coasting tracks (`rows`, unmatched by the normal assignment)
+    /// to leftover observations within each track's growing search radius
+    /// ([`ReacquisitionConfig`]). Returns `(track index, observation index,
+    /// distance)`.
+    fn reacquire(
+        &self,
+        config: &ReacquisitionConfig,
+        batch: &ObservationBatch3D,
+        rows: &[usize],
+        columns: &[usize],
+        updated_confirmed: &[Vector3<f64>],
+    ) -> Result<Vec<(usize, usize, f64)>, TrackerError> {
+        let now = batch.timestamp.as_nanos();
+        let eligible_rows: Vec<(usize, f64)> = rows
+            .iter()
+            .filter_map(|&i| {
+                let track = &self.tracks[i];
+                if track.lifecycle.state() == TrackLifecycleState::Tentative {
+                    return None;
+                }
+                let coast = now - track.lifecycle.last_observation_timestamp()?.as_nanos();
+                (coast >= config.min_coast_ns).then(|| (i, config.radius_m(coast)))
+            })
+            .collect();
+        // An observation next to a confirmed track updated in this batch is
+        // most likely a second box on that object, not the lost one.
+        let suppress = self.config.min_birth_distance_m.unwrap_or(0.0);
+        let eligible_columns: Vec<usize> = columns
+            .iter()
+            .copied()
+            .filter(|&j| {
+                let observation = &batch.observations[j];
+                self.may_start_track(observation)
+                    && !updated_confirmed
+                        .iter()
+                        .any(|p| (p - observation.position).norm() < suppress)
+            })
+            .collect();
+        if eligible_rows.is_empty() || eligible_columns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let costs: Vec<Vec<f64>> = eligible_rows
+            .iter()
+            .map(|&(i, radius)| {
+                let track = &self.tracks[i];
+                let predicted = track.filter.state();
+                eligible_columns
+                    .iter()
+                    .map(|&j| {
+                        let observation = &batch.observations[j];
+                        if !classes_compatible(track.class_label, observation.class_label) {
+                            return f64::INFINITY;
+                        }
+                        if let (Some(max), Some(d)) = (
+                            self.config.appearance_max_distance,
+                            cosine_distance(
+                                track.appearance.as_deref(),
+                                observation.appearance.as_deref(),
+                            ),
+                        ) {
+                            if d > max {
+                                return f64::INFINITY;
+                            }
+                        }
+                        // The object either kept moving as predicted or
+                        // stopped where it was last seen (people often do
+                        // while occluded); take the nearer explanation.
+                        let p = observation.position;
+                        let last = track.last_observed_position;
+                        let distance = (p.x - predicted[0])
+                            .hypot(p.y - predicted[1])
+                            .min((p.x - last.x).hypot(p.y - last.y));
+                        if distance <= radius {
+                            distance
+                        } else {
+                            f64::INFINITY
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let assignment =
+            linear_assignment(&costs, eligible_columns.len(), config.max_distance_m, 0.0)?;
+        Ok(assignment
+            .pairs
+            .iter()
+            .map(|&(r, c)| (eligible_rows[r].0, eligible_columns[c], costs[r][c]))
+            .collect())
+    }
+
+    /// Re-initializes track `i` at a re-acquired observation: the position
+    /// (and its covariance) from the observation, the velocity from the
+    /// measured one when configured, otherwise the mean velocity since the
+    /// last observation, with the initial velocity variance.
+    fn reinitialize_track(
+        &mut self,
+        i: usize,
+        observation: &Position3DObservation,
+        timestamp: Timestamp,
+    ) -> Result<(), TrackerError> {
+        let initial_velocity_variance = self.config.initial_velocity_variance;
+        let measured_velocity = self
+            .config
+            .velocity_measurement_std
+            .and_then(|std| observation.velocity.map(|v| (v, std * std)));
+        let track = &mut self.tracks[i];
+        let mut state = SVector::<f64, 6>::zeros();
+        let mut covariance = SMatrix::<f64, 6, 6>::zeros();
+        for r in 0..3 {
+            state[r] = observation.position[r];
+            for c in 0..3 {
+                covariance[(r, c)] = observation.covariance[(r, c)];
+            }
+        }
+        for k in 3..6 {
+            covariance[(k, k)] = initial_velocity_variance;
+        }
+        match measured_velocity {
+            Some((velocity, variance)) => {
+                state[3] = velocity.x;
+                state[4] = velocity.y;
+                covariance[(3, 3)] = variance;
+                covariance[(4, 4)] = variance;
+            }
+            None => {
+                let coast_s = track
+                    .lifecycle
+                    .last_observation_timestamp()
+                    .map(|last| (timestamp.as_nanos() - last.as_nanos()) as f64 / 1.0e9)
+                    .unwrap_or(0.0);
+                if coast_s > 0.0 {
+                    let displacement = observation.position - track.last_observed_position;
+                    state[3] = displacement.x / coast_s;
+                    state[4] = displacement.y / coast_s;
+                }
+            }
+        }
+        track.filter.set_estimate(state, covariance)?;
+        self.update_appearance(i, observation);
+        let _ = self.clamp_speed(i)?;
+        Ok(())
     }
 
     /// Records a suppressed birth; returns its number of sightings once it has
@@ -858,7 +1293,7 @@ impl Cartesian3DTracker {
     fn apply_observation(
         &mut self,
         index: usize,
-        class_label: Option<ClassLabel>,
+        observation: &Position3DObservation,
         batch: &ObservationBatch3D,
     ) {
         let track = &mut self.tracks[index];
@@ -867,13 +1302,15 @@ impl Cartesian3DTracker {
             .register_observation(batch.timestamp, &self.config.common);
         track.state_timestamp = batch.timestamp;
         track.last_update_sensor = Some(batch.sensor_id);
+        track.last_observed_position = observation.position;
+        track.updated_this_batch = true;
         record_sensor(
             &mut track.contributing_sensors,
             batch.sensor_id,
             self.config.common.max_contributing_sensors,
         );
         if track.class_label.is_none() {
-            track.class_label = class_label;
+            track.class_label = observation.class_label;
         }
     }
 
@@ -929,6 +1366,8 @@ impl Cartesian3DTracker {
             contributing_sensors,
             updated_this_batch: true,
             appearance: normalized(observation.appearance.as_deref()),
+            nis_average: None,
+            last_observed_position: observation.position,
         });
         Ok(id)
     }
@@ -949,14 +1388,24 @@ impl Cartesian3DTracker {
             .retain_mut(|track| !track.lifecycle.advance(timestamp, &common));
 
         let q = self.config.accel_spectral_density;
+        let mut failed = Vec::new();
         for track in &mut self.tracks {
             let dt_ns = timestamp.checked_duration_since(track.state_timestamp)?;
             if dt_ns == 0 {
                 continue;
             }
             let dt = dt_ns as f64 / 1.0e9;
-            track.filter.predict(&cv_f6(dt), &cv_q6(dt, q))?;
+            // A filter that fails here has broken on its own state (the
+            // inputs are validated): drop that track, keep the others.
+            if track.filter.predict(&cv_f6(dt), &cv_q6(dt, q)).is_err() {
+                failed.push(track.id);
+                continue;
+            }
             track.state_timestamp = timestamp;
+        }
+        if !failed.is_empty() {
+            self.tracks.retain(|track| !failed.contains(&track.id));
+            self.failed_since_report.extend(failed);
         }
 
         self.last_time = Some(timestamp);
@@ -980,6 +1429,7 @@ impl Cartesian3DTracker {
             velocity: Vector3::new(state[3], state[4], state[5]),
             state: *state,
             covariance: *track.filter.covariance(),
+            nis_average: track.nis_average,
         }
     }
 }
@@ -1444,5 +1894,224 @@ mod tests {
         }
         assert_eq!(snapshots.len(), 1);
         assert_relative_eq!(snapshots[0].velocity.x, 10.0, epsilon = 1.0);
+    }
+
+    /// A pedestrian setup: distance association, 10 Hz scans.
+    fn people_config(reacquisition: Option<ReacquisitionConfig>) -> Cartesian3DTrackerConfig {
+        let mut config = Cartesian3DTrackerConfig::default();
+        config.common.confirm_min_observation_times = 2;
+        config.common.confirmed_to_lost_ns = 500_000_000;
+        config.common.lost_to_delete_ns = 3_000_000_000;
+        config.max_association_distance_m = Some(1.0);
+        config.accel_spectral_density = 0.5;
+        config.initial_velocity_variance = 1.0;
+        config.reacquisition = reacquisition;
+        config
+    }
+
+    fn small(x: f64, y: f64) -> Position3DObservation {
+        let mut observation = observation(x, y, 0.0);
+        observation.covariance = Matrix3::identity() * 0.01;
+        observation
+    }
+
+    /// Walks along +x at 1 m/s for 1 s, is hidden for `hidden_s`, then is
+    /// seen at `reappear`. Returns the track ids reported at the end.
+    fn occlusion_run(
+        reacquisition: Option<ReacquisitionConfig>,
+        hidden_s: f64,
+        reappear: (f64, f64),
+    ) -> (Vec<TrackId>, BatchReport3D) {
+        let mut tracker = Cartesian3DTracker::new(people_config(reacquisition)).unwrap();
+        let step = 100_000_000;
+        let mut sequence = 0;
+        for k in 0..=10 {
+            let x = k as f64 * 0.1;
+            tracker
+                .process_batch(&batch(1, sequence, k * step, vec![small(x, 0.0)]))
+                .unwrap();
+            sequence += 1;
+        }
+        let hidden_scans = (hidden_s * 10.0).round() as i64;
+        for k in 11..(11 + hidden_scans) {
+            tracker
+                .process_batch(&batch(1, sequence, k * step, vec![]))
+                .unwrap();
+            sequence += 1;
+        }
+        let t = (11 + hidden_scans) * step;
+        let (snapshots, report) = tracker
+            .process_batch_reported(&batch(1, sequence, t, vec![small(reappear.0, reappear.1)]))
+            .unwrap();
+        (snapshots.iter().map(|s| s.track_id).collect(), report)
+    }
+
+    #[test]
+    fn reacquisition_keeps_the_id_of_a_person_who_stopped_while_hidden() {
+        // The prediction runs on to x = 2.5; the person stopped at x = 1.1.
+        let (ids, report) = occlusion_run(None, 1.5, (1.1, 0.0));
+        assert_eq!(report.associations[0].outcome, ObservationOutcome::Spawned);
+        assert_eq!(ids.len(), 2, "without re-acquisition a new track starts");
+
+        let (ids, report) = occlusion_run(Some(ReacquisitionConfig::default()), 1.5, (1.1, 0.0));
+        assert_eq!(
+            report.associations[0].outcome,
+            ObservationOutcome::Reacquired
+        );
+        assert_eq!(report.associations[0].track_id, Some(TrackId::new(1)));
+        assert_eq!(ids, vec![TrackId::new(1)]);
+    }
+
+    #[test]
+    fn reacquisition_follows_a_turn_within_the_growing_radius() {
+        // Turned to +y while hidden for 1 s: 1.2 m from the last sighting,
+        // 1.7 m from the prediction; radius 1 + 0.8 = 1.8 m.
+        let (ids, report) = occlusion_run(Some(ReacquisitionConfig::default()), 1.0, (1.0, 1.2));
+        assert_eq!(
+            report.associations[0].outcome,
+            ObservationOutcome::Reacquired
+        );
+        assert_eq!(ids, vec![TrackId::new(1)]);
+        // Far away: a different object, which starts its own track.
+        let (ids, report) = occlusion_run(Some(ReacquisitionConfig::default()), 1.0, (1.0, 6.0));
+        assert_eq!(report.associations[0].outcome, ObservationOutcome::Spawned);
+        assert_eq!(ids.len(), 2);
+    }
+
+    #[test]
+    fn reacquired_track_restarts_from_the_observation() {
+        let mut tracker =
+            Cartesian3DTracker::new(people_config(Some(ReacquisitionConfig::default()))).unwrap();
+        for k in 0..=10 {
+            tracker
+                .process_batch(&batch(
+                    1,
+                    k as u64,
+                    k * 100_000_000,
+                    vec![small(k as f64 * 0.1, 0.0)],
+                ))
+                .unwrap();
+        }
+        // Hidden for 1 s, then seen 1.5 m to the side of the last sighting.
+        let snapshots = tracker
+            .process_batch(&batch(1, 11, 2_000_000_000, vec![small(1.0, 1.5)]))
+            .unwrap();
+        assert_eq!(snapshots.len(), 1);
+        let track = &snapshots[0];
+        assert_eq!(track.lifecycle, TrackLifecycleState::Confirmed);
+        assert_relative_eq!(track.position.y, 1.5, epsilon = 1e-9);
+        // Mean velocity over the 1 s gap: (0, 1.5) m/s.
+        assert_relative_eq!(track.velocity.x, 0.0, epsilon = 1e-9);
+        assert_relative_eq!(track.velocity.y, 1.5, epsilon = 1e-9);
+        assert_relative_eq!(track.covariance[(4, 4)], 1.0, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn speed_clamp_resets_an_implausible_velocity() {
+        let mut config = people_config(None);
+        config.max_association_distance_m = Some(3.0);
+        config.gate_squared_mahalanobis = 1e6;
+        config.max_speed_mps = Some(3.0);
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
+        let mut clamped = 0;
+        for k in 0..6 {
+            // 2 m per 0.1 s: 20 m/s.
+            let (snapshots, report) = tracker
+                .process_batch_reported(&batch(
+                    1,
+                    k,
+                    k as i64 * 100_000_000,
+                    vec![small(2.0 * k as f64, 0.0)],
+                ))
+                .unwrap();
+            clamped += report.speed_clamped_track_ids.len();
+            assert_eq!(snapshots.len(), 1);
+            assert!(snapshots[0].velocity.xy().norm() <= 3.0 + 1e-9);
+        }
+        assert!(clamped > 0);
+    }
+
+    #[test]
+    fn nis_average_is_reported() {
+        let mut tracker = Cartesian3DTracker::new(config()).unwrap();
+        tracker
+            .process_batch(&batch(1, 0, 0, vec![observation(0.0, 0.0, 0.0)]))
+            .unwrap();
+        let (snapshots, report) = tracker
+            .process_batch_reported(&batch(1, 1, 100_000_000, vec![observation(1.0, 0.0, 0.0)]))
+            .unwrap();
+        let mean = report.mean_nis.unwrap();
+        assert!(mean > 0.0 && mean.is_finite());
+        assert_relative_eq!(snapshots[0].nis_average.unwrap(), mean, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn a_numerically_broken_track_is_dropped_and_the_batch_still_applies() {
+        let mut tracker = Cartesian3DTracker::new(config()).unwrap();
+        let mut huge = observation(0.0, 0.0, 0.0);
+        huge.covariance = Matrix3::identity() * 1.5e308;
+        tracker
+            .process_batch(&batch(
+                1,
+                0,
+                0,
+                vec![huge.clone(), observation(50.0, 0.0, 0.0)],
+            ))
+            .unwrap();
+        // Innovation covariance P + R of the first track overflows.
+        let (snapshots, report) = tracker
+            .process_batch_reported(&batch(
+                1,
+                1,
+                100_000_000,
+                vec![huge, observation(50.1, 0.0, 0.0)],
+            ))
+            .unwrap();
+        assert_eq!(report.failed_track_ids, vec![TrackId::new(1)]);
+        assert!(snapshots.iter().all(|s| s.track_id != TrackId::new(1)));
+        let healthy = snapshots
+            .iter()
+            .find(|s| s.track_id == TrackId::new(2))
+            .unwrap();
+        assert!(healthy.updated_in_last_batch);
+    }
+
+    #[test]
+    fn reset_accepts_an_earlier_timeline_and_never_reuses_ids() {
+        let mut tracker = Cartesian3DTracker::new(config()).unwrap();
+        tracker
+            .process_batch(&batch(
+                1,
+                5,
+                10_000_000_000,
+                vec![observation(0.0, 0.0, 0.0)],
+            ))
+            .unwrap();
+        assert!(tracker
+            .process_batch(&batch(1, 0, 0, vec![observation(0.0, 0.0, 0.0)]))
+            .is_err());
+        tracker.reset();
+        assert_eq!(tracker.active_track_count(), 0);
+        assert_eq!(tracker.current_time(), None);
+        let snapshots = tracker
+            .process_batch(&batch(1, 0, 0, vec![observation(0.0, 0.0, 0.0)]))
+            .unwrap();
+        assert_eq!(snapshots[0].track_id, TrackId::new(2));
+    }
+
+    #[test]
+    fn reacquisition_config_is_validated() {
+        let mut config = people_config(Some(ReacquisitionConfig {
+            max_distance_m: 0.5,
+            ..ReacquisitionConfig::default()
+        }));
+        assert!(config.validate().is_err());
+        config.reacquisition = None;
+        config.max_speed_mps = Some(0.0);
+        assert!(config.validate().is_err());
+        let radius = ReacquisitionConfig::default();
+        assert_relative_eq!(radius.radius_m(0), 1.0);
+        assert_relative_eq!(radius.radius_m(1_200_000_000), 2.0);
+        assert_relative_eq!(radius.radius_m(60_000_000_000), 3.0);
     }
 }
