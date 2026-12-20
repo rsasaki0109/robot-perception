@@ -100,6 +100,7 @@ impl FixedLagSmoother {
             track.position = x.fixed_rows::<3>(0).iter().copied().collect();
             track.velocity = x.fixed_rows::<3>(3).iter().copied().collect();
             track.covariance = p.transpose().iter().copied().collect();
+            track.refresh_uncertainty();
         }
         frame
     }

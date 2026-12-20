@@ -10,13 +10,14 @@ use factor_tracker_engine::eval::{
 use factor_tracker_engine::geometry::Calibration;
 use factor_tracker_engine::inject::{self, InjectionConfig, SensorKind};
 use factor_tracker_engine::io::{
-    read_inputs, read_truth, write_jsonl, write_outputs, EngineInputRecord, EngineOutputRecord,
+    read_inputs, read_truth, write_jsonl, write_outputs, DiagnosticRecord, EngineInputRecord,
+    EngineOutputRecord, StandaloneHealth,
 };
 use factor_tracker_engine::kitti::{prepare_sequence, KittiSequencePaths};
 use factor_tracker_engine::setup::EngineSetup;
 use factor_tracker_engine::{
     fixture, replay, AllCounters, CameraAssistedLidarEngine, FgoConfig, FixedLagRefiner,
-    FixedLagSmoother,
+    FixedLagSmoother, HealthStatus,
 };
 
 use crate::jsonl::CliResult;
@@ -99,6 +100,22 @@ pub struct TrackerOverrides {
     pub smooth_lag: usize,
     /// With `smooth_lag` in `stream`: also write the real-time frames.
     pub smooth_realtime: bool,
+    /// Re-acquire coasting tracks.
+    pub reacquire: bool,
+    /// Re-acquisition radius growth (m/s).
+    pub reacquire_growth_mps: Option<f64>,
+    /// Largest re-acquisition radius (m).
+    pub reacquire_max_distance_m: Option<f64>,
+    /// Upper bound on a track's horizontal speed (m/s).
+    pub max_speed_mps: Option<f64>,
+    /// Backward time jump (ms) that restarts tracking; 0 never restarts.
+    pub reset_on_time_jump_ms: Option<i64>,
+    /// Health: degraded above this scan gap (ms).
+    pub health_max_scan_gap_ms: Option<i64>,
+    /// Health: degraded above this arrival delay (ms).
+    pub health_max_latency_ms: Option<i64>,
+    /// Health: filter inconsistent above this NIS average.
+    pub health_max_nis: Option<f64>,
 }
 
 impl TrackerOverrides {
@@ -318,6 +335,35 @@ fn engine_config(
     if let Some(value) = overrides.lost_to_delete_ms {
         config.tracker.common.lost_to_delete_ns = value * 1_000_000;
     }
+    if overrides.reacquire {
+        let mut reacquisition = factor_tracker_core::ReacquisitionConfig::default();
+        if let Some(value) = overrides.reacquire_growth_mps {
+            reacquisition.growth_mps = value;
+        }
+        if let Some(value) = overrides.reacquire_max_distance_m {
+            reacquisition.max_distance_m = value;
+        }
+        config.tracker.reacquisition = Some(reacquisition);
+    }
+    if let Some(value) = overrides.max_speed_mps {
+        config.tracker.max_speed_mps = (value > 0.0).then_some(value);
+    }
+    if let Some(value) = overrides.reset_on_time_jump_ms {
+        config.reset_on_time_jump_ns = (value > 0).then(|| value * 1_000_000);
+    }
+    if let Some(value) = overrides.health_max_scan_gap_ms {
+        config.health.max_scan_gap_ns = value * 1_000_000;
+        config.health.failed_scan_gap_ns = config
+            .health
+            .failed_scan_gap_ns
+            .max(config.health.max_scan_gap_ns);
+    }
+    if let Some(value) = overrides.health_max_latency_ms {
+        config.health.max_latency_ns = value * 1_000_000;
+    }
+    if let Some(value) = overrides.health_max_nis {
+        config.health.max_nis_average = value;
+    }
     config
 }
 
@@ -395,23 +441,66 @@ pub fn run_replay(
 /// `reorder_window_ns` is how long (in event time) a batch waits for
 /// out-of-order neighbours before it is processed; it is the output latency.
 /// A single in-order LiDAR stream needs none.
-pub fn run_stream(
+pub fn run_stream<R: BufRead + Send + 'static>(
     setup: &Path,
     mode: &str,
-    reorder_window_ns: i64,
+    options: StreamOptions,
     tracker: TrackerOverrides,
-    input: impl BufRead,
+    input: R,
     mut output: impl Write,
 ) -> CliResult<()> {
     let (calibration, poses) = load_setup(setup)?;
     let mut config = engine_config(parse_mode(mode)?, &calibration, tracker);
-    config.reorder.window_ns = reorder_window_ns;
-    let mut smoother = tracker.smoother(&config)?;
+    config.reorder.window_ns = options.reorder_window_ns;
+    let mut post = PostProcess {
+        smoother: tracker.smoother(&config)?,
+        refiner: tracker.refiner(),
+        epoch: 0,
+        report: tracker,
+    };
     let mut engine = CameraAssistedLidarEngine::new(config, calibration, poses)?;
-    let mut refiner = tracker.refiner();
-    let report = tracker;
-    for (number, line) in input.lines().enumerate() {
+
+    // Lines are read on their own thread so a silent input can be noticed.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in input.lines() {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut number = 0usize;
+    let mut last_input = std::time::Instant::now();
+    let mut last_event_ns: Option<i64> = None;
+    loop {
+        let line = match options.input_timeout {
+            Some(timeout) => match receiver.recv_timeout(timeout) {
+                Ok(line) => line,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let since = last_input.elapsed();
+                    eprintln!("stream: no input for {:.1} s", since.as_secs_f64());
+                    let record = EngineOutputRecord::Health(StandaloneHealth {
+                        status: HealthStatus::Failed,
+                        faults: vec!["input_timeout".to_string()],
+                        since_last_input_ns: since.as_nanos().min(i64::MAX as u128) as i64,
+                        last_event_ns,
+                        epoch: engine.epoch(),
+                    });
+                    serde_json::to_writer(&mut output, &record)?;
+                    output.write_all(b"\n")?;
+                    output.flush()?;
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match receiver.recv() {
+                Ok(line) => line,
+                Err(_) => break,
+            },
+        };
         let line = line?;
+        number += 1;
+        last_input = std::time::Instant::now();
         if line.trim().is_empty() {
             continue;
         }
@@ -421,17 +510,21 @@ pub fn run_stream(
         let (batch, arrival) = match parsed {
             Ok(value) => value,
             Err(error) => {
-                eprintln!("stream: line {}: skipped: {error}", number + 1);
+                eprintln!("stream: line {number}: skipped: {error}");
                 continue;
             }
         };
         engine.ingest(batch, arrival);
-        engine.poll(arrival)?;
+        if let Err(error) = engine.poll(arrival) {
+            eprintln!("stream: line {number}: {error}");
+        }
+        if let Some(frame) = engine.lidar_frames().last() {
+            last_event_ns = Some(frame.timestamp_ns);
+        }
         write_stream_frames(
             &mut engine,
-            refiner.as_mut(),
-            smoother.as_mut(),
-            &report,
+            &mut post,
+            options.emit_diagnostics,
             false,
             &mut output,
         )?;
@@ -439,13 +532,84 @@ pub fn run_stream(
     engine.flush()?;
     write_stream_frames(
         &mut engine,
-        refiner.as_mut(),
-        smoother.as_mut(),
-        &report,
+        &mut post,
+        options.emit_diagnostics,
         true,
         &mut output,
     )?;
     Ok(())
+}
+
+/// Options of [`run_stream`] beyond the tracker's.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StreamOptions {
+    /// Reorder window (event time, ns).
+    pub reorder_window_ns: i64,
+    /// Write an `input_timeout` health record when no line arrives this long.
+    pub input_timeout: Option<std::time::Duration>,
+    /// Write diagnostic events as `diagnostic` records.
+    pub emit_diagnostics: bool,
+}
+
+/// The optional fixed-lag stages after the engine in `stream`.
+struct PostProcess {
+    smoother: Option<FixedLagSmoother>,
+    refiner: Option<FixedLagRefiner>,
+    /// Timeline epoch of the frames in the stages.
+    epoch: u64,
+    report: TrackerOverrides,
+}
+
+impl PostProcess {
+    /// Runs one frame through the stages. A frame of a new timeline epoch
+    /// first drains the stages, so frames of two timelines are never
+    /// smoothed or re-associated together.
+    fn push(
+        &mut self,
+        frame: factor_tracker_engine::LidarFrameOutput,
+    ) -> Vec<factor_tracker_engine::LidarFrameOutput> {
+        let mut out = Vec::new();
+        if frame.epoch() != self.epoch {
+            out.extend(self.drain(true));
+            self.epoch = frame.epoch();
+        }
+        let mut frames = vec![frame];
+        if let Some(smoother) = &mut self.smoother {
+            let realtime = if self.report.smooth_realtime {
+                frames.clone()
+            } else {
+                Vec::new()
+            };
+            let smoothed = frames
+                .into_iter()
+                .flat_map(|f| smoother.push(f))
+                .collect::<Vec<_>>();
+            frames = realtime.into_iter().chain(smoothed).collect();
+        }
+        if let Some(refiner) = &mut self.refiner {
+            frames = frames.into_iter().flat_map(|f| refiner.push(f)).collect();
+        }
+        out.extend(frames);
+        out
+    }
+
+    /// Emits what the stages still hold; with `restart`, the refiner also
+    /// forgets its tracks.
+    fn drain(&mut self, restart: bool) -> Vec<factor_tracker_engine::LidarFrameOutput> {
+        let mut frames = match &mut self.smoother {
+            Some(smoother) => smoother.finish(),
+            None => Vec::new(),
+        };
+        if let Some(refiner) = &mut self.refiner {
+            frames = frames.into_iter().flat_map(|f| refiner.push(f)).collect();
+            frames.extend(if restart {
+                refiner.restart()
+            } else {
+                refiner.finish()
+            });
+        }
+        frames
+    }
 }
 
 /// Refines an existing output file's LiDAR frames (`--fgo-lag`, default 10).
@@ -477,54 +641,51 @@ pub fn run_refine(input: &Path, output: &Path, mut tracker: TrackerOverrides) ->
 
 fn write_stream_frames(
     engine: &mut CameraAssistedLidarEngine,
-    refiner: Option<&mut FixedLagRefiner>,
-    smoother: Option<&mut FixedLagSmoother>,
-    report: &TrackerOverrides,
+    post: &mut PostProcess,
+    emit_diagnostics: bool,
     finish: bool,
     output: &mut impl Write,
 ) -> CliResult<()> {
-    let mut lidar = engine.take_lidar_frames();
-    if let Some(smoother) = smoother {
-        let realtime = if report.smooth_realtime {
-            lidar.clone()
-        } else {
-            Vec::new()
-        };
-        let mut smoothed: Vec<_> = lidar
-            .into_iter()
-            .flat_map(|frame| smoother.push(frame))
-            .collect();
-        if finish {
-            smoothed.extend(smoother.finish());
-        }
-        lidar = realtime.into_iter().chain(smoothed).collect();
-    }
-    if let Some(refiner) = refiner {
-        let mut refined: Vec<_> = lidar
-            .into_iter()
-            .flat_map(|frame| refiner.push(frame))
-            .collect();
-        if finish {
-            refined.extend(refiner.finish());
-        }
-        lidar = refined;
-    }
-    report.filter_reported(&mut lidar);
-    let mut records: Vec<EngineOutputRecord> = lidar
+    let mut lidar: Vec<_> = engine
+        .take_lidar_frames()
         .into_iter()
-        .map(EngineOutputRecord::Lidar)
+        .flat_map(|frame| post.push(frame))
+        .collect();
+    if finish {
+        lidar.extend(post.drain(false));
+    }
+    post.report.filter_reported(&mut lidar);
+    let epoch = engine.epoch();
+    let diagnostics = engine.take_diagnostics();
+    for event in &diagnostics {
+        if event.level == factor_tracker_engine::DiagnosticLevel::Warn {
+            eprintln!("stream: {}: {}", event.code, event.message);
+        }
+    }
+    let mut records: Vec<(u64, EngineOutputRecord)> = lidar
+        .into_iter()
+        .map(|frame| (frame.epoch(), EngineOutputRecord::Lidar(frame)))
         .chain(
             engine
                 .take_camera_frames()
                 .into_iter()
-                .map(EngineOutputRecord::Camera),
+                .map(|frame| (epoch, EngineOutputRecord::Camera(frame))),
         )
         .collect();
+    if emit_diagnostics {
+        records.extend(diagnostics.iter().map(|event| {
+            (
+                epoch,
+                EngineOutputRecord::Diagnostic(DiagnosticRecord::from(event)),
+            )
+        }));
+    }
     if records.is_empty() {
         return Ok(());
     }
-    records.sort_by_key(EngineOutputRecord::timestamp_ns);
-    for record in &records {
+    // Frames of an earlier timeline (flushed by a reset) come first.
+    records.sort_by_key(|(epoch, record)| (*epoch, record.timestamp_ns()));
+    for (_, record) in &records {
         serde_json::to_writer(&mut *output, record)?;
         output.write_all(b"\n")?;
     }
@@ -569,6 +730,7 @@ pub fn read_output_frames(
         match record {
             EngineOutputRecord::Lidar(frame) => lidar.push(frame),
             EngineOutputRecord::Camera(frame) => camera.push(frame),
+            EngineOutputRecord::Diagnostic(_) | EngineOutputRecord::Health(_) => {}
         }
     }
     Ok((lidar, camera))

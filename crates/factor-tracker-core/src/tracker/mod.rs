@@ -18,7 +18,7 @@ pub mod tracker3d;
 pub use tracker2d::{BBox2DTracker, BBox2DTrackerConfig, Track2DSnapshot};
 pub use tracker3d::{
     BatchReport3D, Cartesian3DTracker, Cartesian3DTrackerConfig, ObservationAssociation,
-    ObservationOutcome, Track3DSnapshot,
+    ObservationOutcome, ReacquisitionConfig, Track3DSnapshot, NIS_AVERAGE_WEIGHT,
 };
 
 use crate::error::InputError;

@@ -732,3 +732,141 @@ fn landmarks_remove_pose_jitter_from_observations() {
     assert!(spread(&jittered_scans(false)) > 0.2);
     assert!(spread(&jittered_scans(true)) < 0.01);
 }
+
+mod operations {
+    use super::*;
+    use factor_tracker_engine::{CameraAssistedLidarEngine, HealthStatus};
+
+    fn engine() -> CameraAssistedLidarEngine {
+        let config = EngineConfig {
+            mode: TrackingMode::LidarOnly,
+            reorder: ReorderConfig {
+                window_ns: 0,
+                ..ReorderConfig::default()
+            },
+            ..EngineConfig::default()
+        };
+        CameraAssistedLidarEngine::new(config, test_calibration(), None).unwrap()
+    }
+
+    /// Feeds scan `sequence` at `ms` milliseconds with people at `xs`.
+    fn feed(engine: &mut CameraAssistedLidarEngine, sequence: u64, ms: i64, xs: &[f64]) {
+        let t = Timestamp::from_nanos(ms * 1_000_000);
+        let detections = xs
+            .iter()
+            .map(|&x| lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1)))
+            .collect();
+        engine.ingest(lidar_batch(1, sequence, t, detections), t);
+        engine.poll(t).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_batch_is_skipped_and_reported_and_tracking_continues() {
+        let mut engine = engine();
+        for k in 0..5 {
+            feed(&mut engine, k, k as i64 * 100, &[5.0, 10.0]);
+        }
+        // A detection with a non-positive-definite covariance.
+        let t = Timestamp::from_nanos(500_000_000);
+        let mut bad = lidar_detection(Vector3::new(5.0, 0.0, 0.0), Some(1));
+        bad.covariance = Matrix3::zeros();
+        engine.ingest(lidar_batch(1, 5, t, vec![bad]), t);
+        assert!(engine.poll(t).is_ok());
+        feed(&mut engine, 6, 600, &[5.0, 10.0]);
+
+        let frames = engine.take_lidar_frames();
+        assert_eq!(
+            frames.len(),
+            6,
+            "the bad scan has no frame, the next one does"
+        );
+        let last = frames.last().unwrap();
+        let health = last.health.as_ref().unwrap();
+        assert_eq!(health.status, HealthStatus::Degraded);
+        assert!(health.faults.contains(&"batch_rejected".to_string()));
+        assert_eq!(health.events.rejected_batches, 1);
+        assert_eq!(last.tracks.len(), 2);
+        assert!(last.tracks.iter().all(|t| t.lifecycle == "confirmed"));
+        let codes: Vec<_> = engine.take_diagnostics().iter().map(|e| e.code).collect();
+        assert!(codes.contains(&"core_rejected"));
+        // The next scan is healthy again.
+        feed(&mut engine, 7, 700, &[5.0, 10.0]);
+        let frames = engine.take_lidar_frames();
+        assert_eq!(frames[0].health.as_ref().unwrap().status, HealthStatus::Ok);
+    }
+
+    #[test]
+    fn a_backward_time_jump_restarts_tracking_with_new_ids() {
+        let mut engine = engine();
+        for k in 0..30 {
+            feed(&mut engine, k, 10_000 + k as i64 * 100, &[5.0]);
+        }
+        let before = engine.take_lidar_frames();
+        let old_id = before.last().unwrap().tracks[0].track_id;
+        // The log restarts from 0 s with sequence numbers from 0.
+        for k in 0..5 {
+            feed(&mut engine, k, k as i64 * 100, &[5.0]);
+        }
+        let after = engine.take_lidar_frames();
+        assert_eq!(engine.epoch(), 1);
+        assert_eq!(after.len(), 5, "every scan of the new timeline is tracked");
+        let first = after[0].health.as_ref().unwrap();
+        assert!(first.faults.contains(&"timeline_reset".to_string()));
+        assert_eq!(first.epoch, 1);
+        let last = after.last().unwrap();
+        assert_eq!(last.tracks.len(), 1);
+        assert!(last.tracks[0].track_id > old_id, "ids are never reused");
+        assert_eq!(last.tracks[0].lifecycle, "confirmed");
+        assert_eq!(last.epoch(), 1);
+    }
+
+    #[test]
+    fn small_late_batches_are_dropped_without_reset() {
+        let mut engine = engine();
+        for k in 0..5 {
+            feed(&mut engine, k, 1_000 + k as i64 * 100, &[5.0]);
+        }
+        feed(&mut engine, 99, 1_200, &[5.0]);
+        assert_eq!(engine.epoch(), 0);
+        feed(&mut engine, 5, 1_500, &[5.0]);
+        let frames = engine.take_lidar_frames();
+        let health = frames.last().unwrap().health.as_ref().unwrap();
+        assert_eq!(health.faults, vec!["batches_dropped".to_string()]);
+    }
+
+    #[test]
+    fn a_detector_dropout_is_flagged_after_three_scans() {
+        let mut engine = engine();
+        for k in 0..5 {
+            feed(&mut engine, k, k as i64 * 100, &[5.0, 10.0]);
+        }
+        for k in 5..8 {
+            feed(&mut engine, k, k as i64 * 100, &[]);
+        }
+        let frames = engine.take_lidar_frames();
+        let faults: Vec<_> = frames
+            .iter()
+            .map(|f| f.health.as_ref().unwrap().faults.clone())
+            .collect();
+        assert!(faults[6].is_empty());
+        assert_eq!(faults[7], vec!["all_tracks_missed".to_string()]);
+    }
+
+    #[test]
+    fn tracks_carry_an_uncertainty_summary() {
+        let mut engine = engine();
+        for k in 0..3 {
+            feed(&mut engine, k, k as i64 * 100, &[5.0]);
+        }
+        let frames = engine.take_lidar_frames();
+        let track = &frames.last().unwrap().tracks[0];
+        let u = track.uncertainty.as_ref().unwrap();
+        for k in 0..3 {
+            let std = track.covariance[7 * k].sqrt();
+            assert!((u.position_std[k] - std).abs() < 1e-12);
+        }
+        let e = &u.position_ellipse_95;
+        assert!(e.semi_major_m >= e.semi_minor_m && e.semi_minor_m > 0.0);
+        assert!(track.nis_average.is_some());
+    }
+}

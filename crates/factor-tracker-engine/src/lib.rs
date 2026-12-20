@@ -32,6 +32,7 @@ pub mod eval;
 pub mod fgo;
 pub mod fixture;
 pub mod geometry;
+pub mod health;
 pub mod inject;
 pub mod input;
 pub mod io;
@@ -50,8 +51,8 @@ pub use diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
 };
 pub use engine::{
-    CameraAssistedLidarEngine, CameraFrameOutput, EngineConfig, LidarFrameOutput, TrackOutput,
-    TrackingMode,
+    CameraAssistedLidarEngine, CameraFrameOutput, EngineConfig, LidarFrameOutput, PositionEllipse,
+    TrackOutput, TrackUncertainty, TrackingMode,
 };
 pub use error::{EngineError, EngineResult};
 pub use eval::{
@@ -63,6 +64,7 @@ pub use geometry::{
     compose, inverse, orthonormalize_rotation, Box3DShape, BoxDimensions, Calibration,
     CameraIntrinsics, PoseTrack, ProjectedBox, ProjectionRejection,
 };
+pub use health::{FrameHealth, HealthConfig, HealthEvents, HealthStatus};
 pub use input::{CameraBatch, CameraDetection, ClassMap, EngineBatch, LidarBatch, LidarDetection};
 pub use landmarks::{LandmarkConfig, LandmarkPoseCorrector, Rigid2D};
 pub use reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig, ReorderCounters};

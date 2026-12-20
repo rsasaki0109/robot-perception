@@ -119,15 +119,32 @@ def setup_document(tracking_frame):
     }
 
 
+def parse_output(line):
+    """The JSON record of one engine output line, or None if it is not one."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def tracks_from_output(line, include_tentative=False):
     """Tracks of one `lidar_frame` output line, or None for other records.
+    See `tracks_from_record`."""
+    record = parse_output(line)
+    return None if record is None else tracks_from_record(record, include_tentative)
+
+
+def tracks_from_record(record, include_tentative=False):
+    """Tracks of one `lidar_frame` record, or None for other records.
 
     Each track: `id`, `timestamp_ns`, `position`, `velocity`,
-    `position_covariance` and `velocity_covariance` (3x3), `classification`,
-    `prediction_only`. `smoothed` is true for a frame re-estimated with later
-    scans (engine --smooth-lag), which arrives that many scans late.
+    `position_covariance` and `velocity_covariance` (3x3), `ellipse_95`
+    (horizontal 95 % position ellipse: semi-major, semi-minor in m, yaw in
+    rad), `classification`, `prediction_only`. `smoothed` is true for a frame
+    re-estimated with later scans (engine --smooth-lag), which arrives that
+    many scans late; `health` is the frame's pipeline health (or None).
     """
-    record = json.loads(line)
     if record.get("type") != "lidar_frame":
         return None
     keep = {"confirmed", "tentative"} if include_tentative else {"confirmed"}
@@ -136,6 +153,7 @@ def tracks_from_output(line, include_tentative=False):
         if track["lifecycle"] not in keep:
             continue
         c = track["covariance"]
+        ellipse = (track.get("uncertainty") or {}).get("position_ellipse_95")
         tracks.append(
             {
                 "id": track["track_id"],
@@ -144,11 +162,84 @@ def tracks_from_output(line, include_tentative=False):
                 "velocity": track["velocity"],
                 "position_covariance": [[c[6 * i + j] for j in range(3)] for i in range(3)],
                 "velocity_covariance": [[c[6 * (i + 3) + j + 3] for j in range(3)] for i in range(3)],
+                "ellipse_95": ((ellipse["semi_major_m"], ellipse["semi_minor_m"], ellipse["yaw_rad"])
+                               if ellipse else ellipse_95(c[0], c[1], c[7])),
                 "classification": CLASSIFICATION.get(track["class_label"], CLASSIFICATION_UNKNOWN),
                 "prediction_only": track["prediction_only"],
             }
         )
-    return {"timestamp_ns": record["timestamp_ns"], "tracks": tracks, "smoothed": record.get("smoothed", False)}
+    return {"timestamp_ns": record["timestamp_ns"], "tracks": tracks,
+            "smoothed": record.get("smoothed", False), "health": record.get("health")}
+
+
+CHI2_2DOF_95 = 5.991464547107979
+
+
+def ellipse_95(xx, xy, yy):
+    """(semi-major, semi-minor, yaw) of the 95 % ellipse of the horizontal
+    covariance [[xx, xy], [xy, yy]]."""
+    mean = 0.5 * (xx + yy)
+    radius = math.sqrt(0.25 * (xx - yy) ** 2 + xy * xy)
+    return (math.sqrt(CHI2_2DOF_95 * max(mean + radius, 0.0)),
+            math.sqrt(CHI2_2DOF_95 * max(mean - radius, 0.0)),
+            0.5 * math.atan2(2.0 * xy, xx - yy))
+
+
+# diagnostic_msgs/DiagnosticStatus levels.
+DIAGNOSTIC_OK, DIAGNOSTIC_WARN, DIAGNOSTIC_ERROR, DIAGNOSTIC_STALE = 0, 1, 2, 3
+HEALTH_LEVEL = {"ok": DIAGNOSTIC_OK, "degraded": DIAGNOSTIC_WARN, "failed": DIAGNOSTIC_ERROR}
+
+
+def diagnostic_status(health, problems=()):
+    """A DiagnosticStatus as (level, message, [(key, value)]) from the engine's
+    latest frame health (or None) and the node's own `problems`, a list of
+    (level, text) such as the engine not running or no detections arriving.
+    The level is the worst of the two; the message lists every fault."""
+    level, messages, values = DIAGNOSTIC_OK, [], []
+    if health is not None:
+        level = HEALTH_LEVEL.get(health.get("status"), DIAGNOSTIC_ERROR)
+        messages.extend(health.get("faults", []))
+        for key in ("epoch", "detections", "established_tracks", "all_missed_streak"):
+            if key in health:
+                values.append((key, str(health[key])))
+        for key in ("latency_ns", "scan_gap_ns"):
+            if health.get(key) is not None:
+                values.append((key.replace("_ns", "_ms"), f"{health[key] * 1e-6:.1f}"))
+        if health.get("nis_average") is not None:
+            values.append(("nis_average", f"{health['nis_average']:.2f}"))
+        for key, count in sorted((health.get("events") or {}).items()):
+            if count:
+                values.append((key, str(count)))
+    elif not problems:
+        level, messages = DIAGNOSTIC_STALE, ["no tracking output yet"]
+    for problem_level, text in problems:
+        level = max(level, problem_level)
+        messages.append(text)
+    return level, ", ".join(messages) if messages else "ok", values
+
+
+class IdRemapper:
+    """Keeps published ids unique when the engine process restarts (its ids
+    start again from 1): ids of each new engine run are shifted past every id
+    published before."""
+
+    def __init__(self):
+        self.offset = 0
+        self.max_published = 0
+
+    def __call__(self, engine_id):
+        published = engine_id + self.offset
+        self.max_published = max(self.max_published, published)
+        return published
+
+    def engine_restarted(self):
+        self.offset = self.max_published
+
+
+def restart_delay(failures, base=0.5, maximum=10.0):
+    """Seconds to wait before restarting the engine after `failures`
+    consecutive failures (exponential back-off)."""
+    return min(base * 2 ** max(failures - 1, 0), maximum)
 
 
 def covariance_36(block):

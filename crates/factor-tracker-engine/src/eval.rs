@@ -484,6 +484,8 @@ mod tests {
             contributing_sensors: vec![1],
             observation_times_count: 1,
             confidence: None,
+            nis_average: None,
+            uncertainty: None,
         }
     }
 
@@ -526,6 +528,7 @@ mod tests {
             unmatched_track_ids: Vec::new(),
             pose_correction: None,
             smoothed: false,
+            health: None,
         };
         let truth = GroundTruthFrame {
             timestamp_ns: 0,
@@ -568,6 +571,7 @@ mod tests {
                 1.0, 0.0, 0.0, 1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
             ]),
             smoothed: false,
+            health: None,
         };
         let truth = GroundTruthFrame {
             timestamp_ns: 0,

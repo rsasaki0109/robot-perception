@@ -12,9 +12,16 @@ Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              tracks/markers (visualization_msgs/MarkerArray)
              tracks/smoothed (with smooth_lag > 0: the same tracks re-estimated
              with the next smooth_lag scans, published that many scans late)
+             /diagnostics (diagnostic_msgs/DiagnosticArray, 1 Hz: the engine's
+             per-frame health, plus the node's own checks: engine process
+             running, detections arriving)
+
+The engine process is supervised: if it exits, the node restarts it with an
+exponential back-off (tracks start afresh; published ids stay unique).
 """
 
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -23,6 +30,7 @@ from collections import deque
 
 import rclpy
 from derived_object_msgs.msg import ObjectWithCovariance, ObjectWithCovarianceArray
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Point
 from rclpy.duration import Duration
 from rclpy.node import Node
@@ -64,6 +72,11 @@ class TrackerNode(Node):
             engine_args += ["--smooth-lag", str(smooth_lag), "--smooth-realtime"]
         if p("pose_correction", False).value:
             engine_args += ["--pose-correction"]
+        if p("reacquire", False).value:
+            engine_args += ["--reacquire"]
+        max_speed = p("max_speed_mps", 4.0).value
+        if max_speed > 0.0:
+            engine_args += ["--max-speed-mps", str(max_speed)]
         # Detector classes of static objects (poles, trees, ...): sent as
         # landmarks for pose_correction, never tracked.
         self.landmark_classes = set(p("landmark_classes", [""]).value) - {""}
@@ -74,6 +87,9 @@ class TrackerNode(Node):
         self.default_std = p("default_position_std", 0.15).value
         self.include_tentative = p("publish_tentative", False).value
         self.tf_timeout = Duration(seconds=p("tf_timeout", 0.1).value)
+        self.input_timeout = Duration(seconds=p("input_timeout", 1.0).value)
+        self.restart_engine = p("restart_engine", True).value
+        self.hardware_id = p("diagnostics_hardware_id", "factor_tracker").value
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -83,19 +99,53 @@ class TrackerNode(Node):
         self.smoothed_pub = (self.create_publisher(ObjectWithCovarianceArray, "tracks/smoothed", 10)
                              if smooth_lag > 0 else None)
         self.markers_pub = self.create_publisher(MarkerArray, "tracks/markers", 10)
-        self.create_subscription(Detection3DArray, "detections", lambda msg: self.queue.append(msg), 10)
+        self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
+        self.create_subscription(Detection3DArray, "detections", self.on_message, 10)
 
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
         self.setup_file.close()
-        command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
-        self.get_logger().info("starting engine: " + " ".join(command))
-        self.engine = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       text=True, bufsize=1)
+        self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
         self.sequence = 0
         self.last_marker_ids = set()
-        self.reader = threading.Thread(target=self.read_engine, daemon=True)
-        self.reader.start()
+        self.ids = convert.IdRemapper()
+        self.engine_lock = threading.Lock()
+        self.shutting_down = False
+        self.engine_failures = 0
+        self.restart_at = None
+        self.latest_health = None
+        self.last_message_time = None
+        self.start_time = self.get_clock().now()
+        self.start_engine()
+        self.create_timer(1.0, self.publish_diagnostics)
+        self.create_timer(0.2, self.supervise_engine)
+
+    def start_engine(self):
+        self.get_logger().info("starting engine: " + " ".join(self.command))
+        engine = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, bufsize=1)
+        with self.engine_lock:
+            self.engine = engine
+        threading.Thread(target=self.read_engine, args=(engine,), daemon=True).start()
+
+    def supervise_engine(self):
+        """Restarts the engine once its back-off delay has passed."""
+        if self.restart_at is None or self.shutting_down:
+            return
+        if self.get_clock().now() < self.restart_at:
+            return
+        self.restart_at = None
+        self.ids.engine_restarted()
+        self.latest_health = None
+        self.start_engine()
+
+    def engine_running(self):
+        with self.engine_lock:
+            return self.engine.poll() is None
+
+    def on_message(self, msg):
+        self.last_message_time = self.get_clock().now()
+        self.queue.append(msg)
 
     def drain_queue(self):
         """Processes queued arrays in arrival order while their transform is
@@ -161,22 +211,62 @@ class TrackerNode(Node):
                                           stamp_to_ns(msg.header.stamp),
                                           self.get_clock().now().nanoseconds, landmarks)
         try:
-            self.engine.stdin.write(line + "\n")
-            self.engine.stdin.flush()
-        except (BrokenPipeError, ValueError):
-            self.get_logger().error("engine process is not running", throttle_duration_sec=2.0)
+            with self.engine_lock:
+                self.engine.stdin.write(line + "\n")
+                self.engine.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            self.get_logger().error("engine process is not running; detections dropped",
+                                    throttle_duration_sec=2.0)
 
-    def read_engine(self):
-        for line in self.engine.stdout:
-            frame = convert.tracks_from_output(line, self.include_tentative)
+    def read_engine(self, engine):
+        for line in engine.stdout:
+            record = convert.parse_output(line)
+            if record is None:
+                continue
+            if record.get("type") == "health":
+                self.latest_health = record
+                continue
+            frame = convert.tracks_from_record(record, self.include_tentative)
             if frame is None:
                 continue
+            for track in frame["tracks"]:
+                track["id"] = self.ids(track["id"])
             if frame["smoothed"]:
                 if self.smoothed_pub is not None:
                     self.smoothed_pub.publish(self.tracks_message(frame))
             else:
+                self.engine_failures = 0
+                if frame["health"] is not None:
+                    self.latest_health = frame["health"]
                 self.publish(frame)
-        self.get_logger().info(f"engine exited with code {self.engine.wait()}")
+        code = engine.wait()
+        if self.shutting_down:
+            return
+        self.engine_failures += 1
+        delay = convert.restart_delay(self.engine_failures)
+        if self.restart_engine:
+            self.get_logger().error(f"engine exited with code {code}; restarting in {delay:.1f} s")
+            self.restart_at = self.get_clock().now() + Duration(seconds=delay)
+        else:
+            self.get_logger().error(f"engine exited with code {code}")
+
+    def publish_diagnostics(self):
+        problems = []
+        if not self.engine_running():
+            problems.append((convert.DIAGNOSTIC_ERROR, "engine process not running"
+                             + (", restarting" if self.restart_engine else "")))
+        now = self.get_clock().now()
+        silent_since = self.last_message_time or self.start_time
+        if now - silent_since > self.input_timeout:
+            silent = (now - silent_since).nanoseconds * 1e-9
+            problems.append((convert.DIAGNOSTIC_ERROR, f"no detections for {silent:.1f} s"))
+        level, message, values = convert.diagnostic_status(self.latest_health, problems)
+        status = DiagnosticStatus(level=bytes([level]), name=f"{self.get_name()}: tracking",
+                                  message=message, hardware_id=self.hardware_id,
+                                  values=[KeyValue(key=k, value=v) for k, v in values])
+        array = DiagnosticArray(status=[status])
+        array.header.stamp = now.to_msg()
+        self.diagnostics_pub.publish(array)
 
     def tracks_message(self, frame):
         array = ObjectWithCovarianceArray()
@@ -202,12 +292,13 @@ class TrackerNode(Node):
         array = self.tracks_message(frame)
         markers = MarkerArray()
         ids = set()
-        for obj in array.objects:
+        for obj, track in zip(array.objects, frame["tracks"]):
             p, v = obj.pose.pose.position, obj.twist.twist.linear
             ids.add(obj.id)
-            markers.markers.extend(self.track_markers(array.header, obj.id, (p.x, p.y, p.z), (v.x, v.y, v.z)))
+            markers.markers.extend(self.track_markers(array.header, obj.id, (p.x, p.y, p.z), (v.x, v.y, v.z),
+                                                      track["ellipse_95"]))
         for stale in self.last_marker_ids - ids:
-            for ns in ("position", "velocity", "label"):
+            for ns in ("position", "velocity", "label", "covariance"):
                 marker = Marker(header=array.header, ns=ns, id=stale, action=Marker.DELETE)
                 markers.markers.append(marker)
         self.last_marker_ids = ids
@@ -215,7 +306,7 @@ class TrackerNode(Node):
         self.markers_pub.publish(markers)
 
     @staticmethod
-    def track_markers(header, track_id, position, velocity):
+    def track_markers(header, track_id, position, velocity, ellipse=None):
         px, py, pz = position
         body = Marker(header=header, ns="position", id=track_id, type=Marker.CYLINDER, action=Marker.ADD)
         body.pose.position.x, body.pose.position.y, body.pose.position.z = px, py, pz
@@ -233,9 +324,20 @@ class TrackerNode(Node):
         label.scale.z = 0.3
         label.color.r = label.color.g = label.color.b = label.color.a = 1.0
         label.text = str(track_id)
-        return [body, arrow, label]
+        markers = [body, arrow, label]
+        if ellipse is not None:
+            # Horizontal 95 % position ellipse, flat on the ground.
+            major, minor, yaw = ellipse
+            disc = Marker(header=header, ns="covariance", id=track_id, type=Marker.CYLINDER, action=Marker.ADD)
+            disc.pose.position.x, disc.pose.position.y, disc.pose.position.z = px, py, pz - 0.85
+            disc.pose.orientation.z, disc.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            disc.scale.x, disc.scale.y, disc.scale.z = max(2 * major, 0.01), max(2 * minor, 0.01), 0.02
+            disc.color.r, disc.color.g, disc.color.b, disc.color.a = 1.0, 1.0, 0.2, 0.35
+            markers.append(disc)
+        return markers
 
     def destroy_node(self):
+        self.shutting_down = True
         if self.engine.poll() is None:
             self.engine.stdin.close()
             try:

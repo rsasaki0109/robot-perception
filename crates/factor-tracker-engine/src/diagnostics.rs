@@ -22,6 +22,18 @@ pub struct EngineCounters {
     pub camera_unmatched: u64,
     /// Batches rejected by frame or content validation.
     pub rejected_invalid: u64,
+    /// Timeline resets after a backward time jump.
+    #[serde(default)]
+    pub timeline_resets: u64,
+    /// Tracks removed after a filter failure.
+    #[serde(default)]
+    pub failed_tracks: u64,
+    /// Tracks re-acquired after coasting.
+    #[serde(default)]
+    pub reacquired_tracks: u64,
+    /// Tracks whose speed was clamped.
+    #[serde(default)]
+    pub speed_clamped_tracks: u64,
 }
 
 /// All counters, with the reorder buffer's counters embedded.
@@ -84,6 +96,11 @@ impl DiagnosticLog {
             return;
         }
         self.events.push(event);
+    }
+
+    /// Removes and returns the recorded events, oldest first.
+    pub fn take_events(&mut self) -> Vec<DiagnosticEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// Recorded events, oldest first.
