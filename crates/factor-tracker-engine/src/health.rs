@@ -159,6 +159,10 @@ pub struct FrameHealth {
     pub scan_nis: Option<f64>,
     /// Moving average of `scan_nis` over scans.
     pub nis_average: Option<f64>,
+    /// With adaptive measurement noise: the sensor's current scales on its
+    /// detection covariances, `[horizontal, vertical]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_scale: Option<[f64; 2]>,
     /// Events since the previous LiDAR frame.
     pub events: HealthEvents,
 }
@@ -172,6 +176,7 @@ pub(crate) struct ScanFacts {
     pub established_tracks: usize,
     pub updated_established_tracks: usize,
     pub scan_nis: Option<f64>,
+    pub noise_scale: Option<[f64; 2]>,
 }
 
 /// Accumulates events between frames and decides each frame's health.
@@ -283,6 +288,7 @@ impl HealthMonitor {
             all_missed_streak: self.all_missed_streak,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
+            noise_scale: facts.noise_scale,
             events,
         }
     }
@@ -300,6 +306,7 @@ mod tests {
             established_tracks: 2,
             updated_established_tracks: 2,
             scan_nis: Some(3.0),
+            noise_scale: None,
         }
     }
 

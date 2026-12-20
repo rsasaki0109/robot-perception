@@ -74,6 +74,8 @@ class TrackerNode(Node):
             engine_args += ["--pose-correction"]
         if p("reacquire", False).value:
             engine_args += ["--reacquire"]
+        if p("adaptive_noise", False).value:
+            engine_args += ["--adaptive-noise"]
         max_speed = p("max_speed_mps", 4.0).value
         if max_speed > 0.0:
             engine_args += ["--max-speed-mps", str(max_speed)]

@@ -146,6 +146,64 @@ would tighten every reported covariance. The labels there are the detector's
 own boxes, so they cannot confirm the detector's true error; check that
 against independent positions before you change the covariance.
 
+### Learning the detection covariance (opt-in)
+
+`--adaptive-noise` (ROS 2: `adaptive_noise`) sets the detection covariance
+from the NIS instead of by hand. Each sensor gets two scales, one for the
+horizontal axes and one for height, and every detection covariance `R` of
+that sensor is used as `D R D` with `D = diag(sqrt(h), sqrt(h), sqrt(v))`.
+After each update of a track with at least 3 detections the scales move in
+the log domain,
+
+```text
+ln h <- ln h + gain * ((nu_x^2 / S_xx + nu_y^2 / S_yy) / 2 - 1)
+ln v <- ln v + gain * (nu_z^2 / S_zz - 1)
+```
+
+with innovation `nu` and its predicted covariance `S`, so each axis's
+normalized innovation squared settles at 1 (NIS 3). Height has its own scale
+because a box centre barely moves vertically; one shared scale would be
+pulled down by it and make the horizontal covariance overconfident.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `--adaptive-noise-gain` | 0.01 | Step per detection; about 1 / gain detections to converge |
+| scale range | 0.01 to 100 | Bounds on each scale |
+
+Only the detection covariance is learned; the motion model
+(`--accel-spectral-density`) is taken as right. If the motion noise is set
+too large the innovations stay small and the scales sink to 0.01: then lower
+`--accel-spectral-density` instead. The gate and the association cost use
+the wider of the declared and the scaled covariance, so adaptation can widen
+the gate for an understated covariance but never narrows it: a scale driven
+small does not split tracks. The scales survive a timeline reset and are
+reported per frame in `health.noise_scale` (`[horizontal, vertical]`) and on
+`/diagnostics`.
+
+On simulated tracks (5 targets, 1200 steps) the position NEES, ideal 3,
+becomes consistent from either side:
+
+| True / declared std | Fixed NEES | Adaptive NEES | Learned scale (ideal) |
+| --- | --- | --- | --- |
+| 0.1 / 0.3 m | 0.84 | 3.0 | 0.10 (0.11) |
+| 0.3 / 0.1 m | 23.1 | 2.9 | 8.0 (9) |
+| 0.2 / 0.2 m | 3.0 | 3.0 | 0.90 (1) |
+
+On GrandTour ETH-2 the NIS moves from about 0.3 to 2.5, the median position
+standard deviation of confirmed tracks from 0.12 to 0.04 m, and tracking is
+unchanged:
+
+| Settings | ID switches | Coverage | RMSE to labels | Scale h / v |
+| --- | --- | --- | --- | --- |
+| ROS 2 node | 21 -> 22 | 0.972 -> 0.970 | 0.090 -> 0.062 m | 0.049 / 0.01 |
+| Engine defaults | 22 -> 20 | 0.990 -> 0.989 | 0.078 -> 0.044 m | 0.047 / 0.01 |
+
+The labels are the detector's own boxes, so a smaller RMSE there means the
+tracks follow the detections more closely, not that they are closer to the
+people. The vertical scale reaching its floor says the height detections
+are steadier than the motion model allows. It stays opt-in until it is
+checked against independent positions.
+
 ## Recovery
 
 ### Invalid input
