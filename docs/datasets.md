@@ -176,7 +176,16 @@ JSONL directly:
   at the box centre, shape as explicit corners;
 - camera detections: per-frame KITTI 2D files, e.g. from
   `scripts/runpod/detect_camera_yolo.py --image-dir ... --out-dir ...`;
-- ground truth: the same boxes, instance ids made unique across classes.
+- ground truth: the same boxes, instance ids made unique across classes;
+- `--deskew-labels`: moves the boxes into the ego-compensated scan. The CODa
+  boxes fit the scans as measured, over a 100 ms sweep that starts behind the
+  sensor and turns clockwise; the `3d_comp` scans the detectors read are
+  compensated to its start. In the 24 fastest-turning scans of window
+  13:9700 the boxes hold the most points when turned about the sensor by the
+  yaw rate times 80 ms (right rear) down to 10 ms (left rear). With the flag
+  the pedestrian CenterPoint's horizontal error over the whole window falls
+  from 0.137 to 0.096 m. Off by default, because the numbers in `docs/evaluation.md` were
+  made without it; use it for new work.
 
 ```sh
 python3 scripts/coda/fetch_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8800

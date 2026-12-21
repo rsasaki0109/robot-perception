@@ -24,6 +24,13 @@ Static objects among the LiDAR boxes (--landmark-classes, score >=
 lidar_batch as `landmarks`, which the engine uses for ego-pose correction
 with --pose-correction.
 
+--deskew-labels: the CODa boxes fit the scans as measured, while the
+`3d_comp` scans the detectors read are ego-compensated to the start of the
+100 ms sweep. While the robot turns, the two disagree by the rotation since
+the start of the sweep (up to a few degrees). The flag moves every box to the
+compensated frame with the ego motion up to the moment the sweep crossed it.
+The numbers in docs/evaluation.md were made without it.
+
 usage: convert_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8800 \
            --camera-detections det/coda20 --out results/coda20
 """
@@ -100,6 +107,24 @@ def quaternion_pose(values) -> np.ndarray:
     return pose
 
 
+def sweep_fraction(x: float, y: float) -> float:
+    """When the OS1 sweep crosses (x, y), as a fraction of the sweep: it starts
+    behind the sensor (azimuth +180 deg) and turns clockwise."""
+    return (math.pi - math.atan2(y, x)) / (2 * math.pi)
+
+
+def deskew_box(box: dict, pose: np.ndarray, next_pose: np.ndarray) -> dict:
+    """Maps a box labelled on the scan as measured into the scan compensated
+    to the start of the sweep. `next_pose` is the pose one sweep after `pose`."""
+    motion = np.linalg.inv(pose) @ next_pose
+    fraction = sweep_fraction(box["cX"], box["cY"])
+    yaw = fraction * math.atan2(motion[1, 0], motion[0, 0])
+    c, s = math.cos(yaw), math.sin(yaw)
+    dx, dy, dz = fraction * motion[:3, 3]
+    x, y = box["cX"], box["cY"]
+    return {**box, "cX": c * x - s * y + dx, "cY": s * x + c * y + dy, "cZ": box["cZ"] + dz, "y": box["y"] + yaw}
+
+
 def box_corners(box: dict) -> np.ndarray:
     """8x3 corner offsets from the centre: 0-3 bottom, 4-7 top (Box3DShape order)."""
     l, w, h = box["l"], box["w"], box["h"]
@@ -149,6 +174,9 @@ def main() -> None:
         default=80.0,
         help="drop boxes farther than this from the LiDAR (some CODa boxes drift to km away)",
     )
+    parser.add_argument(
+        "--deskew-labels", action="store_true", help="move the labels into the ego-compensated scan (see above)"
+    )
     args = parser.parse_args()
 
     root, seq = args.coda_root, args.sequence
@@ -166,6 +194,7 @@ def main() -> None:
     timestamps = [seconds_to_ns(line) for line in (root / "timestamps" / f"{seq}.txt").read_text().split()]
     pose_rows = [line.split() for line in (root / "poses" / "dense_global" / f"{seq}.txt").read_text().splitlines() if line.strip()]
     frames = range(args.first, args.last + 1)
+    pose_count = min(len(pose_rows), len(timestamps))
     poses = {f: quaternion_pose([float(v) for v in pose_rows[f][1:8]]) for f in frames}
 
     setup = {
@@ -191,6 +220,9 @@ def main() -> None:
         t = timestamps[f]
         label_path = root / "3d_bbox" / "os1" / seq / f"3d_bbox_os1_{seq}_{f}.json"
         all_labels = json.loads(label_path.read_text())["3dbbox"] if label_path.exists() else []
+        if args.deskew_labels and f + 1 < pose_count and timestamps[f + 1] - t <= 150_000_000:
+            next_pose = quaternion_pose([float(v) for v in pose_rows[f + 1][1:8]])
+            all_labels = [deskew_box(b, poses[f], next_pose) for b in all_labels]
         labels = [
             b for b in all_labels
             if b["classId"] in CODA_CLASSES and math.hypot(b["cX"], b["cY"], b["cZ"]) <= args.max_range
