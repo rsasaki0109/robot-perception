@@ -155,26 +155,41 @@ pub struct Cartesian3DTrackerConfig {
 /// position on the ground, so one shared scale would be pulled by the wrong
 /// axis.
 ///
-/// After every update of an established track each scale moves by
-/// stochastic approximation (Robbins-Monro) in the log domain,
+/// After every batch with updates of established tracks each scale moves
+/// by stochastic approximation (Robbins-Monro) in the log domain,
 ///
 /// ```text
-/// ln h <- ln h + gain * ((nu_x^2 / S_xx + nu_y^2 / S_yy) / 2 - 1)
-/// ln v <- ln v + gain * (nu_z^2 / S_zz - 1)
+/// ln h <- ln h + gain * (mean(min(nu_x^2 / S_xx, c) + min(nu_y^2 / S_yy, c)) / 2 - 1)
+/// ln v <- ln v + gain * (mean(min(nu_z^2 / S_zz, c)) - 1)
 /// ```
 ///
-/// where `nu` is the innovation and `S = H P H^T + R'` its predicted
-/// covariance. The fixed point is the scale at which every axis's
-/// normalized innovation squared averages 1, i.e. the detector's covariance
-/// matches the innovations the tracker actually sees, so the tracks'
-/// covariances become consistent. Only the measurement covariance is
-/// adapted: the motion model (`accel_spectral_density`) is assumed right,
-/// and when it is too large the scales are driven to `min_scale`.
+/// where `nu` is the innovation, `S = H P H^T + R'` its predicted
+/// covariance, the mean runs over the batch's updates and `c` is
+/// `max_normalized_innovation`. One step per batch keeps the rate
+/// independent of how many objects are in view, and the clip keeps a single
+/// wrong association from inflating the scale. The fixed point is the scale
+/// at which every axis's normalized innovation squared averages 1 (about 1
+/// with the clip).
+///
+/// By default the scales only grow (`min_scale = 1`). Innovations that are
+/// too large reliably show that the covariance is too small. Innovations
+/// that are too small do not show that it is too large: detection errors
+/// that persist over time on the same object (a box offset that stays with
+/// a person) never appear in the innovation, so a scale shrunk to match the
+/// innovations makes the covariance overconfident against the true
+/// positions. On CODa (human labels) shrinking took the fraction of labels
+/// inside the 95 % ellipse from 0.92 to 0.68 (`docs/operations.md`). Set
+/// `min_scale` below 1 only when the detection errors are known to be
+/// independent from scan to scan. Only the measurement covariance is
+/// adapted; the motion model (`accel_spectral_density`) is assumed right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdaptiveNoiseConfig {
-    /// Step size of the log-scale update per associated observation.
+    /// Step size of the log-scale update per batch.
     pub gain: f64,
-    /// Smallest scale.
+    /// Per-axis normalized innovations squared are clipped to this before
+    /// they are averaged.
+    pub max_normalized_innovation: f64,
+    /// Smallest scale. 1 (the default) only ever inflates the covariance.
     pub min_scale: f64,
     /// Largest scale.
     pub max_scale: f64,
@@ -187,8 +202,9 @@ pub struct AdaptiveNoiseConfig {
 impl Default for AdaptiveNoiseConfig {
     fn default() -> Self {
         AdaptiveNoiseConfig {
-            gain: 0.01,
-            min_scale: 0.01,
+            gain: 0.05,
+            max_normalized_innovation: 9.0,
+            min_scale: 1.0,
             max_scale: 100.0,
             min_track_observations: 3,
         }
@@ -201,6 +217,11 @@ impl AdaptiveNoiseConfig {
         if !(self.gain.is_finite() && self.gain > 0.0 && self.gain <= 1.0) {
             return Err(InputError::InvalidConfig {
                 reason: "adaptive_noise.gain must be in (0, 1]",
+            });
+        }
+        if !(self.max_normalized_innovation.is_finite() && self.max_normalized_innovation > 1.0) {
+            return Err(InputError::InvalidConfig {
+                reason: "adaptive_noise.max_normalized_innovation must be finite and > 1",
             });
         }
         if !(self.min_scale.is_finite()
@@ -1038,9 +1059,14 @@ impl Cartesian3DTracker {
                 // Per-axis normalized innovations squared, before the update.
                 let track = &self.tracks[i];
                 let (x, p) = (track.filter.state(), track.filter.covariance());
+                let clip = self
+                    .config
+                    .adaptive_noise
+                    .as_ref()
+                    .map_or(f64::INFINITY, |a| a.max_normalized_innovation);
                 let axis = |k: usize| {
                     let nu = observation.position[k] - x[k];
-                    nu * nu / (p[(k, k)] + observation.covariance[(k, k)])
+                    (nu * nu / (p[(k, k)] + observation.covariance[(k, k)])).min(clip)
                 };
                 adaptation_nis.push([0.5 * (axis(0) + axis(1)), axis(2)]);
             }
@@ -1195,9 +1221,11 @@ impl Cartesian3DTracker {
             (Some(adaptive), Some(applied)) => {
                 let (low, high) = (adaptive.min_scale.ln(), adaptive.max_scale.ln());
                 let mut log_scale = [applied.horizontal.ln(), applied.vertical.ln()];
-                for normalized in &adaptation_nis {
-                    for (log, value) in log_scale.iter_mut().zip(normalized) {
-                        *log = (*log + adaptive.gain * (value - 1.0)).clamp(low, high);
+                if !adaptation_nis.is_empty() {
+                    let n = adaptation_nis.len() as f64;
+                    for (axis, log) in log_scale.iter_mut().enumerate() {
+                        let mean = adaptation_nis.iter().map(|v| v[axis]).sum::<f64>() / n;
+                        *log = (*log + adaptive.gain * (mean - 1.0)).clamp(low, high);
                     }
                 }
                 self.noise_log_scale.insert(batch.sensor_id, log_scale);
@@ -2332,11 +2360,19 @@ mod tests {
     /// scales and the mean NEES of the position (truth vs. estimate, with the
     /// reported covariance) over the last half of the run.
     fn noise_run(adaptive: bool, true_std: f64, declared_std: f64) -> (NoiseScale, f64) {
-        noise_run_z(adaptive, true_std, 1.0, declared_std)
+        noise_run_z(adaptive.then(two_sided), true_std, 1.0, declared_std)
+    }
+
+    /// Adaptation that may also shrink the covariance.
+    fn two_sided() -> AdaptiveNoiseConfig {
+        AdaptiveNoiseConfig {
+            min_scale: 0.01,
+            ..AdaptiveNoiseConfig::default()
+        }
     }
 
     fn noise_run_z(
-        adaptive: bool,
+        adaptive: Option<AdaptiveNoiseConfig>,
         true_std: f64,
         z_factor: f64,
         declared_std: f64,
@@ -2347,7 +2383,7 @@ mod tests {
         config.accel_spectral_density = q;
         config.gate_squared_mahalanobis = 1e4;
         config.max_association_distance_m = Some(2.0);
-        config.adaptive_noise = adaptive.then(AdaptiveNoiseConfig::default);
+        config.adaptive_noise = adaptive;
         let mut tracker = Cartesian3DTracker::new(config).unwrap();
         let mut noise = Gaussian(0x9e37_79b9_7f4a_7c15);
         let mut truth: Vec<(Vector3<f64>, Vector3<f64>)> = (0..5)
@@ -2421,6 +2457,18 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_noise_only_inflates_by_default() {
+        let config = Some(AdaptiveNoiseConfig::default());
+        // Overstated: left alone.
+        let (scale, _) = noise_run_z(config.clone(), 0.1, 1.0, 0.3);
+        assert_eq!(scale, NoiseScale::ONE);
+        // Understated: inflated.
+        let (scale, nees) = noise_run_z(config, 0.3, 1.0, 0.1);
+        assert!((6.0..13.0).contains(&scale.horizontal), "{scale:?}");
+        assert!((2.0..4.5).contains(&nees), "nees {nees}");
+    }
+
+    #[test]
     fn adaptive_noise_learns_an_understated_covariance() {
         // Reported 0.1 m, actual 0.3 m: the right scale is 9.
         let (scale, nees) = noise_run(true, 0.3, 0.1);
@@ -2446,7 +2494,7 @@ mod tests {
     fn adaptive_noise_scales_height_separately() {
         // Horizontal 0.1 m, vertical 0.025 m, both reported as 0.2 m: the
         // right scales are 1/4 and 1/64.
-        let (scale, nees) = noise_run_z(true, 0.1, 0.25, 0.2);
+        let (scale, nees) = noise_run_z(Some(two_sided()), 0.1, 0.25, 0.2);
         assert!((0.18..0.33).contains(&scale.horizontal), "{scale:?}");
         assert!((0.010..0.025).contains(&scale.vertical), "{scale:?}");
         assert!((2.0..4.5).contains(&nees), "nees {nees}");

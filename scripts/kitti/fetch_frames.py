@@ -32,8 +32,15 @@ class HttpRangeFile(io.RawIOBase):
     def __init__(self, url: str):
         self.url = url
         request = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(request) as response:
-            self.size = int(response.headers["Content-Length"])
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    self.size = int(response.headers["Content-Length"])
+                break
+            except (OSError, http.client.HTTPException):
+                if attempt == 4:
+                    raise
+                time.sleep(2**attempt)
         self.position = 0
         self.cache: dict[int, bytes] = {}
 
