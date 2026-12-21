@@ -207,6 +207,9 @@ def diagnostic_status(health, problems=()):
                 values.append((key.replace("_ns", "_ms"), f"{health[key] * 1e-6:.1f}"))
         if health.get("nis_average") is not None:
             values.append(("nis_average", f"{health['nis_average']:.2f}"))
+        if health.get("noise_scale") is not None:
+            horizontal, vertical = health["noise_scale"]
+            values.append(("noise_scale", f"{horizontal:.3g} / {vertical:.3g}"))
         for key, count in sorted((health.get("events") or {}).items()):
             if count:
                 values.append((key, str(count)))

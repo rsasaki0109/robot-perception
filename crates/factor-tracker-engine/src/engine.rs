@@ -799,6 +799,9 @@ impl CameraAssistedLidarEngine {
             established_tracks: established_before.len(),
             updated_established_tracks: updated_established,
             scan_nis: report.mean_nis,
+            noise_scale: report
+                .noise_scale
+                .map(|(_, after)| [after.horizontal, after.vertical]),
         });
 
         // Attach shape metadata and confidence to updated/spawned tracks.

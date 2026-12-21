@@ -64,9 +64,9 @@ pub use assignment::{linear_assignment, Assignment};
 pub use error::{InputError, NumericError, TrackerError};
 pub use filter::KalmanFilter;
 pub use tracker::{
-    BBox2DTracker, BBox2DTrackerConfig, BatchReport3D, Cartesian3DTracker,
-    Cartesian3DTrackerConfig, ObservationAssociation, ObservationOutcome, ReacquisitionConfig,
-    Track2DSnapshot, Track3DSnapshot,
+    AdaptiveNoiseConfig, BBox2DTracker, BBox2DTrackerConfig, BatchReport3D, Cartesian3DTracker,
+    Cartesian3DTrackerConfig, NoiseScale, ObservationAssociation, ObservationOutcome,
+    ReacquisitionConfig, Track2DSnapshot, Track3DSnapshot,
 };
 pub use transform::{transform_covariance, transform_position, RigidTransform3D};
 pub use types::{

@@ -116,6 +116,10 @@ pub struct TrackerOverrides {
     pub health_max_latency_ms: Option<i64>,
     /// Health: filter inconsistent above this NIS average.
     pub health_max_nis: Option<f64>,
+    /// Adapt the detection covariances online.
+    pub adaptive_noise: bool,
+    /// Adaptive-noise step size.
+    pub adaptive_noise_gain: Option<f64>,
 }
 
 impl TrackerOverrides {
@@ -363,6 +367,13 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_max_nis {
         config.health.max_nis_average = value;
+    }
+    if overrides.adaptive_noise {
+        let mut adaptive = factor_tracker_core::AdaptiveNoiseConfig::default();
+        if let Some(value) = overrides.adaptive_noise_gain {
+            adaptive.gain = value;
+        }
+        config.tracker.adaptive_noise = Some(adaptive);
     }
     config
 }
