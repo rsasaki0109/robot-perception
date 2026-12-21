@@ -38,6 +38,7 @@ pub mod input;
 pub mod io;
 pub mod kitti;
 pub mod landmarks;
+pub mod noise_calibration;
 pub mod reorder;
 pub mod replay;
 pub mod setup;
@@ -67,6 +68,10 @@ pub use geometry::{
 pub use health::{FrameHealth, HealthConfig, HealthEvents, HealthStatus};
 pub use input::{CameraBatch, CameraDetection, ClassMap, EngineBatch, LidarBatch, LidarDetection};
 pub use landmarks::{LandmarkConfig, LandmarkPoseCorrector, Rigid2D};
+pub use noise_calibration::{
+    coverage_floor, detection_errors, track_consistency, ConsistencyReport, DetectionErrorReport,
+    NoiseCalibration,
+};
 pub use reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig, ReorderCounters};
 pub use setup::EngineSetup;
 pub use smoother::FixedLagSmoother;

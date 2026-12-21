@@ -138,6 +138,11 @@ pub struct Cartesian3DTrackerConfig {
     /// to `initial_velocity_variance`, so it recovers from the next
     /// observations instead of drifting away. `None` disables the check.
     pub max_speed_mps: Option<f64>,
+    /// Fixed scale on every observation covariance, from an offline
+    /// calibration against labelled data (`factor-tracker calibrate`):
+    /// `D R D` as in [`NoiseScale::apply`]. [`NoiseScale::ONE`] uses the
+    /// covariances as given. The adaptive scale, if any, multiplies it.
+    pub measurement_noise_scale: NoiseScale,
     /// Adapts each sensor's measurement covariance to the observed
     /// innovations ([`AdaptiveNoiseConfig`]). `None` uses the covariances as
     /// given.
@@ -326,6 +331,7 @@ impl Default for Cartesian3DTrackerConfig {
             velocity_measurement_std: None,
             reacquisition: None,
             max_speed_mps: None,
+            measurement_noise_scale: NoiseScale::ONE,
             adaptive_noise: None,
         }
     }
@@ -411,6 +417,16 @@ impl Cartesian3DTrackerConfig {
         if matches!(self.max_speed_mps, Some(s) if !s.is_finite() || s <= 0.0) {
             return Err(InputError::InvalidConfig {
                 reason: "max_speed_mps must be finite and > 0",
+            });
+        }
+        let scale = &self.measurement_noise_scale;
+        if !(scale.horizontal.is_finite()
+            && scale.horizontal > 0.0
+            && scale.vertical.is_finite()
+            && scale.vertical > 0.0)
+        {
+            return Err(InputError::InvalidConfig {
+                reason: "measurement_noise_scale must be finite and > 0",
             });
         }
         if let Some(adaptive) = &self.adaptive_noise {
@@ -751,7 +767,7 @@ impl Cartesian3DTracker {
     /// The adaptive measurement-noise scales of `sensor`
     /// ([`Cartesian3DTrackerConfig::adaptive_noise`]); 1 before its first
     /// adaptation and without adaptation.
-    pub fn measurement_noise_scale(&self, sensor: SensorId) -> NoiseScale {
+    pub fn adaptive_noise_scale(&self, sensor: SensorId) -> NoiseScale {
         self.noise_log_scale
             .get(&sensor)
             .map_or(NoiseScale::ONE, |[h, v]| NoiseScale {
@@ -902,29 +918,37 @@ impl Cartesian3DTracker {
         &mut self,
         batch: &ObservationBatch3D,
     ) -> Result<(Vec<Track3DSnapshot>, BatchReport3D), TrackerError> {
-        // With adaptive noise the filter update, the reported NIS and track
-        // starts see the sensor's scaled covariance. The gate and the
-        // association cost take the smaller of the Mahalanobis distances
-        // under the declared and the scaled covariance: adaptation may widen
-        // the gate (an understated covariance) but never narrows it, so a
-        // scale driven small cannot split tracks.
+        // The filter update, the reported NIS and track starts see the
+        // declared covariance times the calibrated scale
+        // (`measurement_noise_scale`) times the sensor's adaptive scale. The
+        // gate and the association cost take the smaller of the Mahalanobis
+        // distances under the declared (`declared`) and that scaled
+        // covariance: scaling may widen the gate (an understated covariance)
+        // but never narrows it, so a small scale cannot split tracks.
+        let scaled_copy = |batch: &ObservationBatch3D, scale: NoiseScale| {
+            let mut copy = batch.clone();
+            for observation in &mut copy.observations {
+                observation.covariance = scale.apply(&observation.covariance);
+            }
+            copy
+        };
         let declared = batch;
         let applied_scale = self
             .config
             .adaptive_noise
             .as_ref()
-            .map(|_| self.measurement_noise_scale(batch.sensor_id));
+            .map(|_| self.adaptive_noise_scale(batch.sensor_id));
+        let calibration = self.config.measurement_noise_scale;
+        let total = applied_scale.map_or(calibration, |adaptive| NoiseScale {
+            horizontal: calibration.horizontal * adaptive.horizontal,
+            vertical: calibration.vertical * adaptive.vertical,
+        });
         let scaled;
-        let batch = match applied_scale {
-            Some(scale) if scale != NoiseScale::ONE => {
-                let mut copy = batch.clone();
-                for observation in &mut copy.observations {
-                    observation.covariance = scale.apply(&observation.covariance);
-                }
-                scaled = copy;
-                &scaled
-            }
-            _ => batch,
+        let batch = if total == NoiseScale::ONE {
+            batch
+        } else {
+            scaled = scaled_copy(batch, total);
+            &scaled
         };
         let mut adaptation_nis = Vec::new();
         self.predict_to_inner(batch.timestamp)?;
@@ -1229,7 +1253,7 @@ impl Cartesian3DTracker {
                     }
                 }
                 self.noise_log_scale.insert(batch.sensor_id, log_scale);
-                Some((applied, self.measurement_noise_scale(batch.sensor_id)))
+                Some((applied, self.adaptive_noise_scale(batch.sensor_id)))
             }
             _ => None,
         };
@@ -2436,7 +2460,7 @@ mod tests {
             }
         }
         (
-            tracker.measurement_noise_scale(SensorId::new(1)),
+            tracker.adaptive_noise_scale(SensorId::new(1)),
             nees_sum / nees_count as f64,
         )
     }
@@ -2454,6 +2478,31 @@ mod tests {
             nees_fixed < 1.5,
             "fixed covariance is conservative: {nees_fixed}"
         );
+    }
+
+    #[test]
+    fn calibrated_noise_scale_is_applied_per_axis_and_validated() {
+        let run = |scale: NoiseScale| {
+            let mut config = config();
+            config.measurement_noise_scale = scale;
+            let mut tracker = Cartesian3DTracker::new(config).unwrap();
+            let (snapshots, _) = tracker
+                .process_batch_reported(&batch(1, 0, 0, vec![observation(0.0, 0.0, 0.0)]))
+                .unwrap();
+            snapshots[0].covariance
+        };
+        let base = run(NoiseScale::ONE);
+        let scaled = run(NoiseScale {
+            horizontal: 0.25,
+            vertical: 0.01,
+        });
+        // A new track starts with the (scaled) detection covariance.
+        assert!((scaled[(0, 0)] - 0.25 * base[(0, 0)]).abs() < 1e-12);
+        assert!((scaled[(1, 1)] - 0.25 * base[(1, 1)]).abs() < 1e-12);
+        assert!((scaled[(2, 2)] - 0.01 * base[(2, 2)]).abs() < 1e-12);
+        let mut config = config();
+        config.measurement_noise_scale.vertical = 0.0;
+        assert!(Cartesian3DTracker::new(config).is_err());
     }
 
     #[test]

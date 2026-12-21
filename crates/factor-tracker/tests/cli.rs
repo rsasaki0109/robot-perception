@@ -527,3 +527,80 @@ fn stream_reports_an_input_timeout() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn calibrate_writes_a_calibration_that_replay_applies() {
+    let (dir, _) = fixture_inputs("calibrate");
+    let calibration = dir.join("calibration.json");
+    let out = cli()
+        .args(["calibrate", "--setup"])
+        .arg(dir.join("setup.json"))
+        .arg("--inputs")
+        .arg(dir.join("inputs.jsonl"))
+        .arg("--truth")
+        .arg(dir.join("truth.jsonl"))
+        .arg("--out")
+        .arg(&calibration)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("held-out check"), "{stdout}");
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(&calibration).unwrap()).unwrap();
+    // The fixture's detections are white noise of 0.05 m declared as 0.1 m:
+    // a quarter of the declared variance, nothing persistent.
+    let scale: Vec<f64> = serde_json::from_value(file["detection_noise_scale"].clone()).unwrap();
+    assert!(scale.iter().all(|s| (0.15..0.4).contains(s)), "{scale:?}");
+    let floor: Vec<f64> = serde_json::from_value(file["position_floor_std"].clone()).unwrap();
+    assert!(floor.iter().all(|f| (0.0..0.03).contains(f)), "{floor:?}");
+
+    let replay = |name: &str, extra: &[&Path]| {
+        let output = dir.join(name);
+        let mut command = cli();
+        command
+            .args(["replay", "--mode", "lidar_only", "--setup"])
+            .arg(dir.join("setup.json"))
+            .arg("--inputs")
+            .arg(dir.join("inputs.jsonl"))
+            .arg("--output")
+            .arg(&output)
+            .arg("--diagnostics")
+            .arg(dir.join("diagnostics.json"));
+        for path in extra {
+            command.arg("--noise-calibration").arg(path);
+        }
+        assert!(command.status().unwrap().success());
+        read_lines(&output)
+            .into_iter()
+            .filter(|r| r["type"] == "lidar_frame")
+            .flat_map(|r| r["tracks"].as_array().unwrap().clone())
+            .map(|t| t["covariance"][0].as_f64().unwrap())
+            .sum::<f64>()
+    };
+    assert!(replay("calibrated.jsonl", &[&calibration]) < replay("declared.jsonl", &[]));
+
+    // A malformed calibration is refused.
+    std::fs::write(
+        dir.join("bad.json"),
+        r#"{"detection_noise_scale": [0, 1], "position_floor_std": [0, 0]}"#,
+    )
+    .unwrap();
+    let out = cli()
+        .args(["replay", "--mode", "lidar_only", "--setup"])
+        .arg(dir.join("setup.json"))
+        .arg("--inputs")
+        .arg(dir.join("inputs.jsonl"))
+        .arg("--output")
+        .arg(dir.join("bad.jsonl"))
+        .arg("--noise-calibration")
+        .arg(dir.join("bad.json"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("detection_noise_scale"));
+}
