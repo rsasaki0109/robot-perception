@@ -120,6 +120,8 @@ pub struct TrackerOverrides {
     pub adaptive_noise: bool,
     /// Adaptive-noise step size.
     pub adaptive_noise_gain: Option<f64>,
+    /// Adaptive-noise smallest scale.
+    pub adaptive_noise_min_scale: Option<f64>,
 }
 
 impl TrackerOverrides {
@@ -372,6 +374,9 @@ fn engine_config(
         let mut adaptive = factor_tracker_core::AdaptiveNoiseConfig::default();
         if let Some(value) = overrides.adaptive_noise_gain {
             adaptive.gain = value;
+        }
+        if let Some(value) = overrides.adaptive_noise_min_scale {
+            adaptive.min_scale = value;
         }
         config.tracker.adaptive_noise = Some(adaptive);
     }

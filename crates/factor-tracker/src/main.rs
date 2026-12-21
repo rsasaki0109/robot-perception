@@ -169,16 +169,21 @@ struct TrackerArgs {
     /// Health: arrival delay (ms) above which a frame is degraded. Default 500.
     #[arg(long)]
     health_max_latency_ms: Option<i64>,
-    /// Adapt each sensor's detection covariance to the observed innovations:
-    /// a horizontal and a vertical scale learned online so the normalized
-    /// innovation squared of every axis averages 1, so the reported track
-    /// covariances match the actual errors. The gate never narrows.
+    /// Inflate each sensor's detection covariance when the innovations show
+    /// it is too small: a horizontal and a vertical scale learned online so
+    /// the normalized innovation squared of every axis averages at most 1.
+    /// The gate never narrows.
     #[arg(long)]
     adaptive_noise: bool,
-    /// With --adaptive-noise: step size of the log-scale update per
-    /// detection. Default 0.01.
+    /// With --adaptive-noise: step size of the log-scale update per scan.
+    /// Default 0.05.
     #[arg(long)]
     adaptive_noise_gain: Option<f64>,
+    /// With --adaptive-noise: smallest scale. Default 1 (only inflate);
+    /// below 1 also shrinks, which assumes detection errors independent from
+    /// scan to scan.
+    #[arg(long)]
+    adaptive_noise_min_scale: Option<f64>,
     /// Health: moving average of the normalized innovation squared above
     /// which the filter is flagged inconsistent (3 is ideal). Default 12.
     #[arg(long)]
@@ -225,6 +230,7 @@ impl TrackerArgs {
             health_max_nis: self.health_max_nis,
             adaptive_noise: self.adaptive_noise,
             adaptive_noise_gain: self.adaptive_noise_gain,
+            adaptive_noise_min_scale: self.adaptive_noise_min_scale,
         }
     }
 }
