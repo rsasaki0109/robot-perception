@@ -179,11 +179,11 @@ pub struct Cartesian3DTrackerConfig {
 /// By default the scales only grow (`min_scale = 1`). Innovations that are
 /// too large reliably show that the covariance is too small. Innovations
 /// that are too small do not show that it is too large: detection errors
-/// that persist over time on the same object (a box offset that stays with
-/// a person) never appear in the innovation, so a scale shrunk to match the
-/// innovations makes the covariance overconfident against the true
-/// positions. On CODa (human labels) shrinking took the fraction of labels
-/// inside the 95 % ellipse from 0.92 to 0.68 (`docs/operations.md`). Set
+/// shared by neighbouring scans of the same object (correlated noise, a box
+/// offset that stays with a person) hardly appear in the innovation, so a
+/// scale shrunk to match the innovations makes the covariance overconfident
+/// against the true positions. On CODa (human labels) shrinking took the fraction of labels
+/// inside the 95 % ellipse from 0.94 to 0.80 (`docs/operations.md`). Set
 /// `min_scale` below 1 only when the detection errors are known to be
 /// independent from scan to scan. Only the measurement covariance is
 /// adapted; the motion model (`accel_spectral_density`) is assumed right.

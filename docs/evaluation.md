@@ -700,6 +700,13 @@ consistently with their own ids, so association scores there are bounded by
 the labels, and on 20:9330 the given poses jitter (static objects move
 0.26 m). The held-out windows are clean.
 
+The CODa boxes are also not in the frame of the ego-compensated scans the
+detectors read: while the robot turns they are off by up to the rotation
+within one sweep. The CODa numbers on this page were made without correcting
+this. On dev 13:9700 (pedestrian CenterPoint, ROS 2 node settings)
+`convert_coda.py --deskew-labels` raises HOTA from 0.533 to 0.548; the other
+windows have not been re-run (`docs/datasets.md`).
+
 ### Pose correction from static landmarks (CODa)
 
 `--pose-correction` aligns each scan's static detections (the detector's
