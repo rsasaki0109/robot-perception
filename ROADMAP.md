@@ -91,13 +91,17 @@ each group.
   and NIS consistency check, invalid batches and numerically broken tracks
   isolated instead of stopping the stream, timeline resets on backward time
   jumps, an input watchdog in `stream`, `/diagnostics` and engine restart in
-  the ROS 2 node, a speed bound, opt-in re-acquisition of lost tracks, and
+  the ROS 2 node, a speed bound, opt-in re-acquisition of lost tracks,
   opt-in inflation of the detection covariance from the NIS
   (`--adaptive-noise`; against CODa labels, shrinking it from the NIS made
   the covariance overconfident because persistent detection offsets are
-  invisible in the innovation). Next: calibrate the detection covariance
-  offline against labels, and score re-acquisition on more CODa windows
-  (on one it cut ID switches but lowered IDF1).
+  invisible in the innovation), and `factor-tracker calibrate`, which
+  splits the detection error against labels into independent and
+  persistent parts and fits the detection covariance and a floor on the
+  reported covariance (95 % coverage in sample on CODa; 0.85 held out on
+  one window, where the scenes change). Next: calibrate across more CODa
+  windows, and score re-acquisition there (on one window it cut ID switches
+  but lowered IDF1).
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.

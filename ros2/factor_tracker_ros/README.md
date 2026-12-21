@@ -59,6 +59,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
 | `reacquire` | `false` | re-acquire lost tracks with their id within a growing radius (opt-in; `docs/operations.md`) |
+| `noise_calibration` | `""` | calibration JSON from `factor-tracker calibrate` (detection covariance and reported-covariance floor fitted to labelled data; `docs/operations.md`) |
 | `adaptive_noise` | `false` | inflate the detection covariance when the NIS shows it is too small (opt-in; `docs/operations.md`) |
 | `diagnostics_hardware_id` | `factor_tracker` | `hardware_id` of the diagnostic status |
 

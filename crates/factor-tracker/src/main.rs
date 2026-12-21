@@ -188,11 +188,20 @@ struct TrackerArgs {
     /// which the filter is flagged inconsistent (3 is ideal). Default 12.
     #[arg(long)]
     health_max_nis: Option<f64>,
+    /// Detection-noise calibration JSON written by `calibrate`: scales the
+    /// detection covariances and adds the persistent detection error to the
+    /// reported position covariances.
+    #[arg(long)]
+    noise_calibration: Option<PathBuf>,
 }
 
 impl TrackerArgs {
-    fn overrides(&self) -> cam::TrackerOverrides {
-        cam::TrackerOverrides {
+    fn overrides(&self) -> CliResult<cam::TrackerOverrides> {
+        let noise_calibration = match &self.noise_calibration {
+            Some(path) => Some(cam::read_noise_calibration(path)?),
+            None => None,
+        };
+        Ok(cam::TrackerOverrides {
             initial_velocity_variance: self.initial_velocity_variance,
             accel_spectral_density: self.accel_spectral_density,
             gate_squared_mahalanobis: self.gate_squared_mahalanobis,
@@ -231,7 +240,8 @@ impl TrackerArgs {
             adaptive_noise: self.adaptive_noise,
             adaptive_noise_gain: self.adaptive_noise_gain,
             adaptive_noise_min_scale: self.adaptive_noise_min_scale,
-        }
+            noise_calibration,
+        })
     }
 }
 
@@ -426,6 +436,36 @@ enum Command {
         /// Refined output JSONL.
         #[arg(long)]
         output: PathBuf,
+        #[command(flatten)]
+        tracker: TrackerArgs,
+    },
+    /// Calibrate the detection noise against labelled data: splits the
+    /// detections' errors against the labels into a part that changes from
+    /// scan to scan (into the detection covariance) and a part that persists
+    /// on the same object (added to the reported track covariance), writes
+    /// the calibration JSON for `--noise-calibration`, and prints how well
+    /// the reported covariance covers the labels before and after.
+    Calibrate {
+        /// Setup JSON.
+        #[arg(long)]
+        setup: PathBuf,
+        /// Inputs JSONL (LiDAR detections).
+        #[arg(long)]
+        inputs: PathBuf,
+        /// Truth JSONL (`truth3d` records) for the same scans.
+        #[arg(long)]
+        truth: PathBuf,
+        /// Calibration JSON to write.
+        #[arg(long)]
+        out: PathBuf,
+        /// Detection-to-label and track-to-label matching gate (m, horizontal).
+        #[arg(long, default_value_t = 1.0)]
+        match_distance_m: f64,
+        /// Error still correlated after this many scans is persistent (added
+        /// to the reported covariance); the rest goes into the detection
+        /// covariance. About the filter's averaging horizon.
+        #[arg(long, default_value_t = 5)]
+        persistence_lag: usize,
         #[command(flatten)]
         tracker: TrackerArgs,
     },
@@ -678,7 +718,7 @@ fn run(cli: Cli) -> CliResult<()> {
                 pause_start_ns,
                 pause_end_ns,
             )?;
-            let tracker = tracker.overrides();
+            let tracker = tracker.overrides()?;
             cam::run_replay(
                 &setup,
                 &inputs,
@@ -707,7 +747,7 @@ fn run(cli: Cli) -> CliResult<()> {
                         .then(|| std::time::Duration::from_millis(input_timeout_ms)),
                     emit_diagnostics,
                 },
-                tracker.overrides(),
+                tracker.overrides()?,
                 std::io::BufReader::new(std::io::stdin()),
                 std::io::BufWriter::new(stdout.lock()),
             )
@@ -716,7 +756,24 @@ fn run(cli: Cli) -> CliResult<()> {
             input,
             output,
             tracker,
-        } => cam::run_refine(&input, &output, tracker.overrides()),
+        } => cam::run_refine(&input, &output, tracker.overrides()?),
+        Command::Calibrate {
+            setup,
+            inputs,
+            truth,
+            out,
+            match_distance_m,
+            persistence_lag,
+            tracker,
+        } => cam::run_calibrate(
+            &setup,
+            &inputs,
+            &truth,
+            &out,
+            match_distance_m,
+            persistence_lag,
+            tracker.overrides()?,
+        ),
         Command::Evaluate {
             output,
             truth,

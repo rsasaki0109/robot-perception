@@ -52,7 +52,7 @@ For standalone 2D and 3D tracking examples, run `cargo run -p factor-tracker -- 
 
 ## Operating it on a robot
 
-Every output frame carries a health status (`ok` / `degraded` / `failed`, with fault codes such as `scan_gap`, `all_tracks_missed` and `filter_inconsistent`). Every track carries its 6x6 covariance, per-axis standard deviations, a 95 % position ellipse, and a NIS consistency check. An invalid batch, a broken track or a log replayed from the start no longer stops tracking. `stream --input-timeout-ms` reports a silent detector. The ROS 2 node publishes `/diagnostics` and restarts a crashed engine. Optional settings re-acquire lost tracks with their ids and reset implausible velocities. See [`docs/operations.md`](docs/operations.md).
+Every output frame carries a health status (`ok` / `degraded` / `failed`, with fault codes such as `scan_gap`, `all_tracks_missed` and `filter_inconsistent`). Every track carries its 6x6 covariance, per-axis standard deviations, a 95 % position ellipse, and a NIS consistency check. An invalid batch, a broken track or a log replayed from the start no longer stops tracking. `stream --input-timeout-ms` reports a silent detector. The ROS 2 node publishes `/diagnostics` and restarts a crashed engine. `factor-tracker calibrate` fits the detection covariance and a floor on the reported covariance to labelled data, so the 95 % ellipse holds 95 % of the true positions. Optional settings re-acquire lost tracks with their ids and reset implausible velocities. See [`docs/operations.md`](docs/operations.md).
 
 ## Results
 

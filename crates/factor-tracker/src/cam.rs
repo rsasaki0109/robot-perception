@@ -122,12 +122,22 @@ pub struct TrackerOverrides {
     pub adaptive_noise_gain: Option<f64>,
     /// Adaptive-noise smallest scale.
     pub adaptive_noise_min_scale: Option<f64>,
+    /// Offline noise calibration (`factor-tracker calibrate`): scale on the
+    /// detection covariances, floor on the reported position covariance.
+    pub noise_calibration: Option<factor_tracker_engine::NoiseCalibration>,
 }
 
 impl TrackerOverrides {
     /// Drops reported tracks not observed within `report_coast_ms` or below
-    /// `report_min_confidence`.
+    /// `report_min_confidence`, and adds the calibrated position floor to
+    /// the reported covariances. Runs once on every frame that is written,
+    /// after smoothing and refinement.
     fn filter_reported(&self, frames: &mut [factor_tracker_engine::LidarFrameOutput]) {
+        if let Some(calibration) = &self.noise_calibration {
+            for track in frames.iter_mut().flat_map(|frame| frame.tracks.iter_mut()) {
+                calibration.apply_floor(track);
+            }
+        }
         if let Some(ms) = self.report_coast_ms {
             for frame in frames.iter_mut() {
                 frame
@@ -380,6 +390,13 @@ fn engine_config(
         }
         config.tracker.adaptive_noise = Some(adaptive);
     }
+    if let Some(calibration) = &overrides.noise_calibration {
+        let [horizontal, vertical] = calibration.detection_noise_scale;
+        config.tracker.measurement_noise_scale = factor_tracker_core::NoiseScale {
+            horizontal,
+            vertical,
+        };
+    }
     config
 }
 
@@ -626,6 +643,158 @@ impl PostProcess {
         }
         frames
     }
+}
+
+/// Reads a calibration JSON written by `calibrate`.
+pub fn read_noise_calibration(path: &Path) -> CliResult<factor_tracker_engine::NoiseCalibration> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let calibration: factor_tracker_engine::NoiseCalibration =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    calibration
+        .validate()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(calibration)
+}
+
+/// Calibrates the detection noise against labels (`calibrate`): replays the
+/// LiDAR detections with the given settings, splits the detection errors
+/// into independent and persistent parts, writes the calibration to `out`
+/// and prints the reported covariance's consistency before and after.
+pub fn run_calibrate(
+    setup: &Path,
+    inputs: &Path,
+    truth: &Path,
+    out: &Path,
+    match_distance_m: f64,
+    persistence_lag: usize,
+    tracker: TrackerOverrides,
+) -> CliResult<()> {
+    let base = TrackerOverrides {
+        noise_calibration: None,
+        ..tracker
+    };
+    let run = |tracker: TrackerOverrides| {
+        replay_setup(
+            setup,
+            inputs,
+            &ReplayOptions {
+                mode: TrackingMode::LidarOnly,
+                injection: InjectionConfig::default(),
+                tracker,
+            },
+        )
+    };
+    let before = run(base)?;
+    let batches: Vec<_> = read_inputs(inputs)?
+        .into_iter()
+        .map(|(batch, _)| batch)
+        .collect();
+    let (truth, _) = read_truth(truth)?;
+    // R from the independent part; then the floor that makes the calibrated
+    // tracks' reported covariance cover 95 % of the labels. Returns the
+    // error report, the calibration and the calibrated frames.
+    let fit = |truth: &[GroundTruthFrame]| -> CliResult<_> {
+        let report = factor_tracker_engine::detection_errors(
+            &before.lidar_frames,
+            &batches,
+            truth,
+            match_distance_m,
+            persistence_lag,
+        )
+        .ok_or("too few detections matched to the same label --persistence-lag scans apart (need 20 pairs)")?;
+        let scaled = TrackerOverrides {
+            noise_calibration: Some(factor_tracker_engine::NoiseCalibration {
+                position_floor_std: [0.0, 0.0],
+                ..report.calibration
+            }),
+            ..base
+        };
+        let mut frames = run(scaled)?.lidar_frames;
+        let floor = factor_tracker_engine::coverage_floor(&frames, truth, match_distance_m, 0.95)
+            .ok_or("no confirmed track matched a label")?;
+        let calibration = factor_tracker_engine::NoiseCalibration {
+            position_floor_std: floor,
+            ..report.calibration
+        };
+        for track in frames.iter_mut().flat_map(|frame| frame.tracks.iter_mut()) {
+            calibration.apply_floor(track);
+        }
+        Ok((report, calibration, frames))
+    };
+    let (report, calibration, after) = fit(&truth)?;
+    // Held-out check: fit on the first half of the labelled scans, score on
+    // the second.
+    let mut times: Vec<i64> = truth.iter().map(|t| t.timestamp_ns).collect();
+    times.sort_unstable();
+    let split = times.get(times.len() / 2).copied().unwrap_or(i64::MAX);
+    let (first, second): (Vec<_>, Vec<_>) =
+        truth.iter().cloned().partition(|t| t.timestamp_ns < split);
+    let held_out = fit(&first).ok().map(|(_, _, frames)| frames);
+    let file = serde_json::json!({
+        "detection_noise_scale": calibration.detection_noise_scale,
+        "position_floor_std": calibration.position_floor_std,
+        "declared_std": [
+            report.horizontal.declared_variance.sqrt(),
+            report.vertical.declared_variance.sqrt(),
+        ],
+        "detection_errors": report,
+    });
+    std::fs::write(out, serde_json::to_string_pretty(&file)? + "\n")?;
+
+    println!(
+        "detections matched to labels: {} ({} pairs {} scans apart)",
+        report.matched_detections, report.lag_pairs, report.persistence_lag
+    );
+    println!("               declared std  error std  independent  persistent   bias  correlation at lag 1 2 5 10 20");
+    for (name, axis) in [
+        ("horizontal", &report.horizontal),
+        ("vertical", &report.vertical),
+    ] {
+        let correlation: Vec<String> = axis.correlation.iter().map(|c| format!("{c:.2}")).collect();
+        println!(
+            "  {name:<12} {:>10.3}  {:>9.3}  {:>11.3}  {:>10.3}  {:>5.3}  {}",
+            axis.declared_variance.sqrt(),
+            axis.total_variance.sqrt(),
+            axis.independent_variance.sqrt(),
+            axis.persistent_variance.sqrt(),
+            axis.bias_m,
+            correlation.join(" "),
+        );
+    }
+    println!(
+        "calibration -> {}: detection_noise_scale [{:.3}, {:.3}], position_floor_std [{:.3}, {:.3}] m",
+        out.display(),
+        calibration.detection_noise_scale[0],
+        calibration.detection_noise_scale[1],
+        calibration.position_floor_std[0],
+        calibration.position_floor_std[1],
+    );
+    println!(
+        "track covariance vs labels (confirmed, observed tracks; ideal: NEES 1.39, inside 0.95)"
+    );
+    let line = |name: &str,
+                frames: &[factor_tracker_engine::LidarFrameOutput],
+                truth: &[GroundTruthFrame]| {
+        match factor_tracker_engine::track_consistency(frames, truth, match_distance_m) {
+            Some(c) => println!(
+                "  {name:<26} matched {:>6}  median NEES {:>5.2}  inside 95 % {:.3}  median std {:.3} m  RMSE {:.3} m",
+                c.matched, c.median_nees, c.inside_95, c.median_std_m, c.rmse_m
+            ),
+            None => println!("  {name:<26} no track matched a label"),
+        }
+    };
+    line("declared", &before.lidar_frames, &truth);
+    line("calibrated (in sample)", &after, &truth);
+    println!(
+        "held-out check: fitted on the first half of the labelled scans, scored on the second"
+    );
+    line("declared", &before.lidar_frames, &second);
+    match &held_out {
+        Some(frames) => line("calibrated on first half", frames, &second),
+        None => println!("  too few labels in the first half to fit"),
+    }
+    Ok(())
 }
 
 /// Refines an existing output file's LiDAR frames (`--fgo-lag`, default 10).

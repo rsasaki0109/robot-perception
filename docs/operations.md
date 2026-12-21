@@ -10,7 +10,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | Concern | What happens |
 | --- | --- |
 | [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics`. |
-| [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). |
+| [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `factor-tracker calibrate` fits the covariance to labelled data. |
 | [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
 ## Failure detection
@@ -220,11 +220,82 @@ overconfident and tracks worse. Inflation recovers part of it:
 It recovers only part of it because the NIS reaches only about 2 there: the
 motion noise (`--accel-spectral-density 0.5`) dominates the innovation, and
 the persistent part of the detection error is invisible to it. The NIS
-checks the innovations, not the absolute error. Calibrating the absolute
-error needs labelled data: compare the track positions with labels (as
-above) and set the detection covariance from that. On GrandTour ETH-2 and on
-CODa with the declared 0.2 m the NIS stays below 3, the scales stay at 1 and
-the output is unchanged.
+checks the innovations, not the absolute error; for that, calibrate against
+labels ([below](#calibrating-against-labelled-data)). On GrandTour ETH-2 and
+on CODa with the declared 0.2 m the NIS stays below 3, the scales stay at 1
+and the output is unchanged.
+
+### Calibrating against labelled data
+
+`factor-tracker calibrate` fits the detection covariance and the reported
+covariance to labelled scans of your robot, detector and scenes:
+
+```sh
+factor-tracker calibrate --setup setup.json --inputs inputs.jsonl --truth truth.jsonl \
+    --out calibration.json <the tracker flags you run with>
+factor-tracker replay ... --noise-calibration calibration.json   # or stream; ROS 2: noise_calibration
+```
+
+`truth.jsonl` holds `truth3d` records (labelled object positions in the
+tracking frame) for the scans of `inputs.jsonl`. It does three things:
+
+1. **Splits the detection error.** Each scan's detections are matched to the
+   labels (Hungarian, within `--match-distance-m`, default 1 m). For the
+   same object `L` scans apart (`--persistence-lag`, default 5 = 0.5 s at
+   10 Hz) the autocovariance of the detection-minus-label error is the
+   **persistent** part: an offset that stays with the object, which the
+   filter cannot average away. The rest is the **independent** part. Error
+   correlated over fewer scans counts as independent, so the filter does
+   not mistake it for motion.
+2. **Sets the detection covariance** to the independent part:
+   `detection_noise_scale` (horizontal, vertical) multiplies the declared
+   covariance, as in `--adaptive-noise`. The gate never narrows below the
+   declared covariance.
+3. **Sets the floor** `position_floor_std` (horizontal, vertical): the
+   smallest standard deviation that, added to every reported track's
+   position covariance, puts 95 % of the labels inside the track's 95 %
+   region (horizontal ellipse, vertical interval). Track errors are
+   heavy-tailed (wrong associations, turns), so the floor comes from the
+   tracks, not from the persistent detection error alone. It is added at
+   output, after smoothing and refinement, and is not used by the filter.
+
+It prints the error split with its correlation over lags of 1 to 20 scans,
+the consistency with the declared and the calibrated covariance, and a
+held-out check: fitted on the first half of the labelled scans, scored on
+the second. The scale is relative to the declared covariance (stored as
+`declared_std`): recalibrate when the detector's declared covariance
+changes. `--adaptive-noise` can run on top.
+
+On CODa (development window 13:9700, 161 scans, about 50 pedestrians per
+scan, ROS 2 node settings):
+
+```text
+               declared std  error std  independent  persistent   bias  correlation at lag 1 2 5 10 20
+  horizontal        0.200      0.137        0.129       0.047  0.023  0.54 0.38 0.12 0.05 0.09
+  vertical          0.200      0.071        0.048       0.053  -0.001  0.77 0.65 0.55 0.47 0.31
+detection_noise_scale [0.417, 0.057], position_floor_std [0.120, 0.055] m
+```
+
+The horizontal error decorrelates within about 0.5 s; the height error
+persists (a box centre that sits at a fixed height on each person).
+
+| On CODa 13:9700 | Median NEES (ideal 1.39) | Labels in 95 % ellipse | Median std | HOTA | IDF1 | ID switches | Velocity error |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Declared 0.2 m | 0.67 | 0.93 | 0.12 m | 0.533 | 0.625 | 284 | 0.23 m/s |
+| Calibrated (in sample) | 0.45 | 0.95 | 0.15 m | 0.536 | 0.627 | 288 | 0.24 m/s |
+| Declared 0.05 m | 5.59 | 0.52 | 0.04 m | 0.493 | 0.549 | 411 | 0.30 m/s |
+
+Calibrating the 0.05 m input gives the same detection covariance (scale
+6.68 on 0.05 m, 0.417 on 0.2 m: both 0.129 m horizontal) and floor (0.118
+vs 0.120 m), and 0.95 coverage: the result does not depend on what the
+detector declares. Held out, it is
+weaker. Fitted on the first half of the window and scored on the second,
+the calibrated ellipse holds 0.85 of the labels against 0.89 for the
+declared 0.2 m, because the two halves differ (RMSE 0.14 m and 0.22 m: the
+crowd is denser later). Calibrate on labelled data that covers the scenes
+you will run in, and read the held-out line before you trust it. On the
+synthetic `cam-fixture` (white noise of 0.05 m declared as 0.1 m) it finds
+scale 0.26 (ideal 0.25), no persistent error, and median NEES 1.46.
 
 ## Recovery
 
