@@ -184,6 +184,16 @@ struct TrackerArgs {
     /// scan to scan.
     #[arg(long)]
     adaptive_noise_min_scale: Option<f64>,
+    /// Health: `tracks_missed` when the tracks seen within the last 0.5 s get
+    /// a detection less often than this (0-1, over 5 scans). Lower it for a
+    /// detector that often misses people; 0 disables. Default 0.5.
+    #[arg(long)]
+    health_min_hit_rate: Option<f64>,
+    /// Health: `unmatched_detections` when more than this share of the
+    /// detections (0-1, over 5 scans) belongs to no established track; 1
+    /// disables. Default 0.2.
+    #[arg(long)]
+    health_max_unmatched_share: Option<f64>,
     /// Health: moving average of the normalized innovation squared above
     /// which the filter is flagged inconsistent (3 is ideal). Default 12.
     #[arg(long)]
@@ -236,6 +246,8 @@ impl TrackerArgs {
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
             health_max_scan_gap_ms: self.health_max_scan_gap_ms,
             health_max_latency_ms: self.health_max_latency_ms,
+            health_min_hit_rate: self.health_min_hit_rate,
+            health_max_unmatched_share: self.health_max_unmatched_share,
             health_max_nis: self.health_max_nis,
             adaptive_noise: self.adaptive_noise,
             adaptive_noise_gain: self.adaptive_noise_gain,

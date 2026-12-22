@@ -30,9 +30,11 @@ Each `lidar_frame` record has a `health` object:
   "established_tracks": 3,
   "updated_established_tracks": 3,
   "all_missed_streak": 0,
+  "hit_rate": 0.93,
+  "unmatched_share": 0.02,
   "scan_nis": 0.41,
   "nis_average": 0.44,
-  "events": {"rejected_batches": 0, "dropped_batches": 0, "transform_unavailable": 0,
+  "events": {"rejected_detections": 0, "rejected_batches": 0, "dropped_batches": 0, "transform_unavailable": 0,
              "failed_tracks": 0, "reacquired_tracks": 0, "speed_clamped_tracks": 0,
              "timeline_resets": 0}
 }
@@ -45,22 +47,81 @@ Each `lidar_frame` record has a `health` object:
 | `scan_gap` | degraded, or failed above 2 s | The event time since the previous scan exceeds 500 ms | The LiDAR or detector stalled, or scans were dropped |
 | `high_latency` | degraded | Arrival time minus event time exceeds 500 ms | The detector is too slow, so the output is stale |
 | `all_tracks_missed` | degraded | For 3 scans in a row, none of 2 or more established tracks got a detection | Detector dropout, or an ego-pose jump that moved every detection |
+| `tracks_missed` | degraded | Over 5 scans, the tracks seen within the last 0.5 s got a detection less than half of the time | Part of the detections missing, noisy positions, an ego-pose jump |
+| `unmatched_detections` | degraded | Over 5 scans, more than 20 % of the detections belong to no established track | False detections, noisy positions, an ego-pose jump |
+| `repeated_detections` | degraded | 3 scans in a row carry exactly the same detections (at least 2) | The detector repeats its last output |
+| `scan_rate_drop` | degraded | The last 5 scans came more than 1.5 times slower than usual | Scans dropped now and then |
+| `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure |
+| `pose_frozen` | degraded | The ego pose is exactly the same for 3 scans although the robot moved at 0.5 m/s or more just before | Localization or odometry stopped updating |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
-| `batch_rejected` | degraded | A batch was invalid and skipped | Non-finite values, a covariance that is not positive definite, a wrong frame |
+| `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
+| `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
 | `batches_dropped` | degraded | Batches were late, duplicated, or overflowed the reorder buffer | Network jitter, or a reorder window that is too small |
 | `transform_unavailable` | degraded | A batch had no pose or transform | Missing odometry |
 | `track_failure` | degraded | A track's filter failed numerically and was removed | Extreme inputs |
 | `timeline_reset` | degraded | Tracking restarted after a backward time jump | See [timeline resets](#timeline-resets) |
 
-Event faults (`batch_rejected` and the rows after it) appear on the next
+Event faults (`detections_rejected` and the rows after it) appear on the next
 frame after the event and are cleared after that frame. `events` counts what
 happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
-`--health-max-scan-gap-ms`, `--health-max-latency-ms` and `--health-max-nis`.
+`--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
+`--health-min-hit-rate` and `--health-max-unmatched-share`.
 Faults describe the pipeline; they never change the tracking.
 
 On the GrandTour ETH-2 benchmark (`benchmarks/grandtour_eth2`, 201 scans),
 all 201 frames are `ok`.
+
+`tracks_missed` and `unmatched_detections` need about three people in view (15
+tracks or detections over 5 scans) and start after 10 scans with tracks. A
+detector that often misses people needs a lower `--health-min-hit-rate`; watch
+`hit_rate` in normal operation first (its minimum was 0.61 on CODa and 0.54 on
+GrandTour). In a noise-free simulation, still people raise
+`repeated_detections`, and a robot that stops within one scan raises
+`pose_frozen`; `HealthConfig::repeated_scans` and `frozen_pose_scans` turn them
+off with 0.
+
+### Does it notice real faults?
+
+`scripts/eval/fault_injection.py` breaks a recording on purpose and measures
+whether the health notices and how fast tracking recovers. On the eight CODa
+windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
+
+| fault | found before / now (of 8) | delay (scans) | tracking (F1) during the fault | people who keep their id |
+| --- | --- | --- | --- | --- |
+| all scans lost | 8 / 8 | first scan afterwards | -0.87 | 0 % |
+| half the scans lost | 0 / 8 | 4 | -0.35 | 100 % |
+| no detections | 8 / 8 | 2 | -0.87 | 0 % |
+| half the detections lost | 0 / 8 | 3 | -0.31 | 94 % |
+| one side blind | 0 / **5** | 3 | -0.30 | 62 % |
+| position noise 0.5 m | 0 / 8 | 4 | -0.11 | 29 % |
+| 30 false detections per scan | 0 / 8 | 0.5 | -0.11 | 100 % |
+| frozen detections | 0 / 8 | 1 | -0.44 | 16 % |
+| frozen ego pose | 0 / 8 | 1 | -0.01 | 6 % |
+| ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | -0.02 to -0.03 | 35 / 1 / 27 % |
+| no ego pose | 8 / 8 | first scan afterwards | -0.87 | 0 % |
+| clock back 1 h | 8 / 8 | 0 | -0.05 | 0 % |
+| one stamp 60 s ahead | 8 / 8 | 11 | -0.09 | 0 % |
+| scans 1 s late | 8 / 8 | 0 | 0 | 100 % |
+| one invalid detection per scan | 8 / 8 | 0 | -0.02 (before: -0.87) | 100 % (before: 0 %) |
+
+"Now" is after adding the checks above; none of the 1285 undisturbed CODa
+frames and 201 GrandTour frames raises a fault. The thresholds were chosen on
+the same eight windows; with the faults at two other times and lasting 1 s and
+1.5 s the results held, except `one side blind` (3 and 4 of 8).
+
+What to take from it:
+
+- Positions recover within 1-2 scans of the end of every fault. **The ids do
+  not**: after 2 s without data, a pose jump or a clock jump most people have a
+  new id. A consumer that follows one person has to find them again after
+  these faults.
+- A detector that is blind on one side is only noticed while the people there
+  are still expected. Where few people are on that side it stays hidden.
+- F1 is measured in the robot's frame. After a pose fault the tracks are right
+  relative to the robot, but wrong in the map.
+- When no scans arrive at all, only `--input-timeout-ms` (below) can tell while
+  it lasts.
 
 ### Silent input
 
@@ -376,8 +437,11 @@ deviation of 0.036 m for an actual error of 0.037 m per axis.
 
 ### Invalid input
 
-A batch that cannot be processed (non-finite values, a covariance that is not
-positive definite, a wrong frame, a numerical failure) is skipped. The
+A detection with non-finite values or a covariance that is not positive
+definite is left out, and the rest of its scan is used (`detections_rejected`);
+the `observation_index` in the output then counts the detections that were
+used. A batch that cannot be processed (a wrong frame, only invalid detections,
+a numerical failure) is skipped. The
 tracker state rolls back to what it was before the batch, the event is
 logged, and the batches after it are processed as usual. Earlier versions
 stopped `stream` with an error. Lines that are not valid JSON are skipped

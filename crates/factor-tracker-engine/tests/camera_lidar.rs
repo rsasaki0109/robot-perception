@@ -749,12 +749,14 @@ mod operations {
         CameraAssistedLidarEngine::new(config, test_calibration(), None).unwrap()
     }
 
-    /// Feeds scan `sequence` at `ms` milliseconds with people at `xs`.
+    /// Feeds scan `sequence` at `ms` milliseconds with people at `xs`, moved
+    /// by 1 mm in every other scan: exactly repeated detections are a fault.
     fn feed(engine: &mut CameraAssistedLidarEngine, sequence: u64, ms: i64, xs: &[f64]) {
         let t = Timestamp::from_nanos(ms * 1_000_000);
         let detections = xs
             .iter()
-            .map(|&x| lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1)))
+            .map(|&x| x + 0.001 * (sequence % 2) as f64)
+            .map(|x| lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1)))
             .collect();
         engine.ingest(lidar_batch(1, sequence, t, detections), t);
         engine.poll(t).unwrap();
@@ -850,6 +852,45 @@ mod operations {
             .collect();
         assert!(faults[6].is_empty());
         assert_eq!(faults[7], vec!["all_tracks_missed".to_string()]);
+    }
+
+    #[test]
+    fn a_detector_that_repeats_its_output_is_reported() {
+        let mut engine = engine();
+        for k in 0..5 {
+            feed(&mut engine, k, k as i64 * 100, &[5.0, 10.0]);
+        }
+        // Even sequence numbers only: the same positions every time.
+        for k in 3..7 {
+            feed(&mut engine, 2 * k, k as i64 * 100 + 200, &[5.0, 10.0]);
+        }
+        let frames = engine.take_lidar_frames();
+        let faults = |k: usize| frames[k].health.as_ref().unwrap().faults.clone();
+        assert!((0..5).all(|k| faults(k).is_empty()));
+        assert_eq!(faults(8), vec!["repeated_detections".to_string()]);
+    }
+
+    #[test]
+    fn one_invalid_detection_does_not_cost_the_scan() {
+        let mut engine = engine();
+        for k in 0..5 {
+            feed(&mut engine, k, k as i64 * 100, &[5.0, 10.0]);
+        }
+        let t = Timestamp::from_nanos(500_000_000);
+        let mut bad = lidar_detection(Vector3::new(20.0, 0.0, 0.0), Some(1));
+        bad.covariance = Matrix3::zeros();
+        let good = |x: f64| lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1));
+        engine.ingest(lidar_batch(1, 5, t, vec![bad, good(5.01), good(10.01)]), t);
+        engine.poll(t).unwrap();
+        let frames = engine.take_lidar_frames();
+        assert_eq!(frames.len(), 6);
+        let last = frames.last().unwrap();
+        assert_eq!(last.observations.len(), 2);
+        assert!(last.tracks.iter().all(|t| !t.prediction_only));
+        let health = last.health.as_ref().unwrap();
+        assert_eq!(health.faults, vec!["detections_rejected".to_string()]);
+        assert_eq!(health.events.rejected_detections, 1);
+        assert_eq!(health.events.rejected_batches, 0);
     }
 
     #[test]

@@ -114,6 +114,10 @@ pub struct TrackerOverrides {
     pub health_max_scan_gap_ms: Option<i64>,
     /// Health: degraded above this arrival delay (ms).
     pub health_max_latency_ms: Option<i64>,
+    /// Health: `tracks_missed` below this hit rate; 0 disables.
+    pub health_min_hit_rate: Option<f64>,
+    /// Health: `unmatched_detections` above this share; 1 disables.
+    pub health_max_unmatched_share: Option<f64>,
     /// Health: filter inconsistent above this NIS average.
     pub health_max_nis: Option<f64>,
     /// Adapt the detection covariances online.
@@ -376,6 +380,12 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_max_latency_ms {
         config.health.max_latency_ns = value * 1_000_000;
+    }
+    if let Some(value) = overrides.health_min_hit_rate {
+        config.health.min_hit_rate = value;
+    }
+    if let Some(value) = overrides.health_max_unmatched_share {
+        config.health.max_unmatched_share = value;
     }
     if let Some(value) = overrides.health_max_nis {
         config.health.max_nis_average = value;
