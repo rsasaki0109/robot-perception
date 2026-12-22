@@ -420,11 +420,20 @@ fn stream_survives_an_invalid_batch_and_reports_it() {
     let (dir, lines) = fixture_inputs("stream-invalid");
     let lidar: Vec<&String> = lines.iter().filter(|l| l.contains("lidar_batch")).collect();
     let mut bad: Value = serde_json::from_str(lidar[5]).unwrap();
-    bad["detections"][0]["covariance"] = serde_json::json!(vec![0.0; 9]);
+    for detection in bad["detections"].as_array_mut().unwrap() {
+        detection["covariance"] = serde_json::json!(vec![0.0; 9]);
+    }
+    // One invalid detection only costs that detection.
+    let mut partly: Value = serde_json::from_str(lidar[8]).unwrap();
+    let mut extra = partly["detections"][0].clone();
+    extra["covariance"] = serde_json::json!(vec![0.0; 9]);
+    partly["detections"].as_array_mut().unwrap().push(extra);
     let mut input = String::new();
     for (k, line) in lidar.iter().enumerate() {
         if k == 5 {
             input.push_str(&bad.to_string());
+        } else if k == 8 {
+            input.push_str(&partly.to_string());
         } else {
             input.push_str(line);
         }
@@ -439,6 +448,11 @@ fn stream_survives_an_invalid_batch_and_reports_it() {
     assert_eq!(frames[5]["health"]["status"], "degraded");
     assert_eq!(frames[5]["health"]["faults"][0], "batch_rejected");
     assert_eq!(frames[6]["health"]["status"], "ok");
+    assert_eq!(
+        frames[7]["health"]["faults"],
+        serde_json::json!(["detections_rejected"])
+    );
+    assert_eq!(frames[8]["health"]["status"], "ok");
     assert!(records
         .iter()
         .any(|r| r["type"] == "diagnostic" && r["code"] == "core_rejected"));

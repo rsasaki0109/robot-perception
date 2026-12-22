@@ -22,6 +22,9 @@ pub struct EngineCounters {
     pub camera_unmatched: u64,
     /// Batches rejected by frame or content validation.
     pub rejected_invalid: u64,
+    /// Invalid detections left out of otherwise valid batches.
+    #[serde(default)]
+    pub rejected_detections: u64,
     /// Timeline resets after a backward time jump.
     #[serde(default)]
     pub timeline_resets: u64,

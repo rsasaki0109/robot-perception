@@ -22,10 +22,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use factor_tracker_core::math::validate_covariance;
 use factor_tracker_core::{
     BBox2D, BatchReport3D, Cartesian3DTracker, Cartesian3DTrackerConfig, ClassLabel, ClassPrior,
-    FrameId, ObservationBatch3D, ObservationOutcome, Position3DObservation, Timestamp, TrackId,
-    TrackLifecycleState,
+    FrameId, ObservationAssociation, ObservationBatch3D, ObservationOutcome, Position3DObservation,
+    Timestamp, TrackId, TrackLifecycleState,
 };
 use nalgebra::{Matrix3, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
@@ -39,8 +40,8 @@ use crate::diagnostics::{
 };
 use crate::error::{EngineError, EngineResult};
 use crate::geometry::{inverse, Box3DShape, Calibration, ProjectedBox};
-use crate::health::{FrameHealth, HealthConfig, HealthMonitor, ScanFacts};
-use crate::input::{CameraBatch, EngineBatch, LidarBatch};
+use crate::health::{FrameHealth, HealthConfig, HealthMonitor, ScanFacts, RECENT_TRACK_NS};
+use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
 use crate::reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig};
 
@@ -688,6 +689,36 @@ impl CameraAssistedLidarEngine {
                 }
             };
 
+        // One invalid detection must not cost the whole scan. If all of them
+        // are, the tracker rejects the batch below.
+        let valid = |d: &LidarDetection| {
+            d.position.iter().all(|v| v.is_finite())
+                && d.velocity.is_none_or(|v| v.iter().all(|x| x.is_finite()))
+                && validate_covariance(&d.covariance, "detection covariance").is_ok()
+        };
+        let valid_count = batch.detections.iter().filter(|d| valid(d)).count();
+        let rejected = batch.detections.len() - valid_count;
+        let without_invalid;
+        let batch = if rejected > 0 && valid_count > 0 {
+            self.counters.rejected_detections += rejected as u64;
+            self.health.events_mut().rejected_detections += rejected as u64;
+            self.log.push(DiagnosticEvent {
+                arrival_time,
+                event_time: Some(batch.event_time),
+                sensor_id: Some(batch.sensor_id),
+                code: "detections_rejected",
+                level: DiagnosticLevel::Warn,
+                message: format!("{rejected} invalid detections left out"),
+            });
+            let mut copy = batch.clone();
+            copy.detections.retain(|d| valid(d));
+            without_invalid = copy;
+            &without_invalid
+        } else {
+            batch
+        };
+
+        let raw_pose = self.poses.is_some().then(|| sensor_to_tracking.clone());
         let (sensor_to_tracking, pose_correction) = match &mut self.pose_corrector {
             Some(corrector) => {
                 let landmarks: Vec<Vector3<f64>> = batch
@@ -733,13 +764,19 @@ impl CameraAssistedLidarEngine {
             observations,
         };
 
-        let established_before: Vec<TrackId> = self
-            .tracker
-            .snapshots()
-            .iter()
-            .filter(|s| s.lifecycle != TrackLifecycleState::Tentative)
-            .map(|s| s.track_id)
-            .collect();
+        let mut established_before: Vec<TrackId> = Vec::new();
+        let mut recent_before: Vec<TrackId> = Vec::new();
+        for s in self.tracker.snapshots() {
+            if s.lifecycle == TrackLifecycleState::Tentative {
+                continue;
+            }
+            established_before.push(s.track_id);
+            if s.last_observation_timestamp.is_some_and(|last| {
+                batch.event_time.as_nanos() - last.as_nanos() <= RECENT_TRACK_NS
+            }) {
+                recent_before.push(s.track_id);
+            }
+        }
         let (snapshots, report) = match self.tracker.process_batch_reported(&core_batch) {
             Ok(value) => value,
             Err(error) => {
@@ -781,18 +818,27 @@ impl CameraAssistedLidarEngine {
         self.counters.failed_tracks += report.failed_track_ids.len() as u64;
         self.counters.speed_clamped_tracks += report.speed_clamped_track_ids.len() as u64;
         self.counters.reacquired_tracks += reacquired;
-        let updated_established = report
+        let updates_one_of = |a: &ObservationAssociation, tracks: &[TrackId]| {
+            matches!(
+                a.outcome,
+                ObservationOutcome::Updated | ObservationOutcome::Reacquired
+            ) && a.track_id.is_some_and(|id| tracks.contains(&id))
+        };
+        let count_updates = |tracks: &[TrackId]| {
+            report
+                .associations
+                .iter()
+                .filter(|a| updates_one_of(a, tracks))
+                .count()
+        };
+        let min_score = self.config.tracker.common.new_track_score_threshold;
+        let strong: Vec<&ObservationAssociation> = report
             .associations
             .iter()
             .filter(|a| {
-                matches!(
-                    a.outcome,
-                    ObservationOutcome::Updated | ObservationOutcome::Reacquired
-                ) && a
-                    .track_id
-                    .is_some_and(|id| established_before.contains(&id))
+                min_score.is_none_or(|min| batch.detections[a.observation_index].score >= min)
             })
-            .count();
+            .collect();
         let health = self.health.frame(ScanFacts {
             event_ns: batch.event_time.as_nanos(),
             latency_ns: (arrival_time.as_nanos() != i64::MAX).then(|| {
@@ -802,7 +848,16 @@ impl CameraAssistedLidarEngine {
             }),
             detections: batch.detections.len(),
             established_tracks: established_before.len(),
-            updated_established_tracks: updated_established,
+            updated_established_tracks: count_updates(&established_before),
+            recent_tracks: recent_before.len(),
+            updated_recent_tracks: count_updates(&recent_before),
+            strong_detections: strong.len(),
+            unmatched_strong_detections: strong
+                .iter()
+                .filter(|a| !updates_one_of(a, &established_before))
+                .count(),
+            positions: batch.detections.iter().map(|d| d.position).collect(),
+            pose: raw_pose,
             scan_nis: report.mean_nis,
             noise_scale: report
                 .noise_scale
