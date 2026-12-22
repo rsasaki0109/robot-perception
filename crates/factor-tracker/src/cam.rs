@@ -16,8 +16,8 @@ use factor_tracker_engine::io::{
 use factor_tracker_engine::kitti::{prepare_sequence, KittiSequencePaths};
 use factor_tracker_engine::setup::EngineSetup;
 use factor_tracker_engine::{
-    fixture, replay, AllCounters, CameraAssistedLidarEngine, FgoConfig, FixedLagRefiner,
-    FixedLagSmoother, HealthStatus,
+    fixture, replay, AllCounters, CameraAssistedLidarEngine, ContinuousMap, FgoConfig,
+    FixedLagRefiner, FixedLagSmoother, HealthStatus,
 };
 
 use crate::jsonl::CliResult;
@@ -110,6 +110,8 @@ pub struct TrackerOverrides {
     pub max_speed_mps: Option<f64>,
     /// Backward time jump (ms) that restarts tracking; 0 never restarts.
     pub reset_on_time_jump_ms: Option<i64>,
+    /// Do not move the tracks with a jump of the ego pose.
+    pub no_follow_pose_jumps: bool,
     /// Health: degraded above this scan gap (ms).
     pub health_max_scan_gap_ms: Option<i64>,
     /// Health: degraded above this arrival delay (ms).
@@ -371,6 +373,9 @@ fn engine_config(
     if let Some(value) = overrides.reset_on_time_jump_ms {
         config.reset_on_time_jump_ns = (value > 0).then(|| value * 1_000_000);
     }
+    if overrides.no_follow_pose_jumps {
+        config.follow_pose_jumps = false;
+    }
     if let Some(value) = overrides.health_max_scan_gap_ms {
         config.health.max_scan_gap_ns = value * 1_000_000;
         config.health.failed_scan_gap_ns = config
@@ -420,25 +425,15 @@ pub fn replay_setup(
     let inputs = read_inputs(inputs_path)?;
     let injected = inject::apply(&inputs, &options.injection);
     let config = engine_config(options.mode, &calibration, options.tracker);
-    let mut smoother = options.tracker.smoother(&config)?;
+    let mut post = PostProcess::new(
+        options.tracker.smoother(&config)?,
+        TrackerOverrides {
+            smooth_realtime: false,
+            ..options.tracker
+        },
+    );
     let engine = replay::run(calibration, poses, config, &injected)?;
-    let mut lidar_frames = engine.lidar_frames().to_vec();
-    if let Some(smoother) = smoother.as_mut() {
-        let mut smoothed: Vec<_> = lidar_frames
-            .into_iter()
-            .flat_map(|frame| smoother.push(frame))
-            .collect();
-        smoothed.extend(smoother.finish());
-        lidar_frames = smoothed;
-    }
-    if let Some(mut refiner) = options.tracker.refiner() {
-        let mut refined = Vec::with_capacity(lidar_frames.len());
-        for frame in lidar_frames {
-            refined.extend(refiner.push(frame));
-        }
-        refined.extend(refiner.finish());
-        lidar_frames = refined;
-    }
+    let mut lidar_frames = post.run(engine.lidar_frames().to_vec());
     options.tracker.filter_reported(&mut lidar_frames);
     Ok(ReplayResult {
         lidar_frames,
@@ -495,12 +490,7 @@ pub fn run_stream<R: BufRead + Send + 'static>(
     let (calibration, poses) = load_setup(setup)?;
     let mut config = engine_config(parse_mode(mode)?, &calibration, tracker);
     config.reorder.window_ns = options.reorder_window_ns;
-    let mut post = PostProcess {
-        smoother: tracker.smoother(&config)?,
-        refiner: tracker.refiner(),
-        epoch: 0,
-        report: tracker,
-    };
+    let mut post = PostProcess::new(tracker.smoother(&config)?, tracker);
     let mut engine = CameraAssistedLidarEngine::new(config, calibration, poses)?;
 
     // Lines are read on their own thread so a silent input can be noticed.
@@ -594,16 +584,38 @@ pub struct StreamOptions {
     pub emit_diagnostics: bool,
 }
 
-/// The optional fixed-lag stages after the engine in `stream`.
+/// The optional fixed-lag stages after the engine.
 struct PostProcess {
     smoother: Option<FixedLagSmoother>,
     refiner: Option<FixedLagRefiner>,
     /// Timeline epoch of the frames in the stages.
     epoch: u64,
+    /// The stages combine scans, so they need a map without pose jumps.
+    map: ContinuousMap,
     report: TrackerOverrides,
 }
 
 impl PostProcess {
+    fn new(smoother: Option<FixedLagSmoother>, report: TrackerOverrides) -> Self {
+        PostProcess {
+            smoother,
+            refiner: report.refiner(),
+            epoch: 0,
+            map: ContinuousMap::default(),
+            report,
+        }
+    }
+
+    /// Runs a complete recording through the stages.
+    fn run(
+        &mut self,
+        frames: Vec<factor_tracker_engine::LidarFrameOutput>,
+    ) -> Vec<factor_tracker_engine::LidarFrameOutput> {
+        let mut out: Vec<_> = frames.into_iter().flat_map(|f| self.push(f)).collect();
+        out.extend(self.drain(false));
+        out
+    }
+
     /// Runs one frame through the stages. A frame of a new timeline epoch
     /// first drains the stages, so frames of two timelines are never
     /// smoothed or re-associated together.
@@ -615,7 +627,14 @@ impl PostProcess {
         if frame.epoch() != self.epoch {
             out.extend(self.drain(true));
             self.epoch = frame.epoch();
+            self.map = ContinuousMap::default();
         }
+        if self.smoother.is_none() && self.refiner.is_none() {
+            out.push(frame);
+            return out;
+        }
+        let mut frame = frame;
+        self.map.enter(&mut frame);
         let mut frames = vec![frame];
         if let Some(smoother) = &mut self.smoother {
             let realtime = if self.report.smooth_realtime {
@@ -632,6 +651,7 @@ impl PostProcess {
         if let Some(refiner) = &mut self.refiner {
             frames = frames.into_iter().flat_map(|f| refiner.push(f)).collect();
         }
+        frames.iter_mut().for_each(|f| self.map.leave(f));
         out.extend(frames);
         out
     }
@@ -651,6 +671,7 @@ impl PostProcess {
                 refiner.finish()
             });
         }
+        frames.iter_mut().for_each(|f| self.map.leave(f));
         frames
     }
 }
@@ -826,16 +847,12 @@ pub fn run_refine(input: &Path, output: &Path, mut tracker: TrackerOverrides) ->
     if tracker.fgo_lag == 0 {
         tracker.fgo_lag = 10;
     }
-    let mut refiner = tracker.refiner().expect("fgo_lag > 0");
+    let mut post = PostProcess::new(None, tracker);
     let (lidar, camera) = read_output_frames(input)?;
-    let mut refined = Vec::with_capacity(lidar.len());
-    for frame in lidar {
-        refined.extend(refiner.push(frame));
-    }
-    refined.extend(refiner.finish());
+    let mut refined = post.run(lidar);
     tracker.filter_reported(&mut refined);
     write_outputs(output, &refined, &camera)?;
-    let c = refiner.counters();
+    let c = post.refiner.as_ref().expect("fgo_lag > 0").counters();
     println!(
         "refined {} frames: {} swaps, {} merges, {} splits, {} detections to clutter -> {}",
         refined.len(),

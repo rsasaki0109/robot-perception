@@ -11,7 +11,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | --- | --- |
 | [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics`. |
 | [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `factor-tracker calibrate` fits the covariance to labelled data. |
-| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
+| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and keep their ids. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
 ## Failure detection
 
@@ -34,7 +34,7 @@ Each `lidar_frame` record has a `health` object:
   "unmatched_share": 0.02,
   "scan_nis": 0.41,
   "nis_average": 0.44,
-  "events": {"rejected_detections": 0, "rejected_batches": 0, "dropped_batches": 0, "transform_unavailable": 0,
+  "events": {"rejected_detections": 0, "rejected_batches": 0, "dropped_batches": 0, "time_outliers": 0, "transform_unavailable": 0,
              "failed_tracks": 0, "reacquired_tracks": 0, "speed_clamped_tracks": 0,
              "timeline_resets": 0}
 }
@@ -51,12 +51,13 @@ Each `lidar_frame` record has a `health` object:
 | `unmatched_detections` | degraded | Over 5 scans, more than 20 % of the detections belong to no established track | False detections, noisy positions, an ego-pose jump |
 | `repeated_detections` | degraded | 3 scans in a row carry exactly the same detections (at least 2) | The detector repeats its last output |
 | `scan_rate_drop` | degraded | The last 5 scans came more than 1.5 times slower than usual | Scans dropped now and then |
-| `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure |
+| `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure; the tracks [follow it](#ego-pose-jumps) |
 | `pose_frozen` | degraded | The ego pose is exactly the same for 3 scans although the robot moved at 0.5 m/s or more just before | Localization or odometry stopped updating |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
 | `batches_dropped` | degraded | Batches were late, duplicated, or overflowed the reorder buffer | Network jitter, or a reorder window that is too small |
+| `time_outlier` | degraded | A scan was dropped because its time stamp jumped and the next one's did not | One wrong time stamp |
 | `transform_unavailable` | degraded | A batch had no pose or transform | Missing odometry |
 | `track_failure` | degraded | A track's filter failed numerically and was removed | Extreme inputs |
 | `timeline_reset` | degraded | Tracking restarted after a backward time jump | See [timeline resets](#timeline-resets) |
@@ -67,7 +68,8 @@ happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
 `--health-min-hit-rate` and `--health-max-unmatched-share`.
-Faults describe the pipeline; they never change the tracking.
+Faults describe the pipeline; they never change the tracking. (The limits of
+`pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
 On the GrandTour ETH-2 benchmark (`benchmarks/grandtour_eth2`, 201 scans),
 all 201 frames are `ok`.
@@ -97,11 +99,13 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 | position noise 0.5 m | 0 / 8 | 4 | -0.11 | 29 % |
 | 30 false detections per scan | 0 / 8 | 0.5 | -0.11 | 100 % |
 | frozen detections | 0 / 8 | 1 | -0.44 | 16 % |
-| frozen ego pose | 0 / 8 | 1 | -0.01 | 6 % |
-| ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | -0.02 to -0.03 | 35 / 1 / 27 % |
+| frozen ego pose | 0 / 8 | 1 | -0.01 | 62 % (before: 6 %) |
+| ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 98 / 97 / 99 % (before: 35 / 1 / 27 %) |
+| ego pose 3 m off for 2 s, then corrected | - / 8 | 0 | 0 (before: -0.03) | 98 % (before: 8 %) |
+| ego pose jitters by 0.1 m / 0.3 m | - / 0 and 8 | 2 | 0 / -0.01 | 100 / 88 % (before: 100 / 87 %) |
 | no ego pose | 8 / 8 | first scan afterwards | -0.87 | 0 % |
 | clock back 1 h | 8 / 8 | 0 | -0.05 | 0 % |
-| one stamp 60 s ahead | 8 / 8 | 11 | -0.09 | 0 % |
+| one stamp 60 s ahead | 8 / 8 | 0 | -0.04, only that scan (before: -0.09) | 100 % (before: 0 %) |
 | scans 1 s late | 8 / 8 | 0 | 0 | 100 % |
 | one invalid detection per scan | 8 / 8 | 0 | -0.02 (before: -0.87) | 100 % (before: 0 %) |
 
@@ -113,9 +117,10 @@ the same eight windows; with the faults at two other times and lasting 1 s and
 What to take from it:
 
 - Positions recover within 1-2 scans of the end of every fault. **The ids do
-  not**: after 2 s without data, a pose jump or a clock jump most people have a
-  new id. A consumer that follows one person has to find them again after
-  these faults.
+  not always**: after 2 s without data or a clock that goes back for good,
+  people have new ids. A consumer that follows one person has to find them
+  again after these faults. An ego-pose jump or a single wrong time stamp no
+  longer costs the ids.
 - A detector that is blind on one side is only noticed while the people there
   are still expected. Where few people are on that side it stays hidden.
 - F1 is measured in the robot's frame. After a pose fault the tracks are right
@@ -460,13 +465,15 @@ following batch.
 
 A batch whose event time is more than `reset_on_time_jump_ns` (default 2 s,
 `--reset-on-time-jump-ms`, 0 disables) older than the last processed batch
-means the timeline restarted. This happens when a log is replayed from the
+means the timeline restarted, if the sensor's next batch agrees with it (a
+single one is a [wrong time stamp](#single-wrong-time-stamps)). This happens when a log is replayed from the
 start, a simulator resets, or a sensor clock jumps. The engine then:
 
 1. Processes the batches still buffered.
 2. Drops every track, forgets the timeline and sequence numbers, and
    restarts the pose corrector.
-3. Tracks the new timeline from that batch.
+3. Tracks the new timeline from that batch, which was held until the next one
+   arrived; no scan is lost.
 
 Track ids continue from the previous timeline and are never reused.
 `health.epoch` counts the resets, and the first frame after a reset carries
@@ -475,8 +482,51 @@ boundary, so frames of two timelines are never smoothed or re-associated
 together. Smaller backward jumps are late batches; they are dropped and
 counted as before.
 
-A spurious forward jump also recovers: after one batch stamped far in the
-future, every correct batch looks too old, so the first one triggers a reset.
+### Single wrong time stamps
+
+One batch stamped far from the others used to restart tracking: after a stamp
+60 s ahead, every correct batch looked too old. Now a batch is put aside when
+its event time
+
+- is more than `reset_on_time_jump_ns` before the last processed batch, or
+- runs ahead of the newest batch by more than that although its arrival time
+  does not.
+
+If the next batch of the same sensor agrees with it, the clock did jump and
+both are used. If a batch with the usual time comes first, only the stamp was
+wrong: the batch is dropped, the next frame carries `time_outlier`, and
+tracking goes on with the same ids. A stamp ahead can only be recognized when
+the arrival times are real; if they are copies of the event times, it still
+restarts tracking.
+
+### Ego-pose jumps
+
+When localization corrects itself (loop closure, relocalization) or glitches,
+the robot jumps in the map, and with it every detection. The people did not
+move, but their tracks no longer match and get new ids. The engine now moves
+all tracks by the same jump, so they stay where they were relative to the
+robot. It makes no difference whether the pose was wrong before the jump or is
+wrong after it, or whether a person walks or stands: on CODa, 95-99 % of the
+people tracked before a 3 m jump are afterwards within 0.3 m of where they are
+without it, also with `--smooth-lag` or `--fgo-lag` (0 % before).
+
+- A jump is a pose more than 0.5 m or 8 degrees from where the robot's motion
+  leads (`HealthConfig::pose_jump_m`, `pose_jump_deg`). Smaller ones are left
+  to the filter.
+- The tracks are only moved if the pose was steady before and the move at least
+  halves their distance to the detections of the scan. Without these checks, a
+  pose that jitters by 0.3 m from scan to scan was taken for many jumps and
+  cost nearly all ids (1 % kept); with them, ids and velocities are as
+  good as without moving (84-88 % kept, median velocity error 0.59 m/s for
+  both; at 0.2 m of jitter 0.40 against 0.38 m/s).
+- The frame has `pose_jump_shift`, the row-major 4x4 transform the tracks were
+  moved by. A consumer that remembers positions in the map (trajectories, a
+  goal next to a person) has to apply it to them. The ROS 2 topics do not carry
+  it.
+- After a frozen pose the catch-up is such a jump too, but the tracks have
+  taken on wrong velocities by then: 58-93 % keep their id.
+- A jump during a gap of more than 0.5 s is not noticed.
+- `--no-follow-pose-jumps` (`EngineConfig::follow_pose_jumps`) turns it off.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.

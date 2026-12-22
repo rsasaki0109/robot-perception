@@ -845,6 +845,34 @@ impl Cartesian3DTracker {
         }
     }
 
+    /// Moves every track by `transform` within the tracking frame: use it
+    /// when the frame itself jumped (the ego pose was corrected at once), so
+    /// that the tracks stay where they were relative to the sensor.
+    pub fn move_tracks(&mut self, transform: &crate::RigidTransform3D) -> Result<(), TrackerError> {
+        let r = transform.rotation();
+        let mut d = SMatrix::<f64, 6, 6>::zeros();
+        d.fixed_view_mut::<3, 3>(0, 0).copy_from(r);
+        d.fixed_view_mut::<3, 3>(3, 3).copy_from(r);
+        let mut moved = self.tracks.clone();
+        for track in &mut moved {
+            let mut state = d * track.filter.state();
+            for k in 0..3 {
+                state[k] += transform.translation()[k];
+            }
+            let covariance = d * track.filter.covariance() * d.transpose();
+            track
+                .filter
+                .set_estimate(state, 0.5 * (covariance + covariance.transpose()))?;
+            track.last_observed_position =
+                transform.transform_position(&track.last_observed_position);
+        }
+        self.tracks = moved;
+        for candidate in &mut self.birth_candidates {
+            candidate.position = transform.transform_position(&candidate.position);
+        }
+        Ok(())
+    }
+
     /// Sets or replaces a track's soft class prior.
     ///
     /// Returns `false` (and changes nothing) when no such track exists or when

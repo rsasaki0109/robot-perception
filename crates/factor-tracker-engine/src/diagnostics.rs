@@ -25,6 +25,12 @@ pub struct EngineCounters {
     /// Invalid detections left out of otherwise valid batches.
     #[serde(default)]
     pub rejected_detections: u64,
+    /// Ego-pose jumps the tracks were moved with.
+    #[serde(default)]
+    pub pose_jumps: u64,
+    /// Batches dropped because only their time stamp jumped.
+    #[serde(default)]
+    pub time_outliers: u64,
     /// Timeline resets after a backward time jump.
     #[serde(default)]
     pub timeline_resets: u64,

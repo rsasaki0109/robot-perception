@@ -39,6 +39,7 @@ pub mod io;
 pub mod kitti;
 pub mod landmarks;
 pub mod noise_calibration;
+pub mod pose_jump;
 pub mod reorder;
 pub mod replay;
 pub mod setup;
@@ -72,6 +73,7 @@ pub use noise_calibration::{
     coverage_scale, detection_errors, track_consistency, ConsistencyReport, DetectionErrorReport,
     NoiseCalibration,
 };
+pub use pose_jump::ContinuousMap;
 pub use reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig, ReorderCounters};
 pub use setup::EngineSetup;
 pub use smoother::FixedLagSmoother;

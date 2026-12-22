@@ -164,6 +164,14 @@ fn rigid_from_vec16(values: &[f64], context: &str) -> EngineResult<RigidTransfor
     rigid_from_matrix4(&matrix).map_err(|error| EngineError::data(format!("{context}: {error}")))
 }
 
+/// The inverse of [`transform_to_vec16`]; `None` if `values` is not a rigid
+/// transform.
+pub fn vec16_to_transform(values: &[f64]) -> Option<RigidTransform3D> {
+    (values.len() == 16)
+        .then(|| nalgebra::Matrix4::from_row_slice(values))
+        .and_then(|matrix| crate::geometry::rigid_from_matrix4(&matrix).ok())
+}
+
 /// Serializes a rigid transform to a row-major `4x4` vector.
 pub fn transform_to_vec16(transform: &RigidTransform3D) -> Vec<f64> {
     let r = transform.rotation();
