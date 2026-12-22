@@ -110,10 +110,12 @@ each group.
   fix that (even the truth velocity with 0.3 m/s noise gains only 0.01 IDF1).
   Each track now reports `id_change_probability` instead, which flags about
   half of these changes.
-  Fault injection (`scripts/eval/fault_injection.py`, 17 faults on the eight
+  Fault injection (`scripts/eval/fault_injection.py`, 21 faults on the eight
   windows) showed that partial failures went unnoticed; the health now finds
-  all but a detector blind on one side (5 of 8). Next: keep the ids through a
-  pose jump and a single wrong time stamp, which lose most of them.
+  all but a detector blind on one side (5 of 8). Tracks
+  now follow ego-pose jumps (97-99 % of the ids kept, 1-35 % before) and
+  survive a single wrong time stamp. Next: keep the ids through 2 s without
+  data, which still loses all of them.
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.

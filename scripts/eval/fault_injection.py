@@ -111,11 +111,22 @@ def frozen_pose(run, scans):
         run.pose[k] = run.pose[scans[0] - 1]
 
 
-def pose_jump(x, yaw_deg):
+def pose_jump(x, yaw_deg, scans_long=None):
+    """Every pose from the start on is wrong; with scans_long, only so many."""
     def fault(run, scans):
         c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
         step = np.array([[c, -s, 0, x], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
-        for k in range(scans[0], len(run.scans)):
+        end = len(run.scans) if scans_long is None else scans[0] + scans_long
+        for k in range(scans[0], end):
+            run.pose[k] = run.pose[k] @ step
+    return fault
+
+
+def noisy_pose(sigma):
+    def fault(run, scans):
+        for k in scans:
+            step = np.eye(4)
+            step[:2, 3] = run.rng.normal(0, sigma, 2)
             run.pose[k] = run.pose[k] @ step
     return fault
 
@@ -164,6 +175,10 @@ FAULTS = {
     "pose jump 1 m": (pose_jump(1.0, 0), True),
     "pose jump 3 m": (pose_jump(3.0, 0), True),
     "pose jump 10 deg": (pose_jump(0, 10), True),
+    "pose 3 m off then corrected": (pose_jump(3.0, 0, 20), False),
+    "pose 3 m off for 1 scan": (pose_jump(3.0, 0, 1), False),
+    "pose noise 0.1 m": (noisy_pose(0.1), False),
+    "pose noise 0.3 m": (noisy_pose(0.3), False),
     "no pose": (missing_pose, False),
     "clock back 1 h": (clock_back, True),
     "clock spike 60 s": (clock_spike, False),
@@ -202,7 +217,10 @@ def execute(binary, directory, name, scans, flags):
 def score(run, base, scans, permanent):
     end = scans[-1] + 1
     start, flagged = scans[0], lambda r, k: r[k] is not None and r[k][0]["status"] != "ok"
-    hits = [k for k in range(start, end + 3) if flagged(run, k) and not flagged(base, k)]
+    # A batch dropped on arrival is reported on the next output frame, which the
+    # reorder window lets be up to 5 scans older.
+    early = lambda k: run[k] is not None and "time_outlier" in run[k][0]["faults"]
+    hits = [k for k in range(start - 5, end + 3) if flagged(run, k) and not flagged(base, k) and (k >= start or early(k))]
     f1 = lambda r, k: 0.0 if r[k] is None else r[k][1]
     loss = [f1(run, k) - f1(base, k) for k in range(len(run))]
     origin = start if permanent else end
@@ -215,7 +233,7 @@ def score(run, base, scans, permanent):
     both = [g for g in a0 if g in b0]
     late = [k for k in range(end + 3, len(run)) if run[k] is not None]
     return {
-        "found": bool(hits), "delay": hits[0] - start if hits else None,
+        "found": bool(hits), "delay": max(hits[0] - start, 0) if hits else None,
         "codes": sorted({c for k in hits for c in run[k][0]["faults"]}),
         "after": float(np.mean([flagged(run, k) and not flagged(base, k) for k in late])),
         "loss_during": float(np.mean(loss[start:end])), "loss_after": float(np.mean(loss[end:end + 30])),

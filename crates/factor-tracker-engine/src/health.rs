@@ -24,6 +24,7 @@
 //! | `detections_rejected` | degraded | single detections were invalid and left out; the rest of the batch was used |
 //! | `batch_rejected` | degraded | a batch was invalid (non-finite values, bad covariance, ...) and skipped |
 //! | `batches_dropped` | degraded | batches arrived too late for the reorder window, were duplicates, or overflowed the buffer |
+//! | `time_outlier` | degraded | a batch was dropped because its time stamp jumped and the next one's did not |
 //! | `transform_unavailable` | degraded | a batch had no ego pose or calibration transform and was skipped |
 //! | `track_failure` | degraded | a track's filter failed numerically and the track was removed |
 //! | `timeline_reset` | degraded | the event time jumped back (log restarted, simulator reset, clock jump); every track was dropped and tracking restarted |
@@ -37,6 +38,7 @@ use nalgebra::Vector3;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{EngineError, EngineResult};
+use crate::pose_jump::{PoseLimits, PoseMonitor};
 
 /// Thresholds of [`FrameHealth`]'s faults. See the module documentation.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +108,13 @@ impl Default for HealthConfig {
 }
 
 impl HealthConfig {
+    pub(crate) fn pose_limits(&self) -> PoseLimits {
+        PoseLimits {
+            jump_m: self.pose_jump_m,
+            jump_deg: self.pose_jump_deg,
+        }
+    }
+
     /// Validates the thresholds.
     pub fn validate(&self) -> EngineResult<()> {
         if self.max_scan_gap_ns <= 0 || self.failed_scan_gap_ns < self.max_scan_gap_ns {
@@ -189,6 +198,9 @@ pub struct HealthEvents {
     pub rejected_batches: u64,
     /// Batches dropped by the reorder buffer (late, duplicate, overflow).
     pub dropped_batches: u64,
+    /// Batches dropped because only their time stamp jumped.
+    #[serde(default)]
+    pub time_outliers: u64,
     /// Batches skipped for a missing transform.
     pub transform_unavailable: u64,
     /// Tracks removed after a filter failure.
@@ -376,67 +388,6 @@ impl PeriodMonitor {
     }
 }
 
-/// Jumps and freezes of the ego pose.
-#[derive(Debug, Clone, Default)]
-struct PoseMonitor {
-    /// The last two poses, oldest first.
-    last: VecDeque<(i64, RigidTransform3D)>,
-    identical: u32,
-    speed_before_freeze: f64,
-}
-
-impl PoseMonitor {
-    /// Longer gaps say nothing about a jump.
-    const MAX_GAP_NS: i64 = 500_000_000;
-
-    /// `(jumped, frozen)`.
-    fn update(&mut self, c: &HealthConfig, now: i64, pose: RigidTransform3D) -> (bool, bool) {
-        if self
-            .last
-            .back()
-            .is_some_and(|(t, _)| now - t > Self::MAX_GAP_NS || now <= *t)
-        {
-            *self = PoseMonitor::default();
-        }
-        let mut jumped = false;
-        if let Some((t1, p1)) = self.last.back() {
-            let dt = (now - t1) as f64 / 1.0e9;
-            if *p1 == pose {
-                self.identical = self.identical.saturating_add(1);
-            } else {
-                self.identical = 1;
-                self.speed_before_freeze = (pose.translation() - p1.translation()).norm() / dt;
-            }
-            // A freeze is reported as such, not as a jump, and so is the
-            // first pose after it.
-            if self.last.len() == 2 && self.identical < 2 {
-                let (t0, p0) = &self.last[0];
-                if p0 != p1 {
-                    let ratio = dt / ((t1 - t0) as f64 / 1.0e9);
-                    let expected = p1.translation() + (p1.translation() - p0.translation()) * ratio;
-                    let turn = |a: &RigidTransform3D, b: &RigidTransform3D| {
-                        let r = a.rotation().transpose() * b.rotation();
-                        nalgebra::Rotation3::from_matrix_unchecked(r).scaled_axis()
-                    };
-                    let turned = (turn(p1, &pose) - turn(p0, p1) * ratio).norm();
-                    jumped = (pose.translation() - expected).norm() > c.pose_jump_m
-                        || turned.to_degrees() > c.pose_jump_deg;
-                }
-            }
-        } else {
-            self.identical = 1;
-        }
-        self.last.push_back((now, pose));
-        if self.last.len() > 2 {
-            self.last.pop_front();
-        }
-        let frozen = c.frozen_pose_scans > 0
-            && self.identical >= c.frozen_pose_scans.max(2)
-            && self.speed_before_freeze >= c.frozen_pose_min_speed_mps;
-        (jumped, frozen)
-    }
-}
-
 impl HealthMonitor {
     pub(crate) fn new(config: HealthConfig) -> Self {
         HealthMonitor {
@@ -501,7 +452,15 @@ impl HealthMonitor {
             .filter(|&gap| gap <= c.max_scan_gap_ns)
             .and_then(|gap| self.periods.update(gap));
         let (pose_jumped, pose_frozen) = match facts.pose {
-            Some(pose) => self.pose.update(c, facts.event_ns, pose),
+            Some(pose) => {
+                let change = self.pose.update(c.pose_limits(), facts.event_ns, &pose);
+                (
+                    change.jump.is_some(),
+                    c.frozen_pose_scans > 0
+                        && change.identical >= c.frozen_pose_scans.max(2)
+                        && change.speed_before >= c.frozen_pose_min_speed_mps,
+                )
+            }
             None => (false, false),
         };
 
@@ -553,6 +512,7 @@ impl HealthMonitor {
             (events.rejected_detections, "detections_rejected"),
             (events.rejected_batches, "batch_rejected"),
             (events.dropped_batches, "batches_dropped"),
+            (events.time_outliers, "time_outlier"),
             (events.transform_unavailable, "transform_unavailable"),
             (events.failed_tracks, "track_failure"),
             (events.timeline_resets, "timeline_reset"),

@@ -515,6 +515,7 @@ mod tests {
             associations: Vec::new(),
             unmatched_track_ids: Vec::new(),
             pose_correction: None,
+            pose_jump_shift: None,
             smoothed: false,
             health: None,
         }

@@ -43,6 +43,7 @@ use crate::geometry::{inverse, Box3DShape, Calibration, ProjectedBox};
 use crate::health::{FrameHealth, HealthConfig, HealthMonitor, ScanFacts, RECENT_TRACK_NS};
 use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
+use crate::pose_jump::{shift_output, PoseMonitor};
 use crate::reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig};
 
 /// How much camera information is used.
@@ -106,6 +107,13 @@ pub struct EngineConfig {
     /// dropped. `None` drops every late batch, so a restarted timeline is
     /// never tracked again.
     pub reset_on_time_jump_ns: Option<i64>,
+    /// When the ego pose jumps ([`HealthConfig::pose_jump_m`],
+    /// [`HealthConfig::pose_jump_deg`]), move every track by the jump, so
+    /// that it stays where it was relative to the robot and keeps its id.
+    /// Only done when the pose was steady before and the detections then lie
+    /// clearly closer to the tracks, so a pose that merely jitters does not
+    /// move them.
+    pub follow_pose_jumps: bool,
 }
 
 impl Default for EngineConfig {
@@ -132,6 +140,7 @@ impl Default for EngineConfig {
             confidence_alpha: 0.3,
             health: HealthConfig::default(),
             reset_on_time_jump_ns: Some(2_000_000_000),
+            follow_pose_jumps: true,
         }
     }
 }
@@ -322,6 +331,12 @@ pub struct LidarFrameOutput {
     /// through it before comparing it with this frame's tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose_correction: Option<Vec<f64>>,
+    /// The ego pose jumped at this scan and every track was moved by this
+    /// row-major `4x4` transform of the tracking frame first
+    /// ([`EngineConfig::follow_pose_jumps`]). Positions remembered from
+    /// earlier frames need the same transform to be compared with this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_jump_shift: Option<Vec<f64>>,
     /// The tracks' states were smoothed with later scans
     /// ([`crate::smoother::FixedLagSmoother`]); the frame is emitted late.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -404,6 +419,15 @@ pub struct CameraAssistedLidarEngine {
     confidence: HashMap<TrackId, f64>,
     buffer: AsyncReorderBuffer,
     pose_corrector: Option<LandmarkPoseCorrector>,
+    /// Follows the poses the detections are placed with (after correction).
+    pose_monitor: PoseMonitor,
+    /// Batches whose event time jumped, waiting for a second one of the same
+    /// sensor to confirm the jump ([`Self::ingest`]).
+    suspects: Vec<(EngineBatch, Timestamp)>,
+    /// Largest event time minus arrival time of the accepted batches (ns).
+    max_lead_ns: Option<i64>,
+    /// Largest event time of the accepted batches (ns).
+    newest_event_ns: Option<i64>,
     health: HealthMonitor,
     counters: EngineCounters,
     log: DiagnosticLog,
@@ -446,6 +470,10 @@ impl CameraAssistedLidarEngine {
             confidence: HashMap::new(),
             buffer,
             pose_corrector,
+            pose_monitor: PoseMonitor::default(),
+            suspects: Vec::new(),
+            max_lead_ns: None,
+            newest_event_ns: None,
             health,
             counters: EngineCounters::default(),
             log: DiagnosticLog::default(),
@@ -540,6 +568,9 @@ impl CameraAssistedLidarEngine {
             self.pose_corrector =
                 Some(LandmarkPoseCorrector::new(config).expect("validated at construction"));
         }
+        self.pose_monitor = PoseMonitor::default();
+        self.max_lead_ns = None;
+        self.newest_event_ns = None;
         self.health.note_reset();
         self.counters.timeline_resets += 1;
         self.log.push(DiagnosticEvent {
@@ -553,17 +584,88 @@ impl CameraAssistedLidarEngine {
     }
 
     /// Ingests a batch at `arrival_time`. Does not process it.
+    ///
+    /// A batch whose event time jumps by more than
+    /// [`EngineConfig::reset_on_time_jump_ns`], back from the last processed
+    /// batch or ahead without its arrival time doing the same, is put aside
+    /// (and reported as [`IngestOutcome::Queued`]). If the next batch of the
+    /// same sensor agrees with it, the clock really jumped: both are
+    /// ingested, after a timeline reset when the time went back. If a batch
+    /// with the usual time comes first, only the stamp was wrong and what was
+    /// put aside is dropped.
     pub fn ingest(&mut self, batch: EngineBatch, arrival_time: Timestamp) -> IngestOutcome {
+        let Some(limit) = self.config.reset_on_time_jump_ns else {
+            return self.ingest_accepted(batch, arrival_time);
+        };
+        let event = batch.event_time().as_nanos();
+        let back = self
+            .buffer
+            .last_released_time()
+            .is_some_and(|last| last.as_nanos().saturating_sub(event) > limit);
+        let lead = event.saturating_sub(arrival_time.as_nanos());
+        let ahead = self
+            .newest_event_ns
+            .is_some_and(|newest| event.saturating_sub(newest) > limit)
+            && self
+                .max_lead_ns
+                .is_some_and(|usual| lead.saturating_sub(usual) > limit);
+        if !back && !ahead {
+            self.drop_suspects();
+            return self.ingest_accepted(batch, arrival_time);
+        }
+        let same_sensor = |other: &EngineBatch| {
+            other.is_lidar() == batch.is_lidar() && other.sensor_id() == batch.sensor_id()
+        };
+        let confirmed = self.suspects.iter().any(|(other, _)| {
+            same_sensor(other)
+                && other.sequence() != batch.sequence()
+                && other.event_time().as_nanos().abs_diff(event) <= limit.unsigned_abs()
+        });
+        if !confirmed {
+            // At most one per sensor: the newest.
+            let (replaced, kept) = std::mem::take(&mut self.suspects)
+                .into_iter()
+                .partition(|(other, _)| same_sensor(other));
+            self.suspects = replaced;
+            self.drop_suspects();
+            self.suspects = kept;
+            self.suspects.push((batch, arrival_time));
+            return IngestOutcome::Queued;
+        }
+        if back {
+            self.reset_timeline(arrival_time);
+        }
+        self.max_lead_ns = None;
+        for (other, arrival) in std::mem::take(&mut self.suspects) {
+            self.ingest_accepted(other, arrival);
+        }
+        self.ingest_accepted(batch, arrival_time)
+    }
+
+    /// Drops the batches put aside by [`Self::ingest`].
+    fn drop_suspects(&mut self) {
+        for (batch, arrival_time) in std::mem::take(&mut self.suspects) {
+            self.counters.time_outliers += 1;
+            self.health.events_mut().time_outliers += 1;
+            self.log.push(DiagnosticEvent {
+                arrival_time,
+                event_time: Some(batch.event_time()),
+                sensor_id: Some(batch.sensor_id()),
+                code: "time_outlier",
+                level: DiagnosticLevel::Warn,
+                message: "batch dropped: its time stamp jumped and the next one did not"
+                    .to_string(),
+            });
+        }
+    }
+
+    fn ingest_accepted(&mut self, batch: EngineBatch, arrival_time: Timestamp) -> IngestOutcome {
         let event_time = batch.event_time();
         let sensor = batch.sensor_id();
-        if let (Some(jump), Some(last)) = (
-            self.config.reset_on_time_jump_ns,
-            self.buffer.last_released_time(),
-        ) {
-            if last.as_nanos().saturating_sub(event_time.as_nanos()) > jump {
-                self.reset_timeline(arrival_time);
-            }
-        }
+        let event = event_time.as_nanos();
+        let lead = event.saturating_sub(arrival_time.as_nanos());
+        self.max_lead_ns = Some(self.max_lead_ns.map_or(lead, |usual| usual.max(lead)));
+        self.newest_event_ns = Some(self.newest_event_ns.map_or(event, |t| t.max(event)));
         let outcome = self.buffer.ingest(batch, arrival_time);
         if outcome != IngestOutcome::Queued {
             self.health.events_mut().dropped_batches += 1;
@@ -605,12 +707,59 @@ impl CameraAssistedLidarEngine {
 
     /// Processes all remaining buffered batches in event-time order.
     pub fn flush(&mut self) -> EngineResult<usize> {
+        self.drop_suspects();
         let released = self.buffer.flush();
         let count = released.len();
         for batch in released {
             self.process_isolated(batch, Timestamp::from_nanos(i64::MAX));
         }
         Ok(count)
+    }
+
+    /// Whether the detections lie clearly closer to the recently seen tracks when
+    /// these are moved by `jump`. A pose that only jitters also looks like a
+    /// jump from its extrapolation, but its tracks are where the detections
+    /// are; moving them would lose them.
+    fn jump_fits(
+        &self,
+        jump: &factor_tracker_core::RigidTransform3D,
+        batch: &LidarBatch,
+        sensor_to_tracking: &factor_tracker_core::RigidTransform3D,
+    ) -> bool {
+        const RECENT_S: f64 = 0.5;
+        const FAR_M: f64 = 1.0;
+        // Moving must halve the distances; jitter rarely does.
+        const MAX_RATIO: f64 = 0.5;
+        let detections: Vec<Vector3<f64>> = batch
+            .detections
+            .iter()
+            .map(|d| sensor_to_tracking.transform_position(&d.position))
+            .collect();
+        let miss = |p: Vector3<f64>| {
+            detections
+                .iter()
+                .map(|d| (d - p).xy().norm())
+                .fold(FAR_M, f64::min)
+        };
+        let seconds = |from: Timestamp| {
+            (batch.event_time.as_nanos().saturating_sub(from.as_nanos())) as f64 / 1.0e9
+        };
+        let (mut moved, mut left) = (0.0, 0.0);
+        for s in self.tracker.snapshots() {
+            if s.last_observation_timestamp
+                .is_some_and(|t| seconds(t) <= RECENT_S)
+            {
+                let p = s.position + s.velocity * seconds(s.state_timestamp);
+                let (with, without) = (miss(jump.transform_position(&p)), miss(p));
+                // Someone not detected now says nothing about the jump.
+                if with.min(without) < FAR_M {
+                    moved += with;
+                    left += without;
+                }
+            }
+        }
+        // Without evidence (both 0) the poses decide.
+        moved <= MAX_RATIO * left
     }
 
     /// Processes one batch; a failure is logged and counted, not returned.
@@ -735,6 +884,37 @@ impl CameraAssistedLidarEngine {
             }
             None => (sensor_to_tracking, None),
         };
+        let mut pose_jump_shift = None;
+        if self.poses.is_some() && self.config.follow_pose_jumps {
+            let limits = self.config.health.pose_limits();
+            let change =
+                self.pose_monitor
+                    .update(limits, batch.event_time.as_nanos(), &sensor_to_tracking);
+            let jump = change
+                .jump
+                .filter(|jump| change.steady && self.jump_fits(jump, batch, &sensor_to_tracking));
+            if let Some(jump) = jump {
+                self.tracker.move_tracks(&jump)?;
+                for record in self.shapes.values_mut() {
+                    record.shape = record.shape.transformed(jump.rotation());
+                }
+                self.counters.pose_jumps += 1;
+                self.log.push(DiagnosticEvent {
+                    arrival_time,
+                    event_time: Some(batch.event_time),
+                    sensor_id: Some(batch.sensor_id),
+                    code: "pose_jump",
+                    level: DiagnosticLevel::Warn,
+                    message: format!(
+                        "ego pose jumped; tracks moved by [{:.2}, {:.2}, {:.2}] m",
+                        jump.translation().x,
+                        jump.translation().y,
+                        jump.translation().z
+                    ),
+                });
+                pose_jump_shift = Some(shift_output(&jump));
+            }
+        }
         let rotation = *sensor_to_tracking.rotation();
         let translation = *sensor_to_tracking.translation();
         let mut observations = Vec::with_capacity(batch.detections.len());
@@ -931,6 +1111,7 @@ impl CameraAssistedLidarEngine {
                 .map(|id| id.value())
                 .collect(),
             pose_correction,
+            pose_jump_shift,
             smoothed: false,
             health: Some(health),
         });

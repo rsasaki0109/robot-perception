@@ -163,6 +163,11 @@ struct TrackerArgs {
     /// smaller jumps are dropped as late. 0 never restarts. Default 2000.
     #[arg(long)]
     reset_on_time_jump_ms: Option<i64>,
+    /// Leave the tracks where they are when the ego pose jumps (more than 0.5
+    /// m or 8 degrees from where its motion leads). Default: move them with
+    /// the jump, so they stay in place relative to the robot and keep ids.
+    #[arg(long)]
+    no_follow_pose_jumps: bool,
     /// Health: scan gap (ms) above which a frame is degraded. Default 500.
     #[arg(long)]
     health_max_scan_gap_ms: Option<i64>,
@@ -244,6 +249,7 @@ impl TrackerArgs {
             reacquire_max_distance_m: self.reacquire_max_distance_m,
             max_speed_mps: self.max_speed_mps,
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
+            no_follow_pose_jumps: self.no_follow_pose_jumps,
             health_max_scan_gap_ms: self.health_max_scan_gap_ms,
             health_max_latency_ms: self.health_max_latency_ms,
             health_min_hit_rate: self.health_min_hit_rate,

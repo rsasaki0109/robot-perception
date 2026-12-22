@@ -528,6 +528,7 @@ mod tests {
             associations: Vec::new(),
             unmatched_track_ids: Vec::new(),
             pose_correction: None,
+            pose_jump_shift: None,
             smoothed: false,
             health: None,
         };
@@ -571,6 +572,7 @@ mod tests {
             pose_correction: Some(vec![
                 1.0, 0.0, 0.0, 1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
             ]),
+            pose_jump_shift: None,
             smoothed: false,
             health: None,
         };

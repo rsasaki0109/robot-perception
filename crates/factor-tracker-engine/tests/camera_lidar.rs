@@ -735,7 +735,7 @@ fn landmarks_remove_pose_jitter_from_observations() {
 
 mod operations {
     use super::*;
-    use factor_tracker_engine::{CameraAssistedLidarEngine, HealthStatus};
+    use factor_tracker_engine::{CameraAssistedLidarEngine, HealthStatus, LidarFrameOutput};
 
     fn engine() -> CameraAssistedLidarEngine {
         let config = EngineConfig {
@@ -820,6 +820,183 @@ mod operations {
         assert!(last.tracks[0].track_id > old_id, "ids are never reused");
         assert_eq!(last.tracks[0].lifecycle, "confirmed");
         assert_eq!(last.epoch(), 1);
+    }
+
+    /// 60 s ahead with the arrival as usual, or 60 s back.
+    #[test]
+    fn one_wrong_time_stamp_costs_only_its_scan() {
+        for shift_ms in [60_000, -60_000] {
+            let mut engine = engine();
+            for k in 0..30i64 {
+                let event = 100_000 + k * 100 + if k == 20 { shift_ms } else { 0 };
+                let t = Timestamp::from_nanos((100_000 + k * 100) * 1_000_000);
+                let x = 5.0 + 0.001 * (k % 2) as f64;
+                let detections = vec![lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1))];
+                let event = Timestamp::from_nanos(event * 1_000_000);
+                engine.ingest(lidar_batch(1, k as u64, event, detections), t);
+                engine.poll(t).unwrap();
+            }
+            let frames = engine.take_lidar_frames();
+            assert_eq!(frames.len(), 29, "shift {shift_ms}");
+            assert_eq!(engine.epoch(), 0);
+            let health = frames[20].health.as_ref().unwrap();
+            assert_eq!(health.faults, vec!["time_outlier".to_string()]);
+            let ids: std::collections::BTreeSet<u64> = frames
+                .iter()
+                .flat_map(|f| f.tracks.iter().map(|t| t.track_id))
+                .collect();
+            assert_eq!(ids.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_clock_that_stays_ahead_is_accepted_with_the_second_scan() {
+        let mut engine = engine();
+        for k in 0..30i64 {
+            let t = Timestamp::from_nanos((100_000 + k * 100) * 1_000_000);
+            let ahead = if k >= 20 { 60_000 } else { 0 };
+            let event = Timestamp::from_nanos((100_000 + k * 100 + ahead) * 1_000_000);
+            let x = 5.0 + 0.001 * (k % 2) as f64;
+            let detections = vec![lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1))];
+            engine.ingest(lidar_batch(1, k as u64, event, detections), t);
+            engine.poll(t).unwrap();
+        }
+        assert_eq!(engine.take_lidar_frames().len(), 30, "no scan is lost");
+        assert_eq!(engine.epoch(), 0);
+    }
+
+    /// The robot drives at 1 m/s past two people, one standing and one
+    /// walking; at scan 20 its pose jumps by 3 m and 20 degrees.
+    fn pose_jump_frames(follow: bool, jump: bool) -> (Vec<LidarFrameOutput>, PoseTrack) {
+        let pose = |k: i64| {
+            let own =
+                RigidTransform3D::new(Matrix3::identity(), Vector3::new(0.1 * k as f64, 0.0, 0.0))
+                    .unwrap();
+            let turn = nalgebra::Rotation3::from_euler_angles(0.0, 0.0, 20f64.to_radians());
+            let step = RigidTransform3D::new(*turn.matrix(), Vector3::new(3.0, 0.0, 0.0)).unwrap();
+            if jump && k >= 20 {
+                factor_tracker_engine::compose(&step, &own)
+            } else {
+                own
+            }
+        };
+        let time = |k: i64| Timestamp::from_nanos(k * 100_000_000);
+        let poses =
+            PoseTrack::new((0..40).map(|k| (time(k), pose(k))).collect(), 200_000_000).unwrap();
+        let config = EngineConfig {
+            mode: TrackingMode::LidarOnly,
+            follow_pose_jumps: follow,
+            ..EngineConfig::default()
+        };
+        let mut engine =
+            CameraAssistedLidarEngine::new(config, projection_calibration(), Some(poses.clone()))
+                .unwrap();
+        for k in 0..40i64 {
+            let s = 0.1 * k as f64;
+            let detections = [(8.0 - s, 3.0), (8.0 - s, -3.0 + s)]
+                .map(|(x, y)| lidar_detection(Vector3::new(x, y, 0.0), Some(1)));
+            engine.ingest(
+                lidar_batch(1, k as u64, time(k), detections.into()),
+                time(k),
+            );
+        }
+        engine.flush().unwrap();
+        (engine.take_lidar_frames(), poses)
+    }
+
+    fn ids(frame: &LidarFrameOutput) -> Vec<u64> {
+        frame.tracks.iter().map(|t| t.track_id).collect()
+    }
+
+    #[test]
+    fn tracks_follow_a_pose_jump() {
+        let (frames, poses) = pose_jump_frames(true, true);
+        let (reference, own) = pose_jump_frames(true, false);
+        assert_eq!(frames.len(), 40);
+        for (k, (frame, expected)) in frames.iter().zip(&reference).enumerate() {
+            assert_eq!(frame.pose_jump_shift.is_some(), k == 20);
+            assert_eq!(ids(frame), ids(expected));
+            // Relative to the robot nothing changed, velocities included.
+            let t = Timestamp::from_nanos(frame.timestamp_ns);
+            let there = factor_tracker_engine::inverse(&poses.pose_at(t).unwrap());
+            let here = factor_tracker_engine::inverse(&own.pose_at(t).unwrap());
+            for (a, b) in frame.tracks.iter().zip(&expected.tracks) {
+                let v = |v: &[f64]| Vector3::new(v[0], v[1], v[2]);
+                let position = there.transform_position(&v(&a.position))
+                    - here.transform_position(&v(&b.position));
+                let velocity = there.rotation() * v(&a.velocity) - here.rotation() * v(&b.velocity);
+                assert!(position.norm() < 1e-6 && velocity.norm() < 1e-6, "scan {k}");
+            }
+        }
+        // Without it, the ids are lost.
+        let (left, _) = pose_jump_frames(false, true);
+        assert!(left.iter().all(|f| f.pose_jump_shift.is_none()));
+        assert_ne!(ids(&left[19]), ids(left.last().unwrap()));
+    }
+
+    /// A pose that jitters is always far from its extrapolation, but the
+    /// tracks are where the detections are.
+    #[test]
+    fn a_jittering_pose_does_not_move_the_tracks() {
+        let time = |k: i64| Timestamp::from_nanos(k * 100_000_000);
+        let jitter = |k: i64| if k % 2 == 0 { 0.3 } else { -0.3 };
+        let poses = (0..30)
+            .map(|k| {
+                let t = Vector3::new(jitter(k), 0.0, 0.0);
+                (
+                    time(k),
+                    RigidTransform3D::new(Matrix3::identity(), t).unwrap(),
+                )
+            })
+            .collect();
+        let poses = PoseTrack::new(poses, 200_000_000).unwrap();
+        let config = EngineConfig {
+            mode: TrackingMode::LidarOnly,
+            ..EngineConfig::default()
+        };
+        let mut engine =
+            CameraAssistedLidarEngine::new(config, projection_calibration(), Some(poses)).unwrap();
+        for k in 0..30i64 {
+            let detections = [-3.0, 0.0, 3.0]
+                .map(|y| lidar_detection(Vector3::new(8.0, y, 0.0), Some(1)))
+                .into();
+            engine.ingest(lidar_batch(1, k as u64, time(k), detections), time(k));
+        }
+        engine.flush().unwrap();
+        let frames = engine.take_lidar_frames();
+        assert!(frames.iter().all(|f| f.pose_jump_shift.is_none()));
+        let last = frames.last().unwrap();
+        assert_eq!(ids(&frames[10]), ids(last));
+        assert!(last.tracks.iter().all(|t| t.velocity[0].abs() < 1.5));
+    }
+
+    #[test]
+    fn smoothing_works_across_a_pose_jump() {
+        use factor_tracker_engine::{ContinuousMap, FixedLagSmoother};
+        let smooth = |frames: Vec<LidarFrameOutput>| {
+            let (mut map, mut smoother) = (ContinuousMap::default(), FixedLagSmoother::new(5, 1.0));
+            let mut out = Vec::new();
+            for mut frame in frames {
+                map.enter(&mut frame);
+                out.extend(smoother.push(frame));
+            }
+            out.extend(smoother.finish());
+            out.iter_mut().for_each(|frame| map.leave(frame));
+            out
+        };
+        let (frames, poses) = pose_jump_frames(true, true);
+        let (reference, own) = pose_jump_frames(true, false);
+        for (a, b) in smooth(frames).iter().zip(&smooth(reference)) {
+            let t = Timestamp::from_nanos(a.timestamp_ns);
+            let there = factor_tracker_engine::inverse(&poses.pose_at(t).unwrap());
+            let here = factor_tracker_engine::inverse(&own.pose_at(t).unwrap());
+            for (a, b) in a.tracks.iter().zip(&b.tracks) {
+                let v = |v: &[f64]| Vector3::new(v[0], v[1], v[2]);
+                let miss = there.transform_position(&v(&a.position))
+                    - here.transform_position(&v(&b.position));
+                assert!(miss.norm() < 1e-6);
+            }
+        }
     }
 
     #[test]
