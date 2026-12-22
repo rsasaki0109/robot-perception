@@ -676,6 +676,37 @@ velocity: 0.19 m/s) with a heavy tail; as a robust factor (outliers capped)
 it raises the share to 29 %, where the truth velocity under the same factor
 gives 40 % (not kept).
 
+Measured again with the corrected frame timing (`--deskew-labels
+--pose-offset-ms -65`), aligning with the five previous scans, still without
+learning. Error against the label velocity (m/s; the first row on every
+third scan):
+
+| | median | 90 % | above 1 m/s |
+| --- | --- | --- | --- |
+| dev, given labels and poses | 0.22 | 1.04 | 11 % |
+| dev, corrected timing | 0.20 | 0.91 | 9 % |
+| held-out, corrected timing | 0.14 | 0.34 | 2 % |
+
+The Kalman velocity is still better (0.18 dev, 0.12 held-out), and the large
+errors come mostly from people close together or with few points. The right
+association becomes cheaper at 28-31 % of the 576 dev transfers (20 % without
+velocities, 53 % with the truth velocity plus 0.3 m/s noise). In the tracker
+itself (dev, ROS 2 node settings) there is nothing to gain:
+
+| dev | HOTA | IDF1 | ID switches |
+| --- | --- | --- | --- |
+| no measured velocities | 0.655 | 0.772 | 699 |
+| aligned velocities, `--velocity-std 0.3` | 0.606 | 0.721 | 934 |
+| aligned velocities, `--velocity-std 1` | 0.652 | 0.771 | 701 |
+| only the well-aligned ones (36-56 % of detections), `--velocity-std 0.3` | 0.655 | 0.773 | 715 |
+| same, `--velocity-std 1` | 0.656 | 0.771 | 722 |
+| truth velocity + 0.3 m/s noise, `--velocity-std 1` | 0.666 | 0.784 | 636 |
+
+A prototype that added the velocity difference to the association cost (0.1
+or 0.3 m per m/s) did not help either, not even with the truth velocity
+(IDF1 0.765-0.768). Velocities with 0.3 m/s noise would gain about 0.01 of
+IDF1 at best here, so this was dropped without a held-out tracking run.
+
 ### Labels and poses of the CODa windows
 
 `scripts/eval/label_consistency.py --coda-root CODa` on the eight windows

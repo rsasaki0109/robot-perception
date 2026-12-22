@@ -106,7 +106,8 @@ each group.
   default settings with the corrected timing (first pose correction).
   Re-acquisition stays off: on the eight windows it gave 37 of 57 judged
   people someone else's id. What is left to recover is detections taken by
-  another person's track, which needs an identity or velocity cue.
+  another person's track. Velocities measured from the point clouds do not
+  fix that (even the truth velocity with 0.3 m/s noise gains only 0.01 IDF1).
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.
