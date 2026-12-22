@@ -553,11 +553,16 @@ fn calibrate_writes_a_calibration_that_replay_applies() {
     let file: Value =
         serde_json::from_str(&std::fs::read_to_string(&calibration).unwrap()).unwrap();
     // The fixture's detections are white noise of 0.05 m declared as 0.1 m:
-    // a quarter of the declared variance, nothing persistent.
+    // the filter keeps the declared covariance, the reported one shrinks.
     let scale: Vec<f64> = serde_json::from_value(file["detection_noise_scale"].clone()).unwrap();
-    assert!(scale.iter().all(|s| (0.15..0.4).contains(s)), "{scale:?}");
-    let floor: Vec<f64> = serde_json::from_value(file["position_floor_std"].clone()).unwrap();
-    assert!(floor.iter().all(|f| (0.0..0.03).contains(f)), "{floor:?}");
+    assert_eq!(scale, [1.0, 1.0]);
+    let reported: Vec<f64> =
+        serde_json::from_value(file["position_covariance_scale"].clone()).unwrap();
+    assert!(
+        reported.iter().all(|s| (0.05..0.9).contains(s)),
+        "{reported:?}"
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("rejected"));
 
     let replay = |name: &str, extra: &[&Path]| {
         let output = dir.join(name);
@@ -579,15 +584,47 @@ fn calibrate_writes_a_calibration_that_replay_applies() {
             .into_iter()
             .filter(|r| r["type"] == "lidar_frame")
             .flat_map(|r| r["tracks"].as_array().unwrap().clone())
-            .map(|t| t["covariance"][0].as_f64().unwrap())
-            .sum::<f64>()
+            .collect::<Vec<Value>>()
     };
-    assert!(replay("calibrated.jsonl", &[&calibration]) < replay("declared.jsonl", &[]));
+    let calibrated = replay("calibrated.jsonl", &[&calibration]);
+    let declared = replay("declared.jsonl", &[]);
+    // Same tracks, only the reported position covariance is scaled.
+    assert_eq!(calibrated.len(), declared.len());
+    for (a, b) in calibrated.iter().zip(&declared) {
+        assert_eq!(a["track_id"], b["track_id"]);
+        assert_eq!(a["position"], b["position"]);
+        let ratio = a["covariance"][0].as_f64().unwrap() / b["covariance"][0].as_f64().unwrap();
+        assert!((ratio - reported[0]).abs() < 1e-9, "{ratio}");
+    }
+
+    // Batches the tracker refuses (sequence numbers going back) are reported.
+    let mut inputs = read_lines(&dir.join("inputs.jsonl"));
+    let last = inputs.iter().rposition(|r| r["type"] == "lidar_batch");
+    inputs[last.unwrap()]["sequence"] = 0.into();
+    let text: Vec<String> = inputs.iter().map(Value::to_string).collect();
+    std::fs::write(dir.join("back.jsonl"), text.join("\n") + "\n").unwrap();
+    let out = cli()
+        .args(["calibrate", "--setup"])
+        .arg(dir.join("setup.json"))
+        .arg("--inputs")
+        .arg(dir.join("back.jsonl"))
+        .arg("--truth")
+        .arg(dir.join("truth.jsonl"))
+        .arg("--out")
+        .arg(dir.join("back.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("left out of the calibration: 1"),
+        "{stderr}"
+    );
 
     // A malformed calibration is refused.
     std::fs::write(
         dir.join("bad.json"),
-        r#"{"detection_noise_scale": [0, 1], "position_floor_std": [0, 0]}"#,
+        r#"{"detection_noise_scale": [0, 1], "position_covariance_scale": [1, 1]}"#,
     )
     .unwrap();
     let out = cli()

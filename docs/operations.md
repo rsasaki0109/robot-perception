@@ -229,8 +229,8 @@ and the output is unchanged.
 
 ### Calibrating against labelled data
 
-`factor-tracker calibrate` fits the detection covariance and the reported
-covariance to labelled scans of your robot, detector and scenes:
+`factor-tracker calibrate` fits the reported covariance to labelled scans of
+your robot, detector and scenes:
 
 ```sh
 factor-tracker calibrate --setup setup.json --inputs inputs.jsonl --truth truth.jsonl \
@@ -249,24 +249,28 @@ tracking frame) for the scans of `inputs.jsonl`. It does three things:
    filter cannot average away. The rest is the **independent** part. Error
    correlated over fewer scans counts as independent, so the filter does
    not mistake it for motion.
-2. **Sets the detection covariance** to the independent part:
+2. **Widens the detection covariance if it was declared too small.**
    `detection_noise_scale` (horizontal, vertical) multiplies the declared
-   covariance, as in `--adaptive-noise`. The gate never narrows below the
-   declared covariance.
-3. **Sets the floor** `position_floor_std` (horizontal, vertical): the
-   smallest standard deviation that, added to every reported track's
-   position covariance, puts 95 % of the labels inside the track's 95 %
-   region (horizontal ellipse, vertical interval). Track errors are
-   heavy-tailed (wrong associations, turns), so the floor comes from the
-   tracks, not from the persistent detection error alone. It is added at
-   output, after smoothing and refinement, and is not used by the filter.
+   covariance, as in `--adaptive-noise`: the independent variance over the
+   declared one, but at least 1. The gate never narrows below the declared
+   covariance.
+3. **Scales the reported covariance.** `position_covariance_scale`
+   (horizontal, vertical) is the scale on every track's position covariance
+   that puts 95 % of the labels inside the track's 95 % region (horizontal
+   ellipse, vertical interval). It is fitted to the tracks' own errors,
+   which are heavy-tailed (wrong associations, turns), and applied at
+   output, after smoothing and refinement. It never changes the tracking.
 
 It prints the error split with its correlation over lags of 1 to 20 scans,
 the consistency with the declared and the calibrated covariance, and a
 held-out check: fitted on the first half of the labelled scans, scored on
-the second. The scale is relative to the declared covariance (stored as
-`declared_std`): recalibrate when the detector's declared covariance
-changes. `--adaptive-noise` can run on top.
+the second. The scales are relative to the declared covariance (stored as
+`declared_std`) and to the tracker flags: recalibrate when either changes.
+`--adaptive-noise` can run on top. To calibrate on several recordings, put
+them in one file with sequence numbers and times that keep increasing; the
+tracker refuses batches that go back, and `calibrate` warns when batches
+were left out. A calibration file with `position_floor_std` is from an older
+version: run `calibrate` again.
 
 On CODa (development window 13:9700, 161 scans, about 50 pedestrians per
 scan, corrected frame timing, ROS 2 node settings):
@@ -275,7 +279,7 @@ scan, corrected frame timing, ROS 2 node settings):
                declared std  error std  independent  persistent   bias  correlation at lag 1 2 5 10 20
   horizontal        0.200      0.096        0.092       0.030  0.010  0.42 0.23 0.10 0.06 0.03
   vertical          0.200      0.071        0.048       0.053  0.001  0.77 0.65 0.55 0.46 0.31
-detection_noise_scale [0.210, 0.057], position_floor_std [0.083, 0.056] m
+detection_noise_scale [1.000, 1.000], position_covariance_scale [0.783, 0.275]
 ```
 
 The horizontal error decorrelates within about 0.5 s; the height error
@@ -284,46 +288,43 @@ persists (a box centre that sits at a fixed height on each person).
 | On CODa 13:9700 | Median NEES (ideal 1.39) | Labels in 95 % ellipse | Median std | HOTA | IDF1 | ID switches | Velocity error |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Declared 0.2 m | 0.49 | 0.97 | 0.12 m | 0.570 | 0.645 | 208 | 0.22 m/s |
-| Calibrated (in sample) | 0.64 | 0.95 | 0.11 m | 0.562 | 0.640 | 219 | 0.23 m/s |
+| Declared 0.2 m, calibrated (in sample) | 0.63 | 0.95 | 0.11 m | 0.570 | 0.645 | 208 | 0.22 m/s |
 | Declared 0.05 m | 3.97 | 0.63 | 0.04 m | 0.540 | 0.599 | 329 | 0.27 m/s |
+| Declared 0.05 m, calibrated (in sample) | 0.69 | 0.95 | 0.10 m | 0.564 | 0.633 | 238 | 0.23 m/s |
 
-Calibrating the 0.05 m input gives the same detection covariance (scale
-3.35 on 0.05 m, 0.210 on 0.2 m: both 0.092 m horizontal) and nearly the
-same floor (0.076 and 0.083 m), and 0.95 coverage: the result hardly
-depends on what the detector declares. Held out, it is weaker: fitted on
-the first half of the window and scored on the second, the calibrated
-ellipse holds 0.91 of the labels (declared 0.2 m: 0.95, with a 0.12 m
-instead of a 0.09 m standard deviation). Calibrate on labelled data that
-covers the scenes you will run in, and read the held-out line before you
-trust it.
+A detector that declares too little gets most of the lost tracking quality
+back. Within one short window the calibration is less reliable: fitted on the
+first half and scored on the second, the ellipse holds 0.91 of the labels.
 
 Across windows it transfers. Calibrated on the five development windows
-together (scale 0.190, floor 0.080 m) and applied to the three held-out ones,
-which are less crowded:
+together (38,000 matched tracks; scales 0.923 horizontal, 0.265 vertical) and
+applied to the three held-out ones, which are less crowded:
 
-| Mean per window (ID switches: total) | Labels in 95 % ellipse | Median std | HOTA | IDF1 | ID switches | Velocity error |
-| --- | --- | --- | --- | --- | --- | --- |
-| Held-out, declared 0.2 m | 0.98 | 0.12 m | 0.786 | 0.907 | 11 | 0.13 m/s |
-| Held-out, calibrated on development | 0.97 | 0.10 m | 0.784 | 0.906 | 11 | 0.14 m/s |
-| Development, declared 0.2 m | 0.95 | 0.12 m | 0.655 | 0.772 | 699 | 0.20 m/s |
-| Development, calibrated (in sample) | 0.92 | 0.10 m | 0.643 | 0.754 | 761 | 0.22 m/s |
+| Mean per window | Labels in 95 % ellipse | Horizontal std | Labels in 95 % height interval | Vertical std |
+| --- | --- | --- | --- | --- |
+| Held-out, declared 0.2 m | 0.99 | 0.12 m | 1.00 | 0.12 m |
+| Held-out, calibrated on development | 0.99 | 0.12 m | 0.97 | 0.06 m |
+| Development, declared 0.2 m | 0.96 | 0.12 m | 1.00 | 0.12 m |
+| Development, calibrated (in sample) | 0.96 | 0.12 m | 0.95 | 0.06 m |
 
-The reported covariance is tighter and still honest, but the tracking is not
-better: in crowds it loses 0.012 HOTA and has 9 % more ID switches, and the
-velocity is noisier everywhere. The fitted detection covariance describes
-the detector's error, which is not the setting that associates best. Use the
-calibration when you need the covariance (planning, fusion) or when the
-declared one is a guess that is too small, and compare ID switches with and
-without it. The coverage here is averaged over windows and pairs tracks with labels
-before applying the 1 m limit, which includes more poor pairs than the
-command does, so it is a little lower than what the command prints.
+The declared 0.2 m was already about right horizontally and twice too wide in
+height. Calibrate on labelled data that covers the scenes you will run in,
+and read the held-out line before you trust it.
+
+**Why the filter does not get the smaller covariance.** With the fitted
+detection covariance in the filter as well (horizontal scale 0.256), the
+development windows went from 699 to 744 ID switches, HOTA from 0.655 to
+0.647 and the velocity error from 0.20 to 0.21 m/s; the held-out windows had
+11 switches either way, and the velocity error rose from 0.13 to 0.14 m/s.
+The filter then follows each detection more closely, and in a crowd some
+detections belong to the neighbour.
 
 Check the labels first: an error that looks like detector noise may be a
-timing error. Without the timing corrections the same window gave a
-horizontal error of 0.137 m, and 0.85 held out, because the robot turns in
-the second half and the CODa boxes are not in the ego-compensated frame. The signs were an error
-that is tangential, grows with range and follows the yaw rate. A detector or
-pose timestamp that is off does the same on a robot (at 30 deg/s, 50 ms is
+timing error. Without the timing corrections window 13:9700 gave a horizontal
+error of 0.137 m, because the robot turns in its second half and the CODa
+boxes are not in the ego-compensated frame. The signs were an error that is
+tangential, grows with range and follows the yaw rate. A detector or pose
+timestamp that is off does the same on a robot (at 30 deg/s, 50 ms is
 0.4 m at 15 m); fix the time, not the covariance.
 
 With the labels deskewed, the error depends little on range or on the number
@@ -332,9 +333,9 @@ of people nearby, but clearly on the detection score (about 0.2 m at 0.45,
 fitted on the first half and scored on the second, it held 0.92 of the
 labels, as a constant one did, and tracked no better (HOTA 0.555 and 0.558).
 
-On the
-synthetic `cam-fixture` (white noise of 0.05 m declared as 0.1 m) it finds
-scale 0.26 (ideal 0.25), no persistent error, and median NEES 1.46.
+On the synthetic `cam-fixture` (white noise of 0.05 m declared as 0.1 m) it
+finds no persistent error, and the calibrated tracks report a standard
+deviation of 0.036 m for an actual error of 0.037 m per axis.
 
 ## Recovery
 
