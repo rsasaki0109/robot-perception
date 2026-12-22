@@ -412,12 +412,44 @@ can give a reappearing person the id of a different lost person. On GrandTour
 ETH-2 it re-acquired 13 times. Only 2 of those detections are labelled (the
 labels cover 8 m around the robot): 1 was right and 1 was wrong. ID switches
 went from 21 to 22, or 19 with `--reacquire-growth-mps 0.5
---reacquire-max-distance-m 2`. On CODa (development window 13:9700, human
-labels, crowds of about 50 people) ID switches went from 208 to 206 but
-HOTA from 0.570 to 0.561 and IDF1 from 0.645 to 0.632: in a crowd a
-reappearing person is often given someone else's id. It stays off by
-default. Evaluate it on your own data first; the outcome in the output
-makes every re-acquisition auditable.
+--reacquire-max-distance-m 2`.
+
+On the eight CODa windows (human labels, corrected frame timing, ROS 2 node
+settings) it trades fewer ID switches for more wrong identities:
+
+| | dev HOTA / IDF1 / ID switches | held-out HOTA / IDF1 / ID switches |
+| --- | --- | --- |
+| off | 0.655 / 0.772 / 699 | 0.786 / 0.907 / 11 |
+| `--reacquire` | 0.648 / 0.765 / 663 | 0.785 / 0.906 / 11 |
+| growth 0.5 m/s, at most 2 m | 0.652 / 0.770 / 666 | 0.785 / 0.906 / 11 |
+| growth 0, 1 m | 0.653 / 0.770 / 688 | 0.786 / 0.907 / 11 |
+
+Of its 171 re-acquisitions, 114 cannot be judged (mostly detections that match
+no labelled person); of the other 57, 20 gave the person their own id back and
+37 gave them someone else's. Distance, coasting time, implied speed and the
+number of lost tracks nearby do not tell the two apart. There is also little
+for it to recover (`scripts/eval/reappearances.py`). Of 1605 times a person
+was detected again after 0.25 s or more without a detection, normal
+association had already kept the id 76 % of the time, and only 4 % got a new
+track. In 16 % the detection went to a track that already existed, usually
+another person's, which re-acquisition cannot undo.
+
+It stays off by default. Evaluate it on your own data first; the outcome in
+the output makes every re-acquisition auditable.
+
+**How long to keep a lost track** (`--lost-to-delete-ms`, default 2000)
+matters more, and depends on how crowded the scene is:
+
+| | dev IDF1 / ID switches (crowded) | held-out IDF1 / ID switches (sparse) |
+| --- | --- | --- |
+| 500 | 0.731 / 841 | 0.856 / 26 |
+| 1000 | 0.766 / 686 | 0.897 / 14 |
+| 2000 (default) | 0.772 / 699 | 0.907 / 11 |
+| 3000 | 0.771 / 737 | 0.913 / 9 |
+| 5000 | 0.767 / 762 | 0.914 / 8 |
+
+The default is the best on the development windows. Where few people are in
+view, try 3000; in dense crowds longer lifetimes add switches.
 
 ### Implausible velocities
 

@@ -103,8 +103,10 @@ each group.
   too small). CODa's labels and poses turned out not to be in the frame of
   the ego-compensated scans (`convert_coda.py --deskew-labels
   --pose-offset-ms -65`). Next: re-run the CODa comparisons that chose the
-  default settings with the corrected timing (first pose correction), and
-  score re-acquisition on all windows (on one window it lowered IDF1).
+  default settings with the corrected timing (first pose correction).
+  Re-acquisition stays off: on the eight windows it gave 37 of 57 judged
+  people someone else's id. What is left to recover is detections taken by
+  another person's track, which needs an identity or velocity cue.
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.
