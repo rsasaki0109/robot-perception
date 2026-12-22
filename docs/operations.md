@@ -186,18 +186,18 @@ prediction made from the detections just before it, so error they share
 (correlated over a few scans, or an offset that stays with a person) hardly
 shows up in it, yet it is part of the error against the true position.
 Measured against CODa's human labels (development window 13:9700, 161
-scans, labels [deskewed](datasets.md#coda-robot), the pedestrian
+scans, [frame timing corrected](datasets.md#coda-robot), the pedestrian
 CenterPoint at score >= 0.4, ROS 2 node settings), letting the scales shrink (`--adaptive-noise-min-scale 0.01`) matches the innovations
 and makes the covariance overconfident:
 
 | Run | Median NEES (ideal 1.39) | Labels in 95 % ellipse | Position std | RMSE | HOTA | ID switches | Velocity error |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Fixed covariance (0.2 m) | 0.53 | 0.94 | 0.12 m | 0.17 m | 0.548 | 289 | 0.25 m/s |
-| `--adaptive-noise` (inflate only) | 0.53 | 0.95 | 0.12 m | 0.17 m | 0.549 | 287 | 0.25 m/s |
-| `--adaptive-noise-min-scale 0.01` | 1.75 | 0.80 | 0.06 m | 0.16 m | 0.564 | 280 | 0.28 m/s |
+| Fixed covariance (0.2 m) | 0.49 | 0.95 | 0.12 m | 0.16 m | 0.570 | 208 | 0.22 m/s |
+| `--adaptive-noise` (inflate only) | 0.49 | 0.95 | 0.12 m | 0.16 m | 0.570 | 208 | 0.22 m/s |
+| `--adaptive-noise-min-scale 0.01` | 1.84 | 0.79 | 0.06 m | 0.16 m | 0.554 | 237 | 0.24 m/s |
 
-The RMSE hardly moves while the reported standard deviation halves
-(association improves slightly, the velocity gets noisier). On
+The RMSE hardly moves while the reported standard deviation halves, and
+association and velocity get worse. On
 GrandTour ETH-2 two-sided adaptation likewise takes the scales to 0.02
 (horizontal) and 0.01 (vertical). Use `min_scale` below 1 only when the
 detection errors are known to be independent from scan to scan, as in
@@ -216,8 +216,8 @@ overconfident and tracks worse. Inflation recovers part of it:
 
 | Declared std 0.05 m | Labels in 95 % ellipse | HOTA | IDF1 | ID switches |
 | --- | --- | --- | --- | --- |
-| Fixed | 0.63 | 0.509 | 0.550 | 406 |
-| `--adaptive-noise` | 0.68 | 0.542 | 0.596 | 368 |
+| Fixed | 0.63 | 0.540 | 0.599 | 329 |
+| `--adaptive-noise` | 0.66 | 0.544 | 0.603 | 310 |
 
 It recovers only part of it because the NIS reaches only about 2 there: the
 motion noise (`--accel-spectral-density 0.5`) dominates the innovation, and
@@ -269,13 +269,13 @@ the second. The scale is relative to the declared covariance (stored as
 changes. `--adaptive-noise` can run on top.
 
 On CODa (development window 13:9700, 161 scans, about 50 pedestrians per
-scan, deskewed labels, ROS 2 node settings):
+scan, corrected frame timing, ROS 2 node settings):
 
 ```text
                declared std  error std  independent  persistent   bias  correlation at lag 1 2 5 10 20
-  horizontal        0.200      0.096        0.092       0.030  0.009  0.42 0.23 0.10 0.06 0.03
+  horizontal        0.200      0.096        0.092       0.030  0.010  0.42 0.23 0.10 0.06 0.03
   vertical          0.200      0.071        0.048       0.053  0.001  0.77 0.65 0.55 0.46 0.31
-detection_noise_scale [0.210, 0.057], position_floor_std [0.085, 0.055] m
+detection_noise_scale [0.210, 0.057], position_floor_std [0.083, 0.056] m
 ```
 
 The horizontal error decorrelates within about 0.5 s; the height error
@@ -283,24 +283,45 @@ persists (a box centre that sits at a fixed height on each person).
 
 | On CODa 13:9700 | Median NEES (ideal 1.39) | Labels in 95 % ellipse | Median std | HOTA | IDF1 | ID switches | Velocity error |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Declared 0.2 m | 0.53 | 0.96 | 0.12 m | 0.548 | 0.625 | 289 | 0.25 m/s |
-| Calibrated (in sample) | 0.65 | 0.95 | 0.11 m | 0.563 | 0.637 | 271 | 0.26 m/s |
-| Declared 0.05 m | 4.04 | 0.62 | 0.04 m | 0.509 | 0.550 | 406 | 0.30 m/s |
+| Declared 0.2 m | 0.49 | 0.97 | 0.12 m | 0.570 | 0.645 | 208 | 0.22 m/s |
+| Calibrated (in sample) | 0.64 | 0.95 | 0.11 m | 0.562 | 0.640 | 219 | 0.23 m/s |
+| Declared 0.05 m | 3.97 | 0.63 | 0.04 m | 0.540 | 0.599 | 329 | 0.27 m/s |
 
 Calibrating the 0.05 m input gives the same detection covariance (scale
 3.35 on 0.05 m, 0.210 on 0.2 m: both 0.092 m horizontal) and nearly the
-same floor (0.078 and 0.085 m), and 0.95 coverage: the result hardly
+same floor (0.076 and 0.083 m), and 0.95 coverage: the result hardly
 depends on what the detector declares. Held out, it is weaker: fitted on
 the first half of the window and scored on the second, the calibrated
-ellipse holds 0.91 of the labels (declared 0.2 m: 0.94, with a 0.12 m
+ellipse holds 0.91 of the labels (declared 0.2 m: 0.95, with a 0.12 m
 instead of a 0.09 m standard deviation). Calibrate on labelled data that
 covers the scenes you will run in, and read the held-out line before you
 trust it.
 
+Across windows it transfers. Calibrated on the five development windows
+together (scale 0.190, floor 0.080 m) and applied to the three held-out ones,
+which are less crowded:
+
+| Mean per window (ID switches: total) | Labels in 95 % ellipse | Median std | HOTA | IDF1 | ID switches | Velocity error |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out, declared 0.2 m | 0.98 | 0.12 m | 0.786 | 0.907 | 11 | 0.13 m/s |
+| Held-out, calibrated on development | 0.97 | 0.10 m | 0.784 | 0.906 | 11 | 0.14 m/s |
+| Development, declared 0.2 m | 0.95 | 0.12 m | 0.655 | 0.772 | 699 | 0.20 m/s |
+| Development, calibrated (in sample) | 0.92 | 0.10 m | 0.643 | 0.754 | 761 | 0.22 m/s |
+
+The reported covariance is tighter and still honest, but the tracking is not
+better: in crowds it loses 0.012 HOTA and has 9 % more ID switches, and the
+velocity is noisier everywhere. The fitted detection covariance describes
+the detector's error, which is not the setting that associates best. Use the
+calibration when you need the covariance (planning, fusion) or when the
+declared one is a guess that is too small, and compare ID switches with and
+without it. The coverage here is averaged over windows and pairs tracks with labels
+before applying the 1 m limit, which includes more poor pairs than the
+command does, so it is a little lower than what the command prints.
+
 Check the labels first: an error that looks like detector noise may be a
-timing error. Without deskewing, the same window gave a horizontal error of
-0.137 m, and 0.85 held out, because the robot turns in the second half and
-the CODa boxes are not in the ego-compensated frame. The signs were an error
+timing error. Without the timing corrections the same window gave a
+horizontal error of 0.137 m, and 0.85 held out, because the robot turns in
+the second half and the CODa boxes are not in the ego-compensated frame. The signs were an error
 that is tangential, grows with range and follows the yaw rate. A detector or
 pose timestamp that is off does the same on a robot (at 30 deg/s, 50 ms is
 0.4 m at 15 m); fix the time, not the covariance.
@@ -391,8 +412,8 @@ ETH-2 it re-acquired 13 times. Only 2 of those detections are labelled (the
 labels cover 8 m around the robot): 1 was right and 1 was wrong. ID switches
 went from 21 to 22, or 19 with `--reacquire-growth-mps 0.5
 --reacquire-max-distance-m 2`. On CODa (development window 13:9700, human
-labels, crowds of about 50 people) ID switches went from 289 to 280 but
-HOTA from 0.548 to 0.543 and IDF1 from 0.625 to 0.615: in a crowd a
+labels, crowds of about 50 people) ID switches went from 208 to 206 but
+HOTA from 0.570 to 0.561 and IDF1 from 0.645 to 0.632: in a crowd a
 reappearing person is often given someone else's id. It stays off by
 default. Evaluate it on your own data first; the outcome in the output
 makes every re-acquisition auditable.

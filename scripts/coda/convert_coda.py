@@ -29,7 +29,13 @@ with --pose-correction.
 100 ms sweep. While the robot turns, the two disagree by the rotation since
 the start of the sweep (up to a few degrees). The flag moves every box to the
 compensated frame with the ego motion up to the moment the sweep crossed it.
-The numbers in docs/evaluation.md were made without it.
+
+--pose-offset-ms -65: placed with their own pose, the compensated scans smear
+in the world while the robot moves; with the pose 65 ms earlier they are
+sharpest (measured on the point clouds alone, five development windows).
+
+Use both for new work. Unless stated otherwise the numbers in
+docs/evaluation.md were made without them.
 
 usage: convert_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8800 \
            --camera-detections det/coda20 --out results/coda20
@@ -107,6 +113,22 @@ def quaternion_pose(values) -> np.ndarray:
     return pose
 
 
+def interpolate_pose(a: np.ndarray, b: np.ndarray, fraction: float) -> np.ndarray:
+    """The pose `fraction` of the way from `a` to `b` (constant twist rotation, linear translation)."""
+    motion = np.linalg.inv(a) @ b
+    r = motion[:3, :3]
+    axis = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    norm = np.linalg.norm(axis)  # 2 sin(angle)
+    step = np.eye(4)
+    step[:3, 3] = fraction * motion[:3, 3]
+    if norm > 1e-12:
+        angle = fraction * math.atan2(norm / 2, (np.trace(r) - 1) / 2)
+        x, y, z = axis / norm
+        k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+        step[:3, :3] = np.eye(3) + math.sin(angle) * k + (1 - math.cos(angle)) * k @ k
+    return a @ step
+
+
 def sweep_fraction(x: float, y: float) -> float:
     """When the OS1 sweep crosses (x, y), as a fraction of the sweep: it starts
     behind the sensor (azimuth +180 deg) and turns clockwise."""
@@ -177,7 +199,14 @@ def main() -> None:
     parser.add_argument(
         "--deskew-labels", action="store_true", help="move the labels into the ego-compensated scan (see above)"
     )
+    parser.add_argument(
+        "--pose-offset-ms", type=float, default=0.0,
+        help="take each scan's pose this much later (earlier when negative, at most one scan); "
+        "-65 matches the ego-compensated scans (see above)",
+    )
     args = parser.parse_args()
+    if abs(args.pose_offset_ms) > 100:
+        parser.error("--pose-offset-ms must be within one scan (100 ms)")
 
     root, seq = args.coda_root, args.sequence
     calib = root / "calibrations" / seq
@@ -195,7 +224,22 @@ def main() -> None:
     pose_rows = [line.split() for line in (root / "poses" / "dense_global" / f"{seq}.txt").read_text().splitlines() if line.strip()]
     frames = range(args.first, args.last + 1)
     pose_count = min(len(pose_rows), len(timestamps))
-    poses = {f: quaternion_pose([float(v) for v in pose_rows[f][1:8]]) for f in frames}
+
+    def pose_as_given(frame: int) -> np.ndarray:
+        return quaternion_pose([float(v) for v in pose_rows[frame][1:8]])
+
+    def pose_at(frame: int) -> np.ndarray:
+        """The pose of the frame, `--pose-offset-ms` later (earlier when negative)."""
+        pose = pose_as_given(frame)
+        other = frame + (1 if args.pose_offset_ms > 0 else -1)
+        if args.pose_offset_ms == 0 or not 0 <= other < pose_count:
+            return pose
+        gap = timestamps[other] - timestamps[frame]
+        if abs(gap) > 150_000_000:  # missing scans
+            return pose
+        return interpolate_pose(pose, pose_as_given(other), args.pose_offset_ms * 1e6 / gap)
+
+    poses = {f: pose_at(f) for f in frames}
 
     setup = {
         "tracking_frame": "world",
@@ -221,8 +265,8 @@ def main() -> None:
         label_path = root / "3d_bbox" / "os1" / seq / f"3d_bbox_os1_{seq}_{f}.json"
         all_labels = json.loads(label_path.read_text())["3dbbox"] if label_path.exists() else []
         if args.deskew_labels and f + 1 < pose_count and timestamps[f + 1] - t <= 150_000_000:
-            next_pose = quaternion_pose([float(v) for v in pose_rows[f + 1][1:8]])
-            all_labels = [deskew_box(b, poses[f], next_pose) for b in all_labels]
+            # The given poses, without the offset: they fit the boxes to the scans best.
+            all_labels = [deskew_box(b, pose_as_given(f), pose_as_given(f + 1)) for b in all_labels]
         labels = [
             b for b in all_labels
             if b["classId"] in CODA_CLASSES and math.hypot(b["cX"], b["cY"], b["cZ"]) <= args.max_range

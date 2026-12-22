@@ -184,8 +184,15 @@ JSONL directly:
   13:9700 the boxes hold the most points when turned about the sensor by the
   yaw rate times 80 ms (right rear) down to 10 ms (left rear). With the flag
   the pedestrian CenterPoint's horizontal error over the whole window falls
-  from 0.137 to 0.096 m. Off by default, because the numbers in `docs/evaluation.md` were
-  made without it; use it for new work.
+  from 0.137 to 0.096 m;
+- `--pose-offset-ms -65`: takes the pose of each scan 65 ms earlier when
+  placing it (detections and labels) in the world, where the compensated
+  scans line up best with each other.
+
+Use both flags for new work. They are off by default, because most numbers in
+`docs/evaluation.md` were made without them; the
+[comparison](evaluation.md#frame-timing-of-the-coda-windows) covers all eight
+windows.
 
 ```sh
 python3 scripts/coda/fetch_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8800
@@ -194,7 +201,8 @@ curl -O https://web.corral.tacc.utexas.edu/texasrobotics/web_CODa/pretrained_mod
 python3 scripts/coda/detect_lidar_cpu.py --ckpt coda128_allclass_bestoracle.pth --coda-root CODa \
     --sequence 20 --first 8640 --last 8800 --out det/coda20_lidar
 python3 scripts/coda/convert_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8800 \
-    --camera-detections det/coda20 --lidar-detections det/coda20_lidar --out coda-seq/20
+    --camera-detections det/coda20 --lidar-detections det/coda20_lidar \
+    --deskew-labels --pose-offset-ms -65 --out coda-seq/20
 REPLAY_ARGS="--initial-velocity-variance 1 --accel-spectral-density 0.5" \
 EVAL_ARGS="--match-distance-m 1" scripts/kitti/evaluate_sequences.sh coda-seq coda-results 20
 ```

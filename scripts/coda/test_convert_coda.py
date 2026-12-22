@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of convert_coda.py's label deskewing (numpy only)."""
+"""Tests of convert_coda.py's label deskewing and pose interpolation (numpy only)."""
 
 import math
 import sys
@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from convert_coda import deskew_box, sweep_fraction  # noqa: E402
+from convert_coda import deskew_box, interpolate_pose, sweep_fraction  # noqa: E402
 
 
 def pose(x, y, yaw):
@@ -43,6 +43,19 @@ class DeskewTest(unittest.TestCase):
         moved = deskew_box(box, pose(1, 2, 0.5), pose(1, 2, 0.5))
         for key in box:
             self.assertAlmostEqual(moved[key], box[key])
+
+
+class InterpolatePoseTest(unittest.TestCase):
+    def test_ends_and_middle(self):
+        a, b = pose(1, 2, 0.3), pose(1.4, 2.2, 0.9)
+        np.testing.assert_allclose(interpolate_pose(a, b, 0.0), a, atol=1e-12)
+        np.testing.assert_allclose(interpolate_pose(a, b, 1.0), b, atol=1e-12)
+        middle = interpolate_pose(a, b, 0.5)
+        np.testing.assert_allclose(middle, pose(1.2, 2.1, 0.6), atol=1e-12)
+
+    def test_same_pose(self):
+        a = pose(1, 2, 0.3)
+        np.testing.assert_allclose(interpolate_pose(a, a, 0.65), a, atol=1e-12)
 
 
 if __name__ == "__main__":
