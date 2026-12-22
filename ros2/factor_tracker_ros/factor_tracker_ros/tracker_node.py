@@ -12,6 +12,8 @@ Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              tracks/markers (visualization_msgs/MarkerArray)
              tracks/smoothed (with smooth_lag > 0: the same tracks re-estimated
              with the next smooth_lag scans, published that many scans late)
+             tracks/pose_jump (geometry_msgs/TransformStamped, only when the ego
+             pose jumped: the transform that moved the tracks of this scan)
              /diagnostics (diagnostic_msgs/DiagnosticArray, 1 Hz: the engine's
              per-frame health, plus the node's own checks: engine process
              running, detections arriving)
@@ -31,7 +33,7 @@ from collections import deque
 import rclpy
 from derived_object_msgs.msg import ObjectWithCovariance, ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, TransformStamped
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.time import Time
@@ -104,6 +106,7 @@ class TrackerNode(Node):
         self.smoothed_pub = (self.create_publisher(ObjectWithCovarianceArray, "tracks/smoothed", 10)
                              if smooth_lag > 0 else None)
         self.markers_pub = self.create_publisher(MarkerArray, "tracks/markers", 10)
+        self.jump_pub = self.create_publisher(TransformStamped, "tracks/pose_jump", 10)
         self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
         self.create_subscription(Detection3DArray, "detections", self.on_message, 10)
 
@@ -214,7 +217,10 @@ class TrackerNode(Node):
         self.sequence += 1
         line = convert.lidar_batch_record(detections, self.tracking_frame, self.sequence,
                                           stamp_to_ns(msg.header.stamp),
-                                          self.get_clock().now().nanoseconds, landmarks)
+                                          self.get_clock().now().nanoseconds, landmarks,
+                                          # Unknown when the detector already uses the tracking frame.
+                                          None if msg.header.frame_id == self.tracking_frame
+                                          else (rotation, translation))
         try:
             with self.engine_lock:
                 self.engine.stdin.write(line + "\n")
@@ -243,6 +249,8 @@ class TrackerNode(Node):
                 self.engine_failures = 0
                 if frame["health"] is not None:
                     self.latest_health = frame["health"]
+                if frame["pose_jump_shift"] is not None:
+                    self.jump_pub.publish(self.jump_message(frame))
                 self.publish(frame)
         code = engine.wait()
         if self.shutting_down:
@@ -272,6 +280,16 @@ class TrackerNode(Node):
         array = DiagnosticArray(status=[status])
         array.header.stamp = now.to_msg()
         self.diagnostics_pub.publish(array)
+
+    def jump_message(self, frame):
+        shift = frame["pose_jump_shift"]
+        msg = TransformStamped()
+        msg.header.stamp = ns_to_stamp(frame["timestamp_ns"])
+        msg.header.frame_id = msg.child_frame_id = self.tracking_frame
+        t, q = msg.transform.translation, msg.transform.rotation
+        t.x, t.y, t.z = shift[3], shift[7], shift[11]
+        q.x, q.y, q.z, q.w = convert.matrix_to_quaternion(shift)
+        return msg
 
     def tracks_message(self, frame):
         array = ObjectWithCovarianceArray()

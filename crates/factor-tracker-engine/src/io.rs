@@ -109,6 +109,10 @@ pub enum EngineInputRecord {
         /// Static landmarks in the LiDAR frame (ego-pose correction only).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         landmarks: Vec<LandmarkRecord>,
+        /// Row-major 4x4 pose of the sensor in the tracking frame, when the
+        /// detections are already in that frame ([`LidarBatch::sensor_pose`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sensor_pose: Option<Vec<f64>>,
     },
     /// A camera batch.
     #[serde(rename = "camera_batch")]
@@ -285,8 +289,16 @@ impl EngineInputRecord {
                 frame_id,
                 detections,
                 landmarks,
+                sensor_pose,
             } => {
                 check_version(schema_version)?;
+                let sensor_pose = sensor_pose
+                    .map(|values| {
+                        crate::setup::vec16_to_transform(&values).ok_or_else(|| {
+                            EngineError::data("sensor_pose must be a rigid 4x4 transform")
+                        })
+                    })
+                    .transpose()?;
                 let landmarks = landmarks
                     .iter()
                     .enumerate()
@@ -350,6 +362,7 @@ impl EngineInputRecord {
                         frame_id: FrameId::new(frame_id),
                         detections,
                         landmarks,
+                        sensor_pose,
                     }),
                     Timestamp::from_nanos(arrival_time_ns),
                 ))

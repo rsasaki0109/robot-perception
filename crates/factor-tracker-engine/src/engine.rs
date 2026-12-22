@@ -39,7 +39,7 @@ use crate::diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
 };
 use crate::error::{EngineError, EngineResult};
-use crate::geometry::{inverse, Box3DShape, Calibration, ProjectedBox};
+use crate::geometry::{compose, inverse, Box3DShape, Calibration, ProjectedBox};
 use crate::health::{FrameHealth, HealthConfig, HealthMonitor, ScanFacts, RECENT_TRACK_NS};
 use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
@@ -867,7 +867,13 @@ impl CameraAssistedLidarEngine {
             batch
         };
 
-        let raw_pose = self.poses.is_some().then(|| sensor_to_tracking.clone());
+        // Detections placed by the caller come with the pose they were placed
+        // with; otherwise the pose is the engine's own.
+        let raw_pose = match &batch.sensor_pose {
+            Some(pose) => Some(pose.clone()),
+            None => self.poses.is_some().then(|| sensor_to_tracking.clone()),
+        };
+        let mut placed_with = raw_pose.clone();
         let (sensor_to_tracking, pose_correction) = match &mut self.pose_corrector {
             Some(corrector) => {
                 let landmarks: Vec<Vector3<f64>> = batch
@@ -877,19 +883,20 @@ impl CameraAssistedLidarEngine {
                     .collect();
                 let (correction, _) = corrector.correct(batch.event_time, &landmarks);
                 let correction = correction.to_rigid3d();
+                placed_with = placed_with.map(|pose| compose(&correction, &pose));
                 (
-                    crate::geometry::compose(&correction, &sensor_to_tracking),
+                    compose(&correction, &sensor_to_tracking),
                     Some(crate::setup::transform_to_vec16(&correction)),
                 )
             }
             None => (sensor_to_tracking, None),
         };
         let mut pose_jump_shift = None;
-        if self.poses.is_some() && self.config.follow_pose_jumps {
+        if let Some(pose) = placed_with.filter(|_| self.config.follow_pose_jumps) {
             let limits = self.config.health.pose_limits();
-            let change =
-                self.pose_monitor
-                    .update(limits, batch.event_time.as_nanos(), &sensor_to_tracking);
+            let change = self
+                .pose_monitor
+                .update(limits, batch.event_time.as_nanos(), &pose);
             let jump = change
                 .jump
                 .filter(|jump| change.steady && self.jump_fits(jump, batch, &sensor_to_tracking));

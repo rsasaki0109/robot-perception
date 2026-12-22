@@ -11,7 +11,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | --- | --- |
 | [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics`. |
 | [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `factor-tracker calibrate` fits the covariance to labelled data. |
-| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and keep their ids. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
+| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and survive outages of up to 5 s with their ids. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
 ## Failure detection
 
@@ -91,9 +91,9 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 
 | fault | found before / now (of 8) | delay (scans) | tracking (F1) during the fault | people who keep their id |
 | --- | --- | --- | --- | --- |
-| all scans lost | 8 / 8 | first scan afterwards | -0.87 | 0 % |
+| all scans lost | 8 / 8 | first scan afterwards | -0.87 | 86 % (before: 0 %) |
 | half the scans lost | 0 / 8 | 4 | -0.35 | 100 % |
-| no detections | 8 / 8 | 2 | -0.87 | 0 % |
+| no detections | 8 / 8 | 2 | -0.87 | 86 % (before: 0 %) |
 | half the detections lost | 0 / 8 | 3 | -0.31 | 94 % |
 | one side blind | 0 / **5** | 3 | -0.30 | 62 % |
 | position noise 0.5 m | 0 / 8 | 4 | -0.11 | 29 % |
@@ -103,7 +103,7 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 | ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 98 / 97 / 99 % (before: 35 / 1 / 27 %) |
 | ego pose 3 m off for 2 s, then corrected | - / 8 | 0 | 0 (before: -0.03) | 98 % (before: 8 %) |
 | ego pose jitters by 0.1 m / 0.3 m | - / 0 and 8 | 2 | 0 / -0.01 | 100 / 88 % (before: 100 / 87 %) |
-| no ego pose | 8 / 8 | first scan afterwards | -0.87 | 0 % |
+| no ego pose | 8 / 8 | first scan afterwards | -0.87 | 86 % (before: 0 %) |
 | clock back 1 h | 8 / 8 | 0 | -0.05 | 0 % |
 | one stamp 60 s ahead | 8 / 8 | 0 | -0.04, only that scan (before: -0.09) | 100 % (before: 0 %) |
 | scans 1 s late | 8 / 8 | 0 | 0 | 100 % |
@@ -117,8 +117,8 @@ the same eight windows; with the faults at two other times and lasting 1 s and
 What to take from it:
 
 - Positions recover within 1-2 scans of the end of every fault. **The ids do
-  not always**: after 2 s without data or a clock that goes back for good,
-  people have new ids. A consumer that follows one person has to find them
+  not always**: after 5 s without data or a clock that goes back for good,
+  people have new ids, and after shorter outages some do. A consumer that follows one person has to find them
   again after these faults. An ego-pose jump or a single wrong time stamp no
   longer costs the ids.
 - A detector that is blind on one side is only noticed while the people there
@@ -499,6 +499,38 @@ tracking goes on with the same ids. A stamp ahead can only be recognized when
 the arrival times are real; if they are copies of the event times, it still
 restarts tracking.
 
+### Outages
+
+A lost track is deleted 2 s after its last detection (`--lost-to-delete-ms`).
+When the sensor itself was blind that time says nothing about the people, so
+up to 3 s of it does not count (`--outage-hold-ms`, 0 turns it off). The sensor
+is blind when for more than 0.5 s
+
+- no scans arrive, or they have no pose, or
+- the scans are empty although at least two objects were detected before. One
+  person who is no longer detected has probably left.
+
+As long as anyone is detected, all time counts as before.
+
+The tracks move on with their last velocity, so the longer the outage, the
+more people are not where they are expected. Some get a new id, and some get
+the id of someone else. On the CODa windows (three start times each, all scans
+lost, people in view before and 1 s after; measured without the 5 s limit):
+
+| outage | crowded: same id / someone else's | sparse: same id / someone else's |
+| --- | --- | --- |
+| none, over the time of a 2 s outage | 89 / 2 % | 100 / 0 % |
+| 1 s | 88 / 3 % | 100 / 0 % |
+| 2 s | 77 / 7 % | 93 / 0 % |
+| 3 s | 63 / 8 % | 83 / 2 % |
+| 4 s | 51 / 13 % | 74 / 5 % |
+| 4.8 s | 46 / 9 % | 65 / 4 % |
+
+Before, all ids were new from 2 s on. `id_change_probability` reached 0.1
+within the first second for every wrong id after an outage of 2 s or more, but
+also for 56-93 % of the right ones: after an outage it says "check", not
+"wrong". Where a wrong id is worse than a new one, lower `--outage-hold-ms`.
+
 ### Ego-pose jumps
 
 When localization corrects itself (loop closure, relocalization) or glitches,
@@ -521,11 +553,15 @@ without it, also with `--smooth-lag` or `--fgo-lag` (0 % before).
   both; at 0.2 m of jitter 0.40 against 0.38 m/s).
 - The frame has `pose_jump_shift`, the row-major 4x4 transform the tracks were
   moved by. A consumer that remembers positions in the map (trajectories, a
-  goal next to a person) has to apply it to them. The ROS 2 topics do not carry
-  it.
+  goal next to a person) has to apply it to them. The ROS 2 node publishes
+  it as `tracks/pose_jump` just before the tracks of that scan.
 - After a frozen pose the catch-up is such a jump too, but the tracks have
   taken on wrong velocities by then: 58-93 % keep their id.
 - A jump during a gap of more than 0.5 s is not noticed.
+- A caller that places the detections in the tracking frame itself has to tell
+  the pose it used: `sensor_pose` in the `lidar_batch` record, a row-major 4x4
+  transform. Otherwise jumps and freezes of the pose go unnoticed. The ROS 2
+  node sends it, unless the detections already arrive in `tracking_frame`.
 - `--no-follow-pose-jumps` (`EngineConfig::follow_pose_jumps`) turns it off.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time

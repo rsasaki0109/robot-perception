@@ -102,6 +102,11 @@ struct TrackerArgs {
     /// A lost track without observations for this long (ms) is deleted.
     #[arg(long)]
     lost_to_delete_ms: Option<i64>,
+    /// When nothing at all is detected for a while (no scans, or empty ones),
+    /// up to this much of that time (ms) does not count toward
+    /// `--lost-to-delete-ms`, so people keep their ids. Default 3000; 0 off.
+    #[arg(long)]
+    outage_hold_ms: Option<i64>,
     /// Only report tracks observed within this long (ms) before the scan;
     /// 0 reports only tracks updated in the scan. Default: report all.
     #[arg(long)]
@@ -236,6 +241,7 @@ impl TrackerArgs {
             confirm_min_observations: self.confirm_min_observations,
             confirmed_to_lost_ms: self.confirmed_to_lost_ms,
             lost_to_delete_ms: self.lost_to_delete_ms,
+            outage_hold_ms: self.outage_hold_ms,
             report_coast_ms: self.report_coast_ms,
             confidence_alpha: self.confidence_alpha,
             report_min_confidence: self.report_min_confidence,
