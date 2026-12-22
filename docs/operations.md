@@ -114,6 +114,7 @@ Each track in a `lidar_frame` carries:
 | `uncertainty.position_std`, `uncertainty.velocity_std` | Per-axis standard deviations (m, m/s) |
 | `uncertainty.position_ellipse_95` | Horizontal ellipse that holds the object with 95 % probability: `semi_major_m`, `semi_minor_m` and `yaw_rad` (major axis from the x axis) |
 | `nis_average` | Moving average (weight 0.2) of the track's normalized innovation squared |
+| `id_change_probability` | Probability that the track moved to another person within the last second (see below) |
 | `prediction_only`, `age_since_spatial_update_ns` | Whether the estimate is a prediction, and how old its last LiDAR evidence is |
 
 The covariance keeps growing while a track coasts, so the ellipse of an
@@ -123,6 +124,40 @@ ROS 2 node publishes the position and velocity blocks in
 `ObjectWithCovariance` (`pose.covariance`, `twist.covariance`; ROS has no
 field for the cross terms) and draws the 95 % ellipse in `tracks/markers`
 (namespace `covariance`).
+
+### Is the ID still the same person?
+
+In a crowd a track sometimes continues on a neighbour's detections and keeps
+its id. The tracker cannot prevent every such swap, but it can say when one is
+likely. `id_change_probability` on each track is the probability that it moved
+to another person **within the last second**. It is computed from three things
+at each update: the distance between prediction and detection, the time the
+track had been without detections, and how much worse the best alternative
+assignment would have been. It does not change the tracking.
+
+Checked with `scripts/eval/id_change_calibration.py` on the CODa windows
+(person of the track now against 1 s earlier, by the labels):
+
+| probability | dev (crowded, used for the fit): changed / share of updates / of changes | held-out (sparse): changed / share of updates / of changes |
+| --- | --- | --- |
+| below 0.05 | 2 % / 35 % / 9 % | 0 % / 66 % / 4 % |
+| 0.05-0.1 | 5 % / 50 % / 37 % | 3 % / 29 % / 50 % |
+| 0.1-0.2 | 21 % / 12 % / 40 % | 18 % / 5 % / 47 % |
+| above 0.2 | 34 % / 3 % / 14 % | too few |
+
+A warning threshold of 0.1 (the ROS 2 node then shows the id with a `?`)
+catches about half of the changes. About one warning in four or five is a real
+change, so use it to double-check an id (re-identify the person, slow down, stop
+relying on per-person history), not as proof. For a person being followed over
+a longer time, keep the highest value seen; multiplying the values up over
+several seconds overstates the risk.
+
+The model was fitted for pedestrians at 10 Hz, associated by distance within
+1 m (the ROS 2 node settings). With other objects, rates or settings the value
+still ranks tracks, but check it with labels before reading it as a
+probability. In sparse scenes it is too high (5 % predicted, 2 % changed).
+Smoothed frames carry the value of the original frame; refined frames
+(`--fgo-lag`) carry none.
 
 ### Is the covariance right?
 

@@ -12,6 +12,7 @@
 //! spaces, units and association costs differ; they are not forced into one
 //! ambiguous "generic object" type.
 
+mod identity_risk;
 pub mod tracker2d;
 pub mod tracker3d;
 

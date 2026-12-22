@@ -485,6 +485,7 @@ mod tests {
             observation_times_count: 1,
             confidence: None,
             nis_average: None,
+            id_change_probability: None,
             uncertainty: None,
         }
     }

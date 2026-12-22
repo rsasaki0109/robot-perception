@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 
 use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector3};
 
+use super::identity_risk::{pair_change_probabilities, IdentityRisk};
 use crate::assignment::{linear_assignment, Assignment};
 use crate::association::{classes_compatible, mahalanobis_association_cost};
 use crate::error::{check_timestamp_order, InputError, TrackerError};
@@ -478,6 +479,12 @@ pub struct Track3DSnapshot {
     /// too small for the actual errors (the motion or the detector is noisier
     /// than modelled). `None` before the first update.
     pub nis_average: Option<f64>,
+    /// Probability (0-1) that the track moved from one person to another
+    /// within the last second, judged from how uncertain its associations
+    /// were: distance to the prediction, time without detections, and how
+    /// good the best alternative assignment was. Calibrated for pedestrians
+    /// at 10 Hz associated by distance within 1 m.
+    pub id_change_probability: f64,
 }
 
 impl Track3DSnapshot {
@@ -591,6 +598,8 @@ struct Track3D {
     nis_average: Option<f64>,
     /// Position of the most recent associated observation.
     last_observed_position: Vector3<f64>,
+    /// How likely the track recently changed the person.
+    identity_risk: IdentityRisk,
 }
 
 /// A suppressed birth that may turn out to be a real neighbour.
@@ -1068,10 +1077,11 @@ impl Cartesian3DTracker {
 
         let mut leftover_observations = assignment.unmatched_columns.clone();
         let mut unmatched_rows = assignment.unmatched_rows.clone();
+        let change_probabilities = self.change_probabilities(batch, &assignment.pairs);
         let mut nis_sum = 0.0;
         let mut nis_count = 0usize;
         let mut speed_clamped = Vec::new();
-        for &(i, j) in &assignment.pairs {
+        for (&(i, j), change_probability) in assignment.pairs.iter().zip(change_probabilities) {
             let observation = &batch.observations[j];
             let established = self.tracks[i].lifecycle.observation_times_count()
                 >= self
@@ -1111,6 +1121,9 @@ impl Cartesian3DTracker {
                 });
             }
             self.apply_observation(i, observation, batch);
+            self.tracks[i]
+                .identity_risk
+                .record(batch.timestamp.as_nanos(), change_probability);
             match self.clamp_speed(i) {
                 Ok(true) => speed_clamped.push(self.tracks[i].id),
                 Ok(false) => {}
@@ -1154,6 +1167,9 @@ impl Cartesian3DTracker {
                     continue;
                 }
                 self.apply_observation(i, &batch.observations[j], batch);
+                self.tracks[i]
+                    .identity_risk
+                    .record_reacquired(batch.timestamp.as_nanos());
                 leftover_observations.retain(|&k| k != j);
                 unmatched_rows.retain(|&k| k != i);
                 associations[j] = ObservationAssociation {
@@ -1270,6 +1286,46 @@ impl Cartesian3DTracker {
             noise_scale,
         };
         Ok((self.snapshots(), report))
+    }
+
+    /// For each assigned pair, the probability that the update moves the track
+    /// to another person. Call before the tracks are updated.
+    fn change_probabilities(
+        &self,
+        batch: &ObservationBatch3D,
+        pairs: &[(usize, usize)],
+    ) -> Vec<f64> {
+        let distances: Vec<Vec<f64>> = self
+            .tracks
+            .iter()
+            .map(|track| {
+                let predicted = track.filter.state();
+                batch
+                    .observations
+                    .iter()
+                    .map(|o| {
+                        if classes_compatible(track.class_label, o.class_label) {
+                            (o.position.x - predicted[0]).hypot(o.position.y - predicted[1])
+                        } else {
+                            f64::INFINITY
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let coast_s: Vec<f64> = self
+            .tracks
+            .iter()
+            .map(|track| {
+                track
+                    .lifecycle
+                    .last_observation_timestamp()
+                    .map_or(0.0, |last| {
+                        (batch.timestamp.as_nanos() - last.as_nanos()) as f64 / 1.0e9
+                    })
+            })
+            .collect();
+        pair_change_probabilities(&distances, pairs, &coast_s)
     }
 
     /// Whether an unassociated observation is strong enough to start (or
@@ -1614,6 +1670,7 @@ impl Cartesian3DTracker {
             appearance: normalized(observation.appearance.as_deref()),
             nis_average: None,
             last_observed_position: observation.position,
+            identity_risk: IdentityRisk::default(),
         });
         Ok(id)
     }
@@ -1676,6 +1733,9 @@ impl Cartesian3DTracker {
             state: *state,
             covariance: *track.filter.covariance(),
             nis_average: track.nis_average,
+            id_change_probability: track
+                .identity_risk
+                .probability(track.state_timestamp.as_nanos()),
         }
     }
 }
@@ -1828,6 +1888,37 @@ mod tests {
                 ObservationOutcome::Unmatched,
                 ObservationOutcome::Spawned
             ]
+        );
+    }
+
+    #[test]
+    fn id_change_probability_rises_when_a_track_jumps_to_a_neighbour() {
+        let mut config = config();
+        config.max_association_distance_m = Some(1.0);
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
+        let mut step = |k: u64, positions: &[f64]| {
+            let observations = positions
+                .iter()
+                .map(|&x| observation(x, 0.0, 0.0))
+                .collect();
+            tracker
+                .process_batch(&batch(1, k, k as i64 * 100_000_000, observations))
+                .unwrap()
+        };
+        assert_eq!(step(0, &[0.0, 0.8])[0].id_change_probability, 0.0);
+        for k in 1..15 {
+            step(k, &[0.0, 0.8]);
+        }
+        let calm = step(15, &[0.0, 0.8])[0].id_change_probability;
+        assert!(calm < 0.1, "{calm}");
+        // The first person disappears, and only one detection remains
+        // between the two.
+        let snapshots = step(16, &[0.42]);
+        let taker = snapshots.iter().find(|s| s.updated_in_last_batch).unwrap();
+        assert!(
+            taker.id_change_probability > calm + 0.02,
+            "{} after {calm}",
+            taker.id_change_probability
         );
     }
 

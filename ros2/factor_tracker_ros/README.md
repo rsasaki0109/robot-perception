@@ -10,7 +10,7 @@ process); the node only converts messages and applies TF.
 | --- | --- | --- |
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
-| out | `tracks/markers` | `visualization_msgs/MarkerArray` (body, velocity arrow, ID, 95 % position ellipse) |
+| out | `tracks/markers` | `visualization_msgs/MarkerArray` (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
 | out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the engine's per-frame health (`ok` / `degraded` / `failed` with fault codes), engine process down, no detections for `input_timeout` |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
 

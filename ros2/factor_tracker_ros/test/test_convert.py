@@ -123,3 +123,14 @@ def test_ids_stay_unique_across_engine_restarts():
 
 def test_restart_delay_backs_off():
     assert [convert.restart_delay(n) for n in (1, 2, 3, 10)] == [0.5, 1.0, 2.0, 10.0]
+
+
+def test_doubtful_ids_are_marked():
+    track = {"track_id": 1, "lifecycle": "confirmed", "state_timestamp_ns": 5, "position": [0, 0, 0],
+             "velocity": [0, 0, 0], "covariance": [0.0] * 36, "class_label": 2, "prediction_only": False}
+    line = json.dumps({"type": "lidar_frame", "timestamp_ns": 5,
+                       "tracks": [track, dict(track, track_id=2, id_change_probability=0.3)]})
+    tracks = convert.tracks_from_output(line)["tracks"]
+    assert [t["id_change_probability"] for t in tracks] == [None, 0.3]
+    assert [convert.track_label(t["id"], t["id_change_probability"]) for t in tracks] == ["1", "2?"]
+    assert convert.track_label(3, 0.05) == "3"
