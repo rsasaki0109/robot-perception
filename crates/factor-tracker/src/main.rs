@@ -189,8 +189,8 @@ struct TrackerArgs {
     #[arg(long)]
     health_max_nis: Option<f64>,
     /// Detection-noise calibration JSON written by `calibrate`: scales the
-    /// detection covariances and adds the persistent detection error to the
-    /// reported position covariances.
+    /// reported position covariances, and widens the detection covariances if
+    /// they were declared too small.
     #[arg(long)]
     noise_calibration: Option<PathBuf>,
 }
@@ -441,10 +441,11 @@ enum Command {
     },
     /// Calibrate the detection noise against labelled data: splits the
     /// detections' errors against the labels into a part that changes from
-    /// scan to scan (into the detection covariance) and a part that persists
-    /// on the same object (added to the reported track covariance), writes
-    /// the calibration JSON for `--noise-calibration`, and prints how well
-    /// the reported covariance covers the labels before and after.
+    /// scan to scan (the detection covariance, used when it is wider than
+    /// declared) and a part that persists on the same object, fits the scale
+    /// on the reported track covariance that covers 95 % of the labels,
+    /// writes the calibration JSON for `--noise-calibration`, and prints how
+    /// well the reported covariance covers the labels before and after.
     Calibrate {
         /// Setup JSON.
         #[arg(long)]
@@ -461,9 +462,8 @@ enum Command {
         /// Detection-to-label and track-to-label matching gate (m, horizontal).
         #[arg(long, default_value_t = 1.0)]
         match_distance_m: f64,
-        /// Error still correlated after this many scans is persistent (added
-        /// to the reported covariance); the rest goes into the detection
-        /// covariance. About the filter's averaging horizon.
+        /// Error still correlated after this many scans is persistent; the
+        /// rest goes into the detection covariance. About the filter's averaging horizon.
         #[arg(long, default_value_t = 5)]
         persistence_lag: usize,
         #[command(flatten)]

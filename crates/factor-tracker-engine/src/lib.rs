@@ -69,7 +69,7 @@ pub use health::{FrameHealth, HealthConfig, HealthEvents, HealthStatus};
 pub use input::{CameraBatch, CameraDetection, ClassMap, EngineBatch, LidarBatch, LidarDetection};
 pub use landmarks::{LandmarkConfig, LandmarkPoseCorrector, Rigid2D};
 pub use noise_calibration::{
-    coverage_floor, detection_errors, track_consistency, ConsistencyReport, DetectionErrorReport,
+    coverage_scale, detection_errors, track_consistency, ConsistencyReport, DetectionErrorReport,
     NoiseCalibration,
 };
 pub use reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig, ReorderCounters};

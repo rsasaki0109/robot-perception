@@ -23,12 +23,15 @@
 //!
 //! Both are split into horizontal (x, y pooled) and vertical (z) parts, as
 //! [`factor_tracker_core::NoiseScale`] is. The independent part sets the
-//! detection-covariance scale. The floor added to the reported covariance is
-//! then set from the tracks themselves ([`coverage_floor`]): the smallest
-//! standard deviation that, added to every confirmed track's covariance,
-//! puts 95 % of the labels inside the track's 95 % region. Track errors are
-//! heavy-tailed (wrong associations, turns the motion model lags), so a floor
-//! from the persistent detection error alone does not reach that coverage.
+//! detection-covariance scale the filter uses, but only when it is larger
+//! than the declared covariance: a filter told the smaller true covariance
+//! follows the detections more closely, and in crowds that costs identities
+//! (`docs/operations.md`).
+//!
+//! The reported covariance is corrected at output instead, from the tracks
+//! themselves ([`coverage_scale`]): the scale on every track's position
+//! covariance that puts 95 % of the labels inside the track's 95 % region.
+//! It widens or narrows what is reported and never changes the tracking.
 //! The result, a [`NoiseCalibration`], is applied with `--noise-calibration`,
 //! and [`track_consistency`] checks the reported covariance against the
 //! labels.
@@ -50,22 +53,24 @@ const CHI2_2DOF_95: f64 = 5.991_464_547_107_979;
 /// never trusted below 1 cm.
 const MIN_INDEPENDENT_VARIANCE: f64 = 1e-4;
 
+/// Smallest scale on the reported position covariance.
+const MIN_POSITION_SCALE: f64 = 1e-3;
+
 /// A calibration of the detection noise, as written by `factor-tracker
 /// calibrate` and read by `--noise-calibration`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NoiseCalibration {
     /// Scale on the declared detection covariance, `[horizontal, vertical]`
     /// ([`factor_tracker_core::NoiseScale`]): the independent error variance
-    /// over the declared variance.
+    /// over the declared variance, at least 1.
     pub detection_noise_scale: [f64; 2],
-    /// Standard deviation (m), `[horizontal, vertical]`, added as variance
-    /// to every reported track's position covariance ([`coverage_floor`]).
-    pub position_floor_std: [f64; 2],
+    /// Scale, `[horizontal, vertical]`, on every reported track's position
+    /// covariance ([`coverage_scale`]). Applied at output only.
+    pub position_covariance_scale: [f64; 2],
 }
 
 impl NoiseCalibration {
-    /// Checks that every value is finite, the scales positive and the floors
-    /// non-negative.
+    /// Checks that every scale is finite and positive.
     pub fn validate(&self) -> Result<(), String> {
         if !self
             .detection_noise_scale
@@ -75,25 +80,26 @@ impl NoiseCalibration {
             return Err("detection_noise_scale must be finite and > 0".into());
         }
         if !self
-            .position_floor_std
+            .position_covariance_scale
             .iter()
-            .all(|s| s.is_finite() && *s >= 0.0)
+            .all(|s| s.is_finite() && *s > 0.0)
         {
-            return Err("position_floor_std must be finite and >= 0".into());
+            return Err("position_covariance_scale must be finite and > 0".into());
         }
         Ok(())
     }
 
-    /// Adds the floor to a reported track's position covariance and refreshes
-    /// its uncertainty summary.
-    pub fn apply_floor(&self, track: &mut TrackOutput) {
+    /// Scales a reported track's position covariance (`D P D`, the velocity
+    /// covariance is kept) and refreshes its uncertainty summary.
+    pub fn apply_to_reported(&self, track: &mut TrackOutput) {
         if track.covariance.len() != 36 {
             return;
         }
-        let [h, v] = self.position_floor_std;
-        track.covariance[0] += h * h;
-        track.covariance[7] += h * h;
-        track.covariance[14] += v * v;
+        let [h, v] = self.position_covariance_scale.map(f64::sqrt);
+        let d = [h, h, v, 1.0, 1.0, 1.0];
+        for (index, value) in track.covariance.iter_mut().enumerate() {
+            *value *= d[index / 6] * d[index % 6];
+        }
         track.refresh_uncertainty();
     }
 }
@@ -134,8 +140,8 @@ pub struct DetectionErrorReport {
     /// Vertical (z) errors.
     pub vertical: AxisErrors,
     /// The calibration derived from them: the scale from the independent
-    /// part, the floor from the persistent part (replaced by
-    /// [`coverage_floor`] in `factor-tracker calibrate`).
+    /// part, the reported covariance unscaled (`factor-tracker calibrate`
+    /// sets its scale with [`coverage_scale`]).
     pub calibration: NoiseCalibration,
 }
 
@@ -341,17 +347,14 @@ pub fn detection_errors(
     let vertical = axis(1, mean.z);
     let scale = |a: &AxisErrors| {
         if a.declared_variance > 0.0 {
-            a.independent_variance.max(MIN_INDEPENDENT_VARIANCE) / a.declared_variance
+            (a.independent_variance.max(MIN_INDEPENDENT_VARIANCE) / a.declared_variance).max(1.0)
         } else {
             1.0
         }
     };
     let calibration = NoiseCalibration {
         detection_noise_scale: [scale(&horizontal), scale(&vertical)],
-        position_floor_std: [
-            horizontal.persistent_variance.sqrt(),
-            vertical.persistent_variance.sqrt(),
-        ],
+        position_covariance_scale: [1.0, 1.0],
     };
     Some(DetectionErrorReport {
         matched_detections: matched,
@@ -420,12 +423,12 @@ pub fn track_consistency(
 /// 0.95 quantile of the chi-square distribution with 1 degree of freedom.
 const CHI2_1DOF_95: f64 = 3.841_458_820_694_124;
 
-/// The smallest standard deviations `[horizontal, vertical]` (m) that, added
-/// as variance to the position covariance of confirmed, observed tracks,
-/// put `target` of the labels matched to them inside the track's region of
-/// the same probability (horizontal: 2-D ellipse; vertical: interval). 0 when
-/// the reported covariance already covers them; `None` without matches.
-pub fn coverage_floor(
+/// The smallest scales `[horizontal, vertical]` on the position covariance of
+/// confirmed, observed tracks that put `target` of the labels matched to them
+/// inside the track's 95 % region (horizontal: 2-D ellipse; vertical:
+/// interval). Below 1 when the reported covariance is too wide; `None`
+/// without matches.
+pub fn coverage_scale(
     frames: &[LidarFrameOutput],
     truth: &[GroundTruthFrame],
     max_distance_m: f64,
@@ -433,8 +436,8 @@ pub fn coverage_floor(
 ) -> Option<[f64; 2]> {
     let truth: HashMap<i64, &GroundTruthFrame> =
         truth.iter().map(|t| (t.timestamp_ns, t)).collect();
-    // (horizontal error, horizontal covariance, vertical error, vertical variance)
-    let mut samples = Vec::new();
+    // The scale at which each label lies on the boundary of its region.
+    let (mut horizontal, mut vertical) = (Vec::new(), Vec::new());
     for frame in frames {
         let labels = labels_for(frame, &truth);
         let tracks: Vec<&TrackOutput> = frame
@@ -451,47 +454,20 @@ pub fn coverage_floor(
         for (i, j) in match_scan(&points, &objects, max_distance_m) {
             let c = &tracks[i].covariance;
             let e = points[i] - objects[j];
-            samples.push((e.xy(), Matrix2::new(c[0], c[1], c[6], c[7]), e.z, c[14]));
+            let Some(inverse) = Matrix2::new(c[0], c[1], c[6], c[7]).try_inverse() else {
+                continue;
+            };
+            horizontal.push((e.xy().transpose() * inverse * e.xy())[(0, 0)] / CHI2_2DOF_95);
+            vertical.push(e.z * e.z / c[14] / CHI2_1DOF_95);
         }
     }
-    if samples.is_empty() {
-        return None;
-    }
-    let horizontal = |b: f64| {
-        let add = Matrix2::identity() * (b * b);
-        samples
-            .iter()
-            .filter(|(e, p, _, _)| {
-                (p + add)
-                    .try_inverse()
-                    .is_some_and(|inverse| (e.transpose() * inverse * e)[(0, 0)] <= CHI2_2DOF_95)
-            })
-            .count() as f64
-            / samples.len() as f64
+    let quantile = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        let rank = (target * values.len() as f64).ceil() as usize;
+        let value = *values.get(rank.clamp(1, values.len().max(1)) - 1)?;
+        value.is_finite().then_some(value.max(MIN_POSITION_SCALE))
     };
-    let vertical = |b: f64| {
-        samples
-            .iter()
-            .filter(|(_, _, e, p)| e * e <= CHI2_1DOF_95 * (p + b * b))
-            .count() as f64
-            / samples.len() as f64
-    };
-    let solve = |coverage: &dyn Fn(f64) -> f64| {
-        if coverage(0.0) >= target {
-            return 0.0;
-        }
-        let (mut low, mut high) = (0.0, 5.0);
-        for _ in 0..50 {
-            let mid = 0.5 * (low + high);
-            if coverage(mid) >= target {
-                high = mid;
-            } else {
-                low = mid;
-            }
-        }
-        high
-    };
-    Some([solve(&horizontal), solve(&vertical)])
+    Some([quantile(horizontal)?, quantile(vertical)?])
 }
 
 #[cfg(test)]
@@ -587,10 +563,11 @@ mod tests {
 
     /// 60 objects 5 m apart for 300 scans; each detection is off by a
     /// per-object constant (std `persistent`) plus white noise (std
-    /// `independent`), declared with std 0.3 m.
+    /// `independent`), declared with `declared_std`.
     fn detections(
         persistent: f64,
         independent: f64,
+        declared_std: f64,
     ) -> (
         Vec<LidarFrameOutput>,
         Vec<EngineBatch>,
@@ -618,7 +595,7 @@ mod tests {
                     .iter()
                     .map(|p| LidarDetection {
                         position: *p,
-                        covariance: Matrix3::identity() * 0.09,
+                        covariance: Matrix3::identity() * declared_std * declared_std,
                         class_label: None,
                         score: 1.0,
                         shape: None,
@@ -636,7 +613,7 @@ mod tests {
 
     #[test]
     fn detection_errors_separate_persistent_from_independent_error() {
-        let (frames, batches, truth) = detections(0.1, 0.2);
+        let (frames, batches, truth) = detections(0.1, 0.2, 0.3);
         let report = detection_errors(&frames, &batches, &truth, 1.0, 5).unwrap();
         for axis in [&report.horizontal, &report.vertical] {
             assert!((axis.declared_variance - 0.09).abs() < 1e-9);
@@ -654,21 +631,24 @@ mod tests {
                 "{axis:?}"
             );
         }
+        // Declared wider than the error: the filter keeps the declared one.
+        assert_eq!(report.calibration.detection_noise_scale, [1.0, 1.0]);
+        // Declared too narrow (0.1 m for 0.2 m): scaled up.
+        let (frames, batches, truth) = detections(0.1, 0.2, 0.1);
+        let report = detection_errors(&frames, &batches, &truth, 1.0, 5).unwrap();
         let scale = report.calibration.detection_noise_scale;
-        assert!((0.33..0.56).contains(&scale[0]), "{scale:?}");
-        assert!((0.33..0.56).contains(&scale[1]), "{scale:?}");
+        assert!(scale.iter().all(|s| (3.0..5.0).contains(s)), "{scale:?}");
     }
 
     #[test]
     fn detection_errors_need_enough_pairs() {
-        let (frames, batches, truth) = detections(0.1, 0.2);
+        let (frames, batches, truth) = detections(0.1, 0.2, 0.3);
         assert!(detection_errors(&frames[..1], &batches, &truth, 1.0, 5).is_none());
     }
 
-    #[test]
-    fn coverage_floor_matches_the_error_spread() {
-        // Tracks that report almost no uncertainty but are off by N(0, 0.2^2)
-        // per axis: the floor that covers 95 % is about 0.2 m.
+    /// 200 scans of 20 tracks off by N(0, 0.2^2) per axis, reported with
+    /// `variance`.
+    fn noisy_tracks(variance: f64) -> (Vec<LidarFrameOutput>, Vec<GroundTruthFrame>) {
         let mut rng = Gaussian(7);
         let (mut frames, mut truth) = (Vec::new(), Vec::new());
         for k in 0..200i64 {
@@ -677,50 +657,64 @@ mod tests {
                 .collect();
             let tracks = objects
                 .iter()
-                .map(|o| track(o + rng.vector(0.2), 1e-6))
+                .map(|o| track(o + rng.vector(0.2), variance))
                 .collect();
             frames.push(frame(k, Vec::new(), tracks));
             truth.push(labels(k, &objects));
         }
-        let [h, v] = coverage_floor(&frames, &truth, 1.0, 0.95).unwrap();
-        assert!((0.18..0.22).contains(&h), "{h}");
-        assert!((0.18..0.22).contains(&v), "{v}");
-        let calibration = NoiseCalibration {
-            detection_noise_scale: [1.0, 1.0],
-            position_floor_std: [h, v],
-        };
-        for track in frames.iter_mut().flat_map(|f| f.tracks.iter_mut()) {
-            calibration.apply_floor(track);
-        }
-        let report = track_consistency(&frames, &truth, 1.0).unwrap();
-        assert!((0.94..0.96).contains(&report.inside_95), "{report:?}");
-        // Already covered: no floor.
-        assert_eq!(
-            coverage_floor(&frames, &truth, 1.0, 0.9).unwrap(),
-            [0.0, 0.0]
-        );
+        (frames, truth)
     }
 
     #[test]
-    fn calibration_validates_and_floors_the_reported_covariance() {
+    fn coverage_scale_matches_the_error_spread() {
+        // Overconfident by 4x and too wide by 4x (variance; 0.04 is right).
+        for (variance, expected) in [(0.01, 4.0), (0.16, 0.25)] {
+            let (mut frames, truth) = noisy_tracks(variance);
+            let scale = coverage_scale(&frames, &truth, 1.0, 0.95).unwrap();
+            for s in scale {
+                assert!((s / expected - 1.0).abs() < 0.1, "{scale:?}");
+            }
+            let calibration = NoiseCalibration {
+                detection_noise_scale: [1.0, 1.0],
+                position_covariance_scale: scale,
+            };
+            for track in frames.iter_mut().flat_map(|f| f.tracks.iter_mut()) {
+                calibration.apply_to_reported(track);
+            }
+            let report = track_consistency(&frames, &truth, 1.0).unwrap();
+            assert!((0.94..0.96).contains(&report.inside_95), "{report:?}");
+        }
+        assert!(coverage_scale(&[], &[], 1.0, 0.95).is_none());
+    }
+
+    #[test]
+    fn calibration_validates_and_scales_the_reported_covariance() {
         let mut bad = NoiseCalibration {
             detection_noise_scale: [0.0, 1.0],
-            position_floor_std: [0.1, 0.1],
+            position_covariance_scale: [1.0, 1.0],
         };
         assert!(bad.validate().is_err());
         bad.detection_noise_scale = [1.0, 1.0];
-        bad.position_floor_std = [-0.1, 0.0];
+        bad.position_covariance_scale = [1.0, 0.0];
         assert!(bad.validate().is_err());
         let calibration = NoiseCalibration {
-            detection_noise_scale: [0.5, 0.1],
-            position_floor_std: [0.3, 0.4],
+            detection_noise_scale: [1.0, 1.0],
+            position_covariance_scale: [4.0, 0.25],
         };
         assert!(calibration.validate().is_ok());
         let mut t = track(Vector3::zeros(), 0.01);
-        calibration.apply_floor(&mut t);
-        assert!((t.covariance[0] - 0.10).abs() < 1e-12);
-        assert!((t.covariance[7] - 0.10).abs() < 1e-12);
-        assert!((t.covariance[14] - 0.17).abs() < 1e-12);
-        assert!((t.uncertainty.unwrap().position_std[2] - 0.17f64.sqrt()).abs() < 1e-12);
+        t.covariance[3] = 0.002; // x with vx
+        t.covariance[18] = 0.002;
+        calibration.apply_to_reported(&mut t);
+        let expect = |index: usize, value: f64| {
+            assert!((t.covariance[index] - value).abs() < 1e-12, "{index}");
+        };
+        expect(0, 0.04);
+        expect(7, 0.04);
+        expect(14, 0.0025);
+        expect(3, 0.004);
+        expect(18, 0.004);
+        expect(21, 0.01);
+        assert!((t.uncertainty.unwrap().position_std[2] - 0.05).abs() < 1e-12);
     }
 }
