@@ -700,12 +700,45 @@ consistently with their own ids, so association scores there are bounded by
 the labels, and on 20:9330 the given poses jitter (static objects move
 0.26 m). The held-out windows are clean.
 
-The CODa boxes are also not in the frame of the ego-compensated scans the
-detectors read: while the robot turns they are off by up to the rotation
-within one sweep. The CODa numbers on this page were made without correcting
-this. On dev 13:9700 (pedestrian CenterPoint, ROS 2 node settings)
-`convert_coda.py --deskew-labels` raises HOTA from 0.533 to 0.548; the other
-windows have not been re-run (`docs/datasets.md`).
+### Frame timing of the CODa windows
+
+The scans the detectors read are ego-compensated, but the labels and the
+poses do not belong to that frame exactly (`docs/datasets.md`):
+
+- the boxes fit the scans as measured, so while the robot turns they are off
+  by up to the rotation within one sweep (`convert_coda.py --deskew-labels`);
+- in the world frame, the compensated scans are sharpest with a pose taken
+  about 65 ms earlier (`--pose-offset-ms -65`). This was measured on the
+  point clouds alone, without labels or detections: the best offset is
+  between 40 and 90 ms earlier on each of the eight windows, 64 ms on
+  average over the five development windows, which set the value.
+
+**The other CODa numbers on this page were made without these corrections.**
+Their effect with the pedestrian CenterPoint (score >= 0.4, NMS 0.1, ROS 2
+node settings; same detections in every row):
+
+| | dev HOTA / IDF1 / ID switches | dev velocity error | held-out HOTA / IDF1 / ID switches | held-out velocity error |
+| --- | --- | --- | --- | --- |
+| labels and poses as given | 0.617 / 0.758 / 821 | 0.220 m/s | 0.772 / 0.904 / 19 | 0.129 m/s |
+| + deskewed labels | 0.643 / 0.762 / 798 | 0.225 m/s | 0.783 / 0.905 / 13 | 0.133 m/s |
+| + pose 65 ms earlier | 0.655 / 0.772 / 699 | 0.196 m/s | 0.786 / 0.907 / 11 | 0.127 m/s |
+
+| window | mean yaw rate | HOTA as given | HOTA corrected | ID switches as given | corrected |
+| --- | --- | --- | --- | --- | --- |
+| dev 13:9700 | 6.5 deg/s | 0.533 | 0.570 | 284 | 208 |
+| dev 20:12700 | 3.0 deg/s | 0.694 | 0.725 | 9 | 5 |
+| dev 20:4820 | 2.1 deg/s | 0.706 | 0.707 | 89 | 110 |
+| dev 20:8640 | 1.4 deg/s | 0.584 | 0.599 | 235 | 243 |
+| dev 20:9330 | 15.3 deg/s | 0.568 | 0.674 | 204 | 133 |
+| held-out 3:1800 | 1.2 deg/s | 0.764 | 0.767 | 3 | 3 |
+| held-out 4:6870 | 1.6 deg/s | 0.794 | 0.809 | 12 | 7 |
+| held-out 9:8515 | 1.9 deg/s | 0.759 | 0.782 | 4 | 1 |
+
+HOTA rises on every window, most where the robot turns fastest. The effect
+is as large as many of the differences between settings on this page, and
+part of what pose correction gains below may be this offset; those
+comparisons have not been re-run. The labelled static objects on 20:9330
+still move by about 0.2 m after the correction, so the poses do jitter there.
 
 ### Pose correction from static landmarks (CODa)
 

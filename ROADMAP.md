@@ -98,11 +98,15 @@ each group.
   hardly shows in the innovation), and `factor-tracker calibrate`, which
   splits the detection error against labels into independent and
   persistent parts and fits the detection covariance and a floor on the
-  reported covariance (95 % coverage in sample on CODa; 0.91 held out on
-  one window). CODa's boxes turned out not to be in the ego-compensated
-  frame (`convert_coda.py --deskew-labels`). Next: redo the CODa evaluation
-  with deskewed labels on all eight windows, calibrate across them, and score re-acquisition there (on one window it cut ID switches
-  but lowered IDF1).
+  reported covariance (calibrated on the five CODa development windows it
+  holds 0.97 of the labels on the held-out ones, but costs 9 % more ID
+  switches in crowds). CODa's labels and poses turned out not to be in the
+  frame of the ego-compensated scans (`convert_coda.py --deskew-labels
+  --pose-offset-ms -65`). Next: a detection covariance for reporting that
+  leaves the one used for association alone, re-run the CODa comparisons
+  that chose the default settings with the corrected timing (first pose
+  correction), and score re-acquisition on all windows (on one window it
+  lowered IDF1).
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.
