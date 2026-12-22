@@ -141,7 +141,9 @@ def tracks_from_record(record, include_tentative=False):
     Each track: `id`, `timestamp_ns`, `position`, `velocity`,
     `position_covariance` and `velocity_covariance` (3x3), `ellipse_95`
     (horizontal 95 % position ellipse: semi-major, semi-minor in m, yaw in
-    rad), `classification`, `prediction_only`. `smoothed` is true for a frame
+    rad), `classification`, `prediction_only`, `id_change_probability` (that
+    the track moved to another person within the last second, or None).
+    `smoothed` is true for a frame
     re-estimated with later scans (engine --smooth-lag), which arrives that
     many scans late; `health` is the frame's pipeline health (or None).
     """
@@ -166,10 +168,20 @@ def tracks_from_record(record, include_tentative=False):
                                if ellipse else ellipse_95(c[0], c[1], c[7])),
                 "classification": CLASSIFICATION.get(track["class_label"], CLASSIFICATION_UNKNOWN),
                 "prediction_only": track["prediction_only"],
+                "id_change_probability": track.get("id_change_probability"),
             }
         )
     return {"timestamp_ns": record["timestamp_ns"], "tracks": tracks,
             "smoothed": record.get("smoothed", False), "health": record.get("health")}
+
+
+ID_CHANGE_WARNING = 0.1
+
+
+def track_label(track_id, id_change_probability):
+    """Marker text: the id, with a "?" while it may belong to someone else."""
+    doubtful = id_change_probability is not None and id_change_probability >= ID_CHANGE_WARNING
+    return f"{track_id}?" if doubtful else str(track_id)
 
 
 CHI2_2DOF_95 = 5.991464547107979

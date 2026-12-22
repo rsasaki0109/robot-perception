@@ -557,6 +557,7 @@ mod tests {
             observation_times_count: 10,
             confidence: None,
             nis_average: None,
+            id_change_probability: None,
             uncertainty: None,
         }
     }

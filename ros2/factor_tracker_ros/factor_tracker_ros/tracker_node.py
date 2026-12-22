@@ -301,7 +301,7 @@ class TrackerNode(Node):
             p, v = obj.pose.pose.position, obj.twist.twist.linear
             ids.add(obj.id)
             markers.markers.extend(self.track_markers(array.header, obj.id, (p.x, p.y, p.z), (v.x, v.y, v.z),
-                                                      track["ellipse_95"]))
+                                                      track["ellipse_95"], track["id_change_probability"]))
         for stale in self.last_marker_ids - ids:
             for ns in ("position", "velocity", "label", "covariance"):
                 marker = Marker(header=array.header, ns=ns, id=stale, action=Marker.DELETE)
@@ -311,7 +311,7 @@ class TrackerNode(Node):
         self.markers_pub.publish(markers)
 
     @staticmethod
-    def track_markers(header, track_id, position, velocity, ellipse=None):
+    def track_markers(header, track_id, position, velocity, ellipse=None, id_change_probability=None):
         px, py, pz = position
         body = Marker(header=header, ns="position", id=track_id, type=Marker.CYLINDER, action=Marker.ADD)
         body.pose.position.x, body.pose.position.y, body.pose.position.z = px, py, pz
@@ -328,7 +328,7 @@ class TrackerNode(Node):
         label.pose.orientation.w = 1.0
         label.scale.z = 0.3
         label.color.r = label.color.g = label.color.b = label.color.a = 1.0
-        label.text = str(track_id)
+        label.text = convert.track_label(track_id, id_change_probability)
         markers = [body, arrow, label]
         if ellipse is not None:
             # Horizontal 95 % position ellipse, flat on the ground.

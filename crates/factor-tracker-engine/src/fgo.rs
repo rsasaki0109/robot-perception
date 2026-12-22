@@ -603,6 +603,7 @@ impl FixedLagRefiner {
                 observation_times_count: prefix.count,
                 confidence: None,
                 nis_average: None,
+                id_change_probability: None,
                 uncertainty: crate::engine::TrackUncertainty::from_covariance(&covariance),
                 covariance,
             });

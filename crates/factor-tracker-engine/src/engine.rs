@@ -214,6 +214,11 @@ pub struct TrackOutput {
     /// `Track3DSnapshot::nis_average`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nis_average: Option<f64>,
+    /// Probability (0-1) that the track moved to another person within the
+    /// last second; see `Track3DSnapshot::id_change_probability`. `None` for
+    /// the factor-graph refiner, which re-decides the associations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_change_probability: Option<f64>,
     /// Standard deviations and the horizontal 95 % ellipse derived from
     /// `covariance`, for consumers that do not want the full matrix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1118,6 +1123,7 @@ impl CameraAssistedLidarEngine {
                         .get(&snapshot.track_id)
                         .map(|log_odds| 1.0 / (1.0 + (-log_odds).exp())),
                     nis_average: snapshot.nis_average,
+                    id_change_probability: Some(snapshot.id_change_probability),
                     uncertainty: None,
                 }
             })
