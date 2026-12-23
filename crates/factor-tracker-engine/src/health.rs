@@ -21,6 +21,7 @@
 //! | `scan_rate_drop` | degraded | the last 5 scans came more than `max_period_ratio` times slower than usual (scans dropped now and then) |
 //! | `pose_jump` | degraded | the ego pose is more than `pose_jump_m` or `pose_jump_deg` away from where its previous motion leads |
 //! | `pose_frozen` | degraded | the ego pose is exactly the same for `frozen_pose_scans` scans although the robot was moving just before |
+//! | `heading_error` | degraded | the ego heading was off, and the tracks were turned with it ([`crate::EngineConfig::follow_heading_errors`]), at least `heading_errors_per_minute` times within the last minute (localization that is slow or late, wrong time stamps) |
 //! | `filter_inconsistent` | degraded | moving average of the scans' mean NIS above `max_nis_average`: the measurement or motion noise is larger than configured, so the reported covariance is too small |
 //! | `detections_rejected` | degraded | single detections were invalid and left out; the rest of the batch was used |
 //! | `batch_rejected` | degraded | a batch was invalid (non-finite values, bad covariance, ...) and skipped |
@@ -72,6 +73,9 @@ pub struct HealthConfig {
     /// `blind_sector` when at least this many reliably seen tracks are lost in
     /// a direction without any detection; 0 disables.
     pub blind_sector_min_tracks: usize,
+    /// `heading_error` from this many heading errors within a minute; 0
+    /// disables.
+    pub heading_errors_per_minute: usize,
     /// `repeated_detections` after this many identical scans in a row; 0
     /// disables (a noise-free simulation repeats itself legitimately).
     pub repeated_scans: u32,
@@ -103,6 +107,7 @@ impl Default for HealthConfig {
             min_hit_rate: 0.5,
             max_unmatched_share: 0.15,
             blind_sector_min_tracks: 3,
+            heading_errors_per_minute: 3,
             repeated_scans: 3,
             max_period_ratio: 1.5,
             pose_jump_m: 0.5,
@@ -254,6 +259,18 @@ pub struct FrameHealth {
     /// degrees from its x axis, counterclockwise seen from above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blind_direction_deg: Option<f64>,
+    /// The ego heading was off at this scan: the angle by which the tracks
+    /// were turned with it (degrees, positive to the left).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_error_deg: Option<f64>,
+    /// Heading errors within the last minute; several scans in a row are one.
+    #[serde(default)]
+    pub heading_errors: usize,
+    /// With `heading_error`, how much later than the scans the ego poses seem
+    /// to be (ms), if the errors agree on it: a late pose is off in proportion
+    /// to how much the robot's turn rate changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_delay_ms: Option<f64>,
     /// Mean NIS of this scan's updates.
     pub scan_nis: Option<f64>,
     /// Moving average of `scan_nis` over scans.
@@ -301,6 +318,8 @@ pub(crate) struct ScanFacts {
     /// Sensor pose used for the scan, before any correction; `None` without
     /// ego poses.
     pub pose: Option<RigidTransform3D>,
+    /// Turn of the tracks with an error of the ego heading (degrees).
+    pub heading_shift_deg: Option<f64>,
     pub scan_nis: Option<f64>,
     pub noise_scale: Option<[f64; 2]>,
 }
@@ -319,6 +338,7 @@ pub(crate) struct HealthMonitor {
     repeated: RepeatMonitor,
     periods: PeriodMonitor,
     pose: PoseMonitor,
+    heading: HeadingMonitor,
 }
 
 /// A track counts for `tracks_missed` while its last detection is at most
@@ -501,6 +521,140 @@ fn wrap_deg(angle: f64) -> f64 {
     (angle + 180.0).rem_euclid(360.0) - 180.0
 }
 
+/// Errors of the ego heading over the last minutes.
+#[derive(Debug, Clone, Default)]
+struct HeadingMonitor {
+    last_yaw: Option<(i64, f64)>,
+    /// Turn rate of the ego poses (degrees/s) over the last seconds.
+    rates: VecDeque<(i64, f64)>,
+    errors: VecDeque<HeadingError>,
+}
+
+/// One error: scans with a shift, at most [`HeadingMonitor::SAME_NS`] apart.
+#[derive(Debug, Clone, Copy)]
+struct HeadingError {
+    first_ns: i64,
+    last_ns: i64,
+    shift_deg: f64,
+    rate_before: Option<f64>,
+    /// Change of the turn rate from before to after the error, once known.
+    rate_change: Option<f64>,
+}
+
+impl HeadingMonitor {
+    const MINUTE_NS: i64 = 60_000_000_000;
+    const SAME_NS: i64 = 500_000_000;
+    /// The turn rate before and after an error is the median over this time,
+    /// this far from it.
+    const RATE_FROM_NS: i64 = 250_000_000;
+    const RATE_TO_NS: i64 = 550_000_000;
+    /// The delay is estimated from the latest errors at which the turn rate
+    /// changed enough (degrees/s).
+    const DELAY_KEEP_NS: i64 = 5 * Self::MINUTE_NS;
+    const DELAY_MIN_RATE: f64 = 10.0;
+    const DELAY_MIN_ERRORS: usize = 5;
+    const DELAY_MAX_ERRORS: usize = 10;
+    /// Largest median deviation of the single estimates: this share of the
+    /// delay, or this many ms.
+    const DELAY_SPREAD: f64 = 0.3;
+    const DELAY_SPREAD_MS: f64 = 20.0;
+
+    /// Number of errors within the last minute.
+    fn update(&mut self, now: i64, pose: Option<&RigidTransform3D>, shift: Option<f64>) -> usize {
+        let yaw = pose.map(|p| {
+            p.rotation()[(1, 0)]
+                .atan2(p.rotation()[(0, 0)])
+                .to_degrees()
+        });
+        if let (Some((before, last)), Some(yaw)) = (self.last_yaw, yaw) {
+            if now > before {
+                let rate = wrap_deg(yaw - last) / ((now - before) as f64 / 1.0e9);
+                self.rates.push_back((now, rate));
+            }
+        }
+        self.last_yaw = yaw.map(|yaw| (now, yaw));
+        while self
+            .rates
+            .front()
+            .is_some_and(|(t, _)| *t < now - 2 * Self::RATE_TO_NS)
+        {
+            self.rates.pop_front();
+        }
+        if let Some(shift) = shift {
+            match self.errors.back_mut() {
+                Some(e) if now - e.last_ns <= Self::SAME_NS => {
+                    e.last_ns = now;
+                    e.shift_deg += shift;
+                }
+                _ => {
+                    let rate_before = self.rate(now - Self::RATE_TO_NS, now - Self::RATE_FROM_NS);
+                    self.errors.push_back(HeadingError {
+                        first_ns: now,
+                        last_ns: now,
+                        shift_deg: shift,
+                        rate_before,
+                        rate_change: None,
+                    });
+                }
+            }
+        }
+        if let Some(e) = self.errors.back().copied() {
+            if e.rate_change.is_none() && now - e.last_ns >= Self::RATE_TO_NS {
+                let after = self.rate(e.last_ns + Self::RATE_FROM_NS, e.last_ns + Self::RATE_TO_NS);
+                if let (Some(e), Some(after)) = (self.errors.back_mut(), after) {
+                    e.rate_change = e.rate_before.map(|before| after - before);
+                }
+            }
+        }
+        while self
+            .errors
+            .front()
+            .is_some_and(|e| e.last_ns < now - Self::DELAY_KEEP_NS)
+        {
+            self.errors.pop_front();
+        }
+        let recent = |e: &&HeadingError| e.first_ns > now - Self::MINUTE_NS;
+        self.errors.iter().filter(recent).count()
+    }
+
+    fn rate(&self, from: i64, to: i64) -> Option<f64> {
+        let within = self.rates.iter().filter(|(t, _)| (from..=to).contains(t));
+        let rates: Vec<f64> = within.map(|(_, rate)| *rate).collect();
+        (rates.len() >= 2).then(|| median(rates))
+    }
+
+    /// A pose that is `d` late lacks `d` times the turn rate. Least squares
+    /// over the latest errors; `None` unless they agree.
+    fn delay_ms(&self) -> Option<f64> {
+        let usable: Vec<(f64, f64)> = self
+            .errors
+            .iter()
+            .rev()
+            .filter_map(|e| Some((e.shift_deg, e.rate_change?)))
+            .filter(|(_, change)| change.abs() > Self::DELAY_MIN_RATE)
+            .take(Self::DELAY_MAX_ERRORS)
+            .collect();
+        if usable.len() < Self::DELAY_MIN_ERRORS {
+            return None;
+        }
+        let single: Vec<f64> = usable.iter().map(|(s, r)| -1000.0 * s / r).collect();
+        let middle = median(single.clone());
+        let spread = median(single.iter().map(|d| (d - middle).abs()).collect());
+        let (product, square) = usable
+            .iter()
+            .fold((0.0, 0.0), |(p, q), (s, r)| (p + s * r, q + r * r));
+        let delay = -1000.0 * product / square;
+        (spread <= Self::DELAY_SPREAD_MS.max(Self::DELAY_SPREAD * delay.abs())).then_some(delay)
+    }
+}
+
+/// Median of a non-empty list.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    0.5 * (values[(n - 1) / 2] + values[n / 2])
+}
+
 /// Scans in a row with exactly the same detections.
 #[derive(Debug, Clone, Default)]
 struct RepeatMonitor {
@@ -565,6 +719,7 @@ impl HealthMonitor {
             repeated: RepeatMonitor::default(),
             periods: PeriodMonitor::default(),
             pose: PoseMonitor::default(),
+            heading: HeadingMonitor::default(),
         }
     }
 
@@ -588,6 +743,7 @@ impl HealthMonitor {
         self.repeated = RepeatMonitor::default();
         self.periods = PeriodMonitor::default();
         self.pose = PoseMonitor::default();
+        self.heading = HeadingMonitor::default();
     }
 
     pub(crate) fn frame(&mut self, facts: ScanFacts) -> FrameHealth {
@@ -617,6 +773,11 @@ impl HealthMonitor {
         let period_ratio = scan_gap_ns
             .filter(|&gap| gap <= c.max_scan_gap_ns)
             .and_then(|gap| self.periods.update(gap));
+        let heading_errors =
+            self.heading
+                .update(facts.event_ns, facts.pose.as_ref(), facts.heading_shift_deg);
+        let heading_error =
+            c.heading_errors_per_minute > 0 && heading_errors >= c.heading_errors_per_minute;
         let (pose_jumped, pose_frozen) = match facts.pose {
             Some(pose) => {
                 let change = self.pose.update(c.pose_limits(), facts.event_ns, &pose);
@@ -661,6 +822,7 @@ impl HealthMonitor {
             ),
             (pose_jumped, "pose_jump"),
             (pose_frozen, "pose_frozen"),
+            (heading_error, "heading_error"),
         ] {
             if raised {
                 faults.push((code, HealthStatus::Degraded));
@@ -700,6 +862,9 @@ impl HealthMonitor {
             hit_rate: rates.hit,
             unmatched_share: rates.unmatched,
             blind_direction_deg,
+            heading_error_deg: facts.heading_shift_deg,
+            heading_errors,
+            pose_delay_ms: heading_error.then(|| self.heading.delay_ms()).flatten(),
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
             noise_scale: facts.noise_scale,
@@ -727,6 +892,7 @@ mod tests {
             sightings: Vec::new(),
             positions: Vec::new(),
             pose: None,
+            heading_shift_deg: None,
             scan_nis: Some(3.0),
             noise_scale: None,
         }
@@ -1005,6 +1171,50 @@ mod tests {
         ScanFacts {
             pose: Some(RigidTransform3D::new(rotation, Vector3::new(x, 0.0, 0.0)).unwrap()),
             ..at(k)
+        }
+    }
+
+    /// The robot turns at 40 degrees/s for a second, every 4 s; the heading
+    /// is `delay_ms` late, and the tracks are turned with it.
+    fn stop_and_turn(delay_ms: f64, k: i64) -> ScanFacts {
+        let heading = |t: f64| {
+            let (turns, t) = ((t / 4.0).floor(), t.rem_euclid(4.0));
+            40.0 * (turns + (t - 2.0).clamp(0.0, 1.0))
+        };
+        let error = |k: i64| {
+            let t = 0.1 * k as f64;
+            heading(t - delay_ms / 1000.0) - heading(t)
+        };
+        let shift = error(k) - error(k - 1);
+        ScanFacts {
+            heading_shift_deg: (shift.abs() > 1.5).then_some(shift),
+            ..posed(k, 0.0, heading(0.1 * k as f64 - delay_ms / 1000.0))
+        }
+    }
+
+    #[test]
+    fn repeated_heading_errors_are_reported_with_the_delay() {
+        for (delay_ms, expected) in [(100.0, true), (-100.0, true), (0.0, false)] {
+            let mut monitor = HealthMonitor::new(HealthConfig::default());
+            let frames: Vec<_> = (0..200)
+                .map(|k| monitor.frame(stop_and_turn(delay_ms, k)))
+                .collect();
+            let raised = |f: &FrameHealth| f.faults.iter().any(|c| c == "heading_error");
+            // The first turn starts and ends within 3 s, the second at 6 s.
+            assert!(!frames[..55].iter().any(raised));
+            assert_eq!(raised(&frames[199]), expected);
+            let delay = frames[199].pose_delay_ms;
+            assert_eq!(delay.is_some(), expected);
+            assert!(
+                delay.is_none_or(|d| (d - delay_ms).abs() < 5.0),
+                "{delay:?}"
+            );
+            // Over a minute later nothing is left.
+            let mut last = None;
+            for k in 0..620 {
+                last = Some(monitor.frame(posed(200 + k, 0.0, 0.0)));
+            }
+            assert_eq!(last.unwrap().heading_errors, 0);
         }
     }
 

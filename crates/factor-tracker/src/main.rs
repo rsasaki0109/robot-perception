@@ -209,6 +209,10 @@ struct TrackerArgs {
     /// tracks were seen within the last second; 0 disables. Default 3.
     #[arg(long)]
     health_blind_sector_tracks: Option<usize>,
+    /// Health: `heading_error` when the ego heading was off this many times
+    /// within a minute; 0 disables. Default 3.
+    #[arg(long)]
+    health_heading_errors: Option<usize>,
     /// Health: `unmatched_detections` when more than this share of the
     /// detections (0-1, over 5 scans, and 2 detections more) belongs to no
     /// established track for 7 scans in a row; 1 disables. Default 0.15.
@@ -271,6 +275,7 @@ impl TrackerArgs {
             health_max_latency_ms: self.health_max_latency_ms,
             health_min_hit_rate: self.health_min_hit_rate,
             health_blind_sector_tracks: self.health_blind_sector_tracks,
+            health_heading_errors: self.health_heading_errors,
             health_max_unmatched_share: self.health_max_unmatched_share,
             health_max_nis: self.health_max_nis,
             adaptive_noise: self.adaptive_noise,

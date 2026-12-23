@@ -343,8 +343,9 @@ def merge_health(before, after):
     events = dict(before.get("events") or {})
     for key, count in (after.get("events") or {}).items():
         events[key] = events.get(key, 0) + count
-    if after.get("blind_direction_deg") is None and before.get("blind_direction_deg") is not None:
-        after = {**after, "blind_direction_deg": before["blind_direction_deg"]}
+    for key in ("blind_direction_deg", "heading_error_deg", "pose_delay_ms"):
+        if after.get(key) is None and before.get(key) is not None:
+            after = {**after, key: before[key]}
     return {**after, "status": max(before, after, key=level).get("status"),
             "faults": list(dict.fromkeys([*before.get("faults", []), *after.get("faults", [])])),
             "events": events}
@@ -367,6 +368,12 @@ def diagnostic_status(health, problems=()):
                 values.append((key.replace("_ns", "_ms"), f"{health[key] * 1e-6:.1f}"))
         if health.get("blind_direction_deg") is not None:
             values.append(("blind_direction_deg", f"{health['blind_direction_deg']:.0f}"))
+        if health.get("heading_error_deg") is not None:
+            values.append(("heading_error_deg", f"{health['heading_error_deg']:.1f}"))
+        if health.get("heading_errors"):
+            values.append(("heading_errors", str(health["heading_errors"])))
+        if health.get("pose_delay_ms") is not None:
+            values.append(("pose_delay_ms", f"{health['pose_delay_ms']:.0f}"))
         if health.get("nis_average") is not None:
             values.append(("nis_average", f"{health['nis_average']:.2f}"))
         if health.get("noise_scale") is not None:

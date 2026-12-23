@@ -54,6 +54,7 @@ Each `lidar_frame` record has a `health` object:
 | `scan_rate_drop` | degraded | The last 5 scans came more than 1.5 times slower than usual | Scans dropped now and then |
 | `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure; the tracks [follow it](#ego-pose-jumps) |
 | `pose_frozen` | degraded | The ego pose is exactly the same for 3 scans although the robot moved at 0.5 m/s or more just before | Localization or odometry stopped updating |
+| `heading_error` | degraded | The ego heading was off, and the tracks were turned with it, at least 3 times within the last minute; see [small heading errors](#small-heading-errors) | Localization that is slow or late, poses interpolated between sparse ones, wrong time stamps |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
@@ -68,8 +69,8 @@ frame after the event and are cleared after that frame. `events` counts what
 happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
-`--health-min-hit-rate`, `--health-max-unmatched-share` and
-`--health-blind-sector-tracks`.
+`--health-min-hit-rate`, `--health-max-unmatched-share`,
+`--health-blind-sector-tracks` and `--health-heading-errors`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
@@ -155,6 +156,9 @@ and from the detector's training scans (18 segments of 25 s, sequences 3, 4, 9,
 - 7.5 minutes are too short for a rate per hour, and scenes with few people
   raise nearly all of the reports. Expect several per hour with a detector like
   this one, and act on faults that last rather than on single frames.
+- `heading_error` was added later. It is raised in 5 of the 18 segments, where
+  the heading really is off (see [below](#small-heading-errors)), and in none
+  of the eight windows above.
 - The checks of time stamps and ego pose do not need detections, so they ran on
   the full sequences (108 min, 64,674 scans): one report, a `pose_jump` where a
   turn at 70 degrees/s stops within one scan. These poses were optimised
@@ -695,6 +699,35 @@ correct ids.
 - It needs the sensor's pose (`sensor_pose` or the setup's `poses`).
   `--no-follow-heading-errors` (`EngineConfig::follow_heading_errors`) turns it
   off; `heading_shifts` in the diagnostics counts the scans.
+
+**Is the localization late?** The tracks survive these errors, but everything
+placed in the map with the same pose is off, so the health reports them:
+`heading_error_deg` (the turn at this scan), `heading_errors` (how often within
+the last minute) and, from 3 on, the fault `heading_error`
+(`--health-heading-errors`). A pose that is late is off in proportion to how
+much the turn rate changed; if at least 5 errors of the last 5 minutes agree,
+`pose_delay_ms` estimates how late the poses are against the scans (negative:
+early). The ROS 2 node adds the values to `/diagnostics`.
+
+The 26 CODa recordings joined to 9.6 minutes, with the heading corrected from
+the point clouds or as it is, and the poses delayed on purpose:
+
+| delay added | corrected: time with the fault | estimate (median, 10-90 %) | as recorded: time with the fault | estimate |
+| --- | --- | --- | --- | --- |
+| 0 | 0 % | - | 53 % | hardly ever shown |
+| 50 ms | 72 % | 46 (40-51) | 72 % | 82 (58-89) |
+| 100 ms | 93 % | 107 (91-125) | 87 % | 140 (85-145) |
+| 200 ms | 96 % | 195 (165-215) | 96 % | 231 (188-257) |
+| -50 ms | 66 % | -39 (-49 to -37) | 74 % | -37 (-74 to -3) |
+
+- The first report came after 25-46 s. It needs a robot that turns and at least
+  4 people; without them a late pose goes unnoticed.
+- Other heading errors on top (as recorded) make the estimate less exact. Take
+  it as a hint where to look (time synchronisation, localization latency), not
+  as a value to correct with.
+- Frozen detections, a frozen pose and strong pose noise can raise it as well.
+  It counts a minute, so it stays for up to that long after such a fault.
+- The limits were chosen on the same recordings.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.
