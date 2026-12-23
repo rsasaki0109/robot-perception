@@ -176,7 +176,8 @@ fn move_frame(frame: &mut LidarFrameOutput, transform: &RigidTransform3D) {
 /// Put every frame through [`ContinuousMap::enter`] before the first stage
 /// that combines scans, and what comes out of the last stage through
 /// [`ContinuousMap::leave`]. Frames are not changed as long as no jump
-/// ([`LidarFrameOutput::pose_jump_shift`]) occurred. Start a new one after a
+/// ([`LidarFrameOutput::pose_jump_shift`]) or heading error
+/// ([`LidarFrameOutput::heading_shift`]) occurred. Start a new one after a
 /// timeline reset.
 #[derive(Debug, Clone, Default)]
 pub struct ContinuousMap {
@@ -204,6 +205,7 @@ impl ContinuousMap {
         if let Some(shift) = frame
             .pose_jump_shift
             .as_deref()
+            .or(frame.heading_shift.as_deref())
             .and_then(crate::setup::vec16_to_transform)
         {
             let total = match self.jumps.last() {

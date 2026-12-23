@@ -173,6 +173,11 @@ struct TrackerArgs {
     /// the jump, so they stay in place relative to the robot and keep ids.
     #[arg(long)]
     no_follow_pose_jumps: bool,
+    /// Do not turn the tracks with a small error of the ego heading (1.5 to 8
+    /// degrees, found from at least 4 people). Default: turn them, so people
+    /// keep their ids when the heading lags as the robot starts to turn.
+    #[arg(long)]
+    no_follow_heading_errors: bool,
     /// Health: scan gap (ms) above which a frame is degraded. Default 500.
     #[arg(long)]
     health_max_scan_gap_ms: Option<i64>,
@@ -261,6 +266,7 @@ impl TrackerArgs {
             max_speed_mps: self.max_speed_mps,
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
             no_follow_pose_jumps: self.no_follow_pose_jumps,
+            no_follow_heading_errors: self.no_follow_heading_errors,
             health_max_scan_gap_ms: self.health_max_scan_gap_ms,
             health_max_latency_ms: self.health_max_latency_ms,
             health_min_hit_rate: self.health_min_hit_rate,

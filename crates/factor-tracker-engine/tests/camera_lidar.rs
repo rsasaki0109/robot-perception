@@ -905,6 +905,71 @@ mod operations {
         (engine.take_lidar_frames(), poses)
     }
 
+    /// Six people stand around a robot that starts to turn at scan 20; its
+    /// heading lags 7 degrees behind for 4 scans.
+    fn lagging_heading_frames(follow: bool) -> Vec<LidarFrameOutput> {
+        let turned = |degrees: f64| {
+            let turn = nalgebra::Rotation3::from_euler_angles(0.0, 0.0, degrees.to_radians());
+            RigidTransform3D::new(*turn.matrix(), Vector3::zeros()).unwrap()
+        };
+        let time = |k: i64| Timestamp::from_nanos(k * 100_000_000);
+        let real = |k: i64| 7.0 * (k - 19).max(0) as f64;
+        let given = |k: i64| real(k) - if (20..24).contains(&k) { 7.0 } else { 0.0 };
+        let poses = (0..40).map(|k| (time(k), turned(given(k)))).collect();
+        let config = EngineConfig {
+            mode: TrackingMode::LidarOnly,
+            follow_heading_errors: follow,
+            ..EngineConfig::default()
+        };
+        let mut engine = CameraAssistedLidarEngine::new(
+            config,
+            projection_calibration(),
+            Some(PoseTrack::new(poses, 200_000_000).unwrap()),
+        )
+        .unwrap();
+        for k in 0..40i64 {
+            let seen_from = factor_tracker_engine::inverse(&turned(real(k)));
+            let detections = [
+                (14.0, 2.0),
+                (16.0, -7.0),
+                (-15.0, 9.0),
+                (3.0, 18.0),
+                (-17.0, -4.0),
+                (5.0, -15.0),
+            ]
+            .map(|(x, y)| {
+                lidar_detection(
+                    seen_from.transform_position(&Vector3::new(x, y, 0.0)),
+                    Some(1),
+                )
+            });
+            engine.ingest(
+                lidar_batch(1, k as u64, time(k), detections.into()),
+                time(k),
+            );
+        }
+        engine.flush().unwrap();
+        engine.take_lidar_frames()
+    }
+
+    #[test]
+    fn people_keep_their_ids_when_the_heading_lags() {
+        let frames = lagging_heading_frames(true);
+        assert_eq!(ids(&frames[19]), ids(&frames[39]));
+        for (k, frame) in frames.iter().enumerate() {
+            // Off at scan 20, right again at scan 24.
+            assert_eq!(frame.heading_shift.is_some(), k == 20 || k == 24, "{k}");
+            assert!(frame.pose_jump_shift.is_none());
+            if k > 10 {
+                assert_eq!(frame.tracks.len(), 6, "scan {k}");
+            }
+        }
+        // Without it, the ids are lost.
+        let left = lagging_heading_frames(false);
+        assert!(left.iter().all(|f| f.heading_shift.is_none()));
+        assert_ne!(ids(&left[19]), ids(&left[39]));
+    }
+
     fn ids(frame: &LidarFrameOutput) -> Vec<u64> {
         frame.tracks.iter().map(|t| t.track_id).collect()
     }

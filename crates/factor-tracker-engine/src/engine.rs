@@ -116,6 +116,12 @@ pub struct EngineConfig {
     /// clearly closer to the tracks, so a pose that merely jitters does not
     /// move them.
     pub follow_pose_jumps: bool,
+    /// When the ego heading is off by 1.5 to 8 degrees, as it can be for some
+    /// scans when the robot starts or stops turning, turn every track with it,
+    /// so that people keep their ids. The error is found from the detections:
+    /// it moves all of them around the robot by the same angle. Needs the
+    /// sensor's pose and at least 4 people.
+    pub follow_heading_errors: bool,
 }
 
 impl Default for EngineConfig {
@@ -143,6 +149,7 @@ impl Default for EngineConfig {
             health: HealthConfig::default(),
             reset_on_time_jump_ns: Some(2_000_000_000),
             follow_pose_jumps: true,
+            follow_heading_errors: true,
         }
     }
 }
@@ -339,6 +346,12 @@ pub struct LidarFrameOutput {
     /// earlier frames need the same transform to be compared with this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose_jump_shift: Option<Vec<f64>>,
+    /// The ego heading was off at this scan and every track was turned with it
+    /// by this row-major `4x4` transform first
+    /// ([`EngineConfig::follow_heading_errors`]). The error passes within some
+    /// scans, so do not apply it to positions remembered in the map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_shift: Option<Vec<f64>>,
     /// The tracks' states were smoothed with later scans
     /// ([`crate::smoother::FixedLagSmoother`]); the frame is emitted late.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -718,6 +731,47 @@ impl CameraAssistedLidarEngine {
         Ok(count)
     }
 
+    fn move_tracks(&mut self, shift: &factor_tracker_core::RigidTransform3D) -> EngineResult<()> {
+        self.tracker.move_tracks(shift)?;
+        for record in self.shapes.values_mut() {
+            record.shape = record.shape.transformed(shift.rotation());
+        }
+        Ok(())
+    }
+
+    /// The turn around the sensor at `origin` that brings the recently seen
+    /// tracks back onto the detections, if the ego heading is off
+    /// ([`crate::heading`]).
+    fn heading_shift(
+        &self,
+        batch: &LidarBatch,
+        sensor_to_tracking: &factor_tracker_core::RigidTransform3D,
+        origin: Vector3<f64>,
+    ) -> Option<factor_tracker_core::RigidTransform3D> {
+        const RECENT_S: f64 = 0.35;
+        let detections: Vec<Vector2<f64>> = batch
+            .detections
+            .iter()
+            .map(|d| (sensor_to_tracking.transform_position(&d.position) - origin).xy())
+            .collect();
+        let seconds = |from: Timestamp| {
+            (batch.event_time.as_nanos().saturating_sub(from.as_nanos())) as f64 / 1.0e9
+        };
+        let tracks: Vec<Vector2<f64>> = self
+            .tracker
+            .snapshots()
+            .iter()
+            .filter(|s| {
+                s.last_observation_timestamp
+                    .is_some_and(|t| seconds(t) <= RECENT_S)
+            })
+            .map(|s| (s.position + s.velocity * seconds(s.state_timestamp) - origin).xy())
+            .collect();
+        let angle = crate::heading::heading_error(&tracks, &detections)?;
+        let turn = *nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), angle).matrix();
+        factor_tracker_core::RigidTransform3D::new(turn, origin - turn * origin).ok()
+    }
+
     /// Whether the detections lie clearly closer to the recently seen tracks when
     /// these are moved by `jump`. A pose that only jitters also looks like a
     /// jump from its extrapolation, but its tracks are where the detections
@@ -896,6 +950,7 @@ impl CameraAssistedLidarEngine {
         let lidar_pose = placed_with
             .clone()
             .unwrap_or_else(|| sensor_to_tracking.clone());
+        let known_pose = placed_with.is_some();
         let mut pose_jump_shift = None;
         if let Some(pose) = placed_with.filter(|_| self.config.follow_pose_jumps) {
             let limits = self.config.health.pose_limits();
@@ -906,10 +961,7 @@ impl CameraAssistedLidarEngine {
                 .jump
                 .filter(|jump| change.steady && self.jump_fits(jump, batch, &sensor_to_tracking));
             if let Some(jump) = jump {
-                self.tracker.move_tracks(&jump)?;
-                for record in self.shapes.values_mut() {
-                    record.shape = record.shape.transformed(jump.rotation());
-                }
+                self.move_tracks(&jump)?;
                 self.counters.pose_jumps += 1;
                 self.log.push(DiagnosticEvent {
                     arrival_time,
@@ -925,6 +977,15 @@ impl CameraAssistedLidarEngine {
                     ),
                 });
                 pose_jump_shift = Some(shift_output(&jump));
+            }
+        }
+        let mut heading_shift = None;
+        if pose_jump_shift.is_none() && known_pose && self.config.follow_heading_errors {
+            let origin = *lidar_pose.translation();
+            if let Some(shift) = self.heading_shift(batch, &sensor_to_tracking, origin) {
+                self.move_tracks(&shift)?;
+                self.counters.heading_shifts += 1;
+                heading_shift = Some(shift_output(&shift));
             }
         }
         let rotation = *sensor_to_tracking.rotation();
@@ -1141,6 +1202,7 @@ impl CameraAssistedLidarEngine {
                 .collect(),
             pose_correction,
             pose_jump_shift,
+            heading_shift,
             smoothed: false,
             health: Some(health),
         });
