@@ -181,3 +181,39 @@ def test_health_summary_keeps_problems_through_an_engine_restart():
     summary.clear()
     assert summary.take() == (None, [(convert.DIAGNOSTIC_ERROR, "engine exited with code 1")])
     assert summary.take() == (None, [])
+
+
+def test_backlog_is_busy_until_the_tracks_are_published():
+    backlog = convert.Backlog(limit=2)
+    backlog.sent(100, received=0.0, now=0.01)
+    assert not backlog.busy(0.02) and not backlog.behind()
+    backlog.sent(200, received=0.1, now=0.11)
+    assert backlog.busy(0.12) and backlog.behind()
+    backlog.published(150, 0.2)  # unknown stamp
+    assert backlog.busy(0.2)
+    backlog.published(200, 0.3)  # 100 was rejected
+    assert not backlog.busy(0.3)
+    assert backlog.take() == ([], [("processing_delay_ms", "200.0")])
+    assert backlog.take() == ([], [])
+
+
+def test_backlog_reports_skipped_scans_and_late_tracks():
+    backlog = convert.Backlog(limit=1)
+    backlog.sent(100, received=0.0, now=0.0)
+    backlog.skip(3)
+    backlog.published(100, 0.7)
+    problems, _ = backlog.take()
+    assert problems == [(convert.DIAGNOSTIC_WARN, "overloaded: 3 scans skipped"),
+                        (convert.DIAGNOSTIC_WARN, "tracks published 0.7 s late")]
+
+
+def test_backlog_does_not_wait_forever_for_rejected_scans():
+    backlog = convert.Backlog(limit=1)
+    backlog.sent(100, received=0.0, now=0.0)
+    backlog.output(True, 0.5)  # the node itself is slow
+    assert backlog.busy(5.0)
+    backlog.output(False, 5.0)
+    assert backlog.busy(5.9) and not backlog.busy(6.1)
+    unlimited = convert.Backlog(limit=0)
+    unlimited.sent(100, received=0.0, now=0.0)
+    assert not unlimited.busy(0.1)

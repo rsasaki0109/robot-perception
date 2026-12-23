@@ -9,7 +9,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 
 | Concern | What happens |
 | --- | --- |
-| [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics`. |
+| [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics` and skips scans rather than falling behind ([overload](#overload)). |
 | [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `factor-tracker calibrate` fits the covariance to labelled data. |
 | [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and survive outages of up to 5 s with their ids. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
@@ -169,7 +169,38 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
   values have the latest latency, scan gap and NIS and the summed event counts.
 - "engine process not running" and, once, "engine exited with code X" → ERROR.
 - "no detections for X s" → ERROR, after `input_timeout`.
+- "overloaded: N scans skipped" and "tracks published X s late" (more than
+  0.5 s after the detections reached the node) → WARN. The value
+  `processing_delay_ms` is the longest delay since the last message.
 - STALE before the first frame.
+
+### Overload
+
+A tracker that is slower than its detector falls further behind with every
+scan, and its output looks fine: only old. The ROS 2 node therefore has at
+most `max_backlog` (2) scans in the engine; while these are not published, only
+the newest detections wait and older ones are skipped, which the diagnostics
+report. `tracks/markers` cost more than all other output, so they are built
+only while someone subscribes, and once per second while the node is behind.
+
+Delay from publishing the detections to receiving the tracks, 10 Hz, simulated
+people at 0.1 per m² with 10 % misses, 8 s per run, on 4 cores of a 2.1 GHz
+Xeon (median / maximum in ms, scans that came out):
+
+| People | Node before | Node now | `stream` alone, per scan |
+| --- | --- | --- | --- |
+| 50 | 29 / 53, all | 16 / 37, all | 2 |
+| 100 | 42 / 70, all | 30 / 54, all | |
+| 200 | 204 / 342, all | 66 / 94, all | 16 |
+| 200, `smooth_lag` 5 | 1598 / 2118, 95 % | 101 / 167, all | |
+| 400 | 5903 / 6050, 43 % | 247 / 329, 98 % | |
+| 800 | no scan after the first 2 s | 542 / 643, 49 % | |
+
+"Before", the delay kept growing for as long as the run lasted, and
+`/diagnostics` said "ok". The engine needs 94 ms for 500 people; the limit is
+the Python node. `factor-tracker stream` itself skips nothing: a program that
+pipes detections into it has to watch its own delay (`latency_ns` compares only
+the two time stamps of the input).
 
 ## Uncertainty output
 

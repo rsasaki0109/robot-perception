@@ -10,8 +10,8 @@ process); the node only converts messages and applies TF.
 | --- | --- | --- |
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
-| out | `tracks/markers` | `visualization_msgs/MarkerArray` (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
-| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes), engine process down or crashed, no detections for `input_timeout` |
+| out | `tracks/markers` | `visualization_msgs/MarkerArray`, only while someone subscribes (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes), engine process down or crashed, scans skipped or tracks late because of overload, no detections for `input_timeout` |
 | out | `tracks/pose_jump` | `geometry_msgs/TransformStamped`, only when the ego pose jumped in `tracking_frame`: the transform the tracks of this scan were moved by. Apply it to positions remembered from earlier scans |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
 
@@ -60,6 +60,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
 | `tf_timeout` | `0.1` | seconds an array may wait for its transform |
 | `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |
+| `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time) |
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
 | `reacquire` | `false` | re-acquire lost tracks with their id within a growing radius (opt-in; `docs/operations.md`) |
@@ -78,8 +79,8 @@ cd ros2/factor_tracker_ros && python3 -m pytest test/
 standing and one walking person and checks the tracks in `odom` (standing
 person at rest, walker at 1 m/s, two stable IDs), and with `smooth_lag` 5
 that `tracks/smoothed` trails `tracks` by five scans with the same IDs. It
-also makes the localization jump by 3 m, stops the detections for 2 s and
-kills the engine, and checks the IDs and `/diagnostics`. Without ROS 2 or a
+also makes the localization jump by 3 m, stops the detections for 2 s,
+stalls the engine and kills it, and checks the IDs and `/diagnostics`. Without ROS 2 or a
 release build of `factor-tracker` these tests are skipped; with
 `REQUIRE_ROS_E2E=1` they fail instead. CI runs them on Jazzy, and
 `scripts/ci/ros_launch_check.sh` builds the package with colcon and starts and

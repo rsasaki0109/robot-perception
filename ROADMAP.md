@@ -116,6 +116,8 @@ each group.
   now follow ego-pose jumps (97-99 % of the ids kept, 1-35 % before) and
   survive a single wrong time stamp, and most ids survive an outage (77 % in
   crowds and 93 % elsewhere after 2 s, none before).
+  The ROS 2 node skips scans instead of falling behind and reports it; its
+  Python conversion, not the engine, limits it to about 400 people at 10 Hz.
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.
