@@ -195,7 +195,7 @@ struct TrackerArgs {
     #[arg(long)]
     adaptive_noise_min_scale: Option<f64>,
     /// Health: `tracks_missed` when the tracks seen within the last 0.5 s get
-    /// a detection less often than this (0-1, over 5 scans). Lower it for a
+    /// a detection less often than this (0-1, over 5 scans) for 3 scans in a row. Lower it for a
     /// detector that often misses people; 0 disables. Default 0.5.
     #[arg(long)]
     health_min_hit_rate: Option<f64>,
@@ -205,8 +205,8 @@ struct TrackerArgs {
     #[arg(long)]
     health_blind_sector_tracks: Option<usize>,
     /// Health: `unmatched_detections` when more than this share of the
-    /// detections (0-1, over 5 scans) belongs to no established track; 1
-    /// disables. Default 0.2.
+    /// detections (0-1, over 5 scans, and 2 detections more) belongs to no
+    /// established track for 7 scans in a row; 1 disables. Default 0.15.
     #[arg(long)]
     health_max_unmatched_share: Option<f64>,
     /// Health: moving average of the normalized innovation squared above
