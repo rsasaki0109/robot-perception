@@ -343,6 +343,8 @@ def merge_health(before, after):
     events = dict(before.get("events") or {})
     for key, count in (after.get("events") or {}).items():
         events[key] = events.get(key, 0) + count
+    if after.get("blind_direction_deg") is None and before.get("blind_direction_deg") is not None:
+        after = {**after, "blind_direction_deg": before["blind_direction_deg"]}
     return {**after, "status": max(before, after, key=level).get("status"),
             "faults": list(dict.fromkeys([*before.get("faults", []), *after.get("faults", [])])),
             "events": events}
@@ -363,6 +365,8 @@ def diagnostic_status(health, problems=()):
         for key in ("latency_ns", "scan_gap_ns"):
             if health.get(key) is not None:
                 values.append((key.replace("_ns", "_ms"), f"{health[key] * 1e-6:.1f}"))
+        if health.get("blind_direction_deg") is not None:
+            values.append(("blind_direction_deg", f"{health['blind_direction_deg']:.0f}"))
         if health.get("nis_average") is not None:
             values.append(("nis_average", f"{health['nis_average']:.2f}"))
         if health.get("noise_scale") is not None:
