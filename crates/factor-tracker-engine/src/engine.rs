@@ -1128,6 +1128,9 @@ impl CameraAssistedLidarEngine {
                 .collect(),
             positions: batch.detections.iter().map(|d| d.position).collect(),
             pose: raw_pose,
+            heading_shift_deg: heading_shift
+                .as_ref()
+                .map(|shift: &Vec<f64>| shift[4].atan2(shift[0]).to_degrees()),
             scan_nis: report.mean_nis,
             noise_scale: report
                 .noise_scale

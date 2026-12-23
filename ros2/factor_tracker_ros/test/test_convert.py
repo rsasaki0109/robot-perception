@@ -219,6 +219,18 @@ def test_backlog_does_not_wait_forever_for_rejected_scans():
     assert not unlimited.busy(0.1)
 
 
+def test_heading_errors_are_reported():
+    summary = convert.HealthSummary()
+    summary.add({"status": "degraded", "faults": ["heading_error"], "heading_error_deg": -4.25,
+                 "heading_errors": 3, "pose_delay_ms": 98.7})
+    summary.add({"status": "degraded", "faults": ["heading_error"], "heading_errors": 3})
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "heading_error"
+    assert ("heading_error_deg", "-4.2") in values
+    assert ("heading_errors", "3") in values
+    assert ("pose_delay_ms", "99") in values
+
+
 def test_a_blind_direction_is_reported_with_the_fault():
     summary = convert.HealthSummary()
     summary.add({"status": "degraded", "faults": ["blind_sector"], "blind_direction_deg": 90.0})
