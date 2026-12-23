@@ -114,6 +114,8 @@ pub struct TrackerOverrides {
     pub reset_on_time_jump_ms: Option<i64>,
     /// Do not move the tracks with a jump of the ego pose.
     pub no_follow_pose_jumps: bool,
+    /// Do not turn the tracks with a small error of the ego heading.
+    pub no_follow_heading_errors: bool,
     /// Health: degraded above this scan gap (ms).
     pub health_max_scan_gap_ms: Option<i64>,
     /// Health: degraded above this arrival delay (ms).
@@ -383,6 +385,9 @@ fn engine_config(
     }
     if overrides.no_follow_pose_jumps {
         config.follow_pose_jumps = false;
+    }
+    if overrides.no_follow_heading_errors {
+        config.follow_heading_errors = false;
     }
     if let Some(value) = overrides.health_max_scan_gap_ms {
         config.health.max_scan_gap_ns = value * 1_000_000;

@@ -101,7 +101,7 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 | position noise 0.5 m | 0 / 8 | 9 | -0.11 | 29 % |
 | 30 false detections per scan | 0 / 8 | 6 | -0.11 | 100 % |
 | frozen detections | 0 / 8 | 1 | -0.44 | 16 % |
-| frozen ego pose | 0 / 8 | 1 | -0.01 | 62 % (before: 6 %) |
+| frozen ego pose | 0 / 8 | 1 | 0 | 83 % (before: 6 %) |
 | ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 98 / 97 / 99 % (before: 35 / 1 / 27 %) |
 | ego pose 3 m off for 2 s, then corrected | - / 8 | 0 | 0 (before: -0.03) | 98 % (before: 8 %) |
 | ego pose jitters by 0.1 m / 0.3 m | - / 0 and 8 | 2 | 0 / -0.01 | 100 / 88 % (before: 100 / 87 %) |
@@ -656,6 +656,45 @@ without it, also with `--smooth-lag` or `--fgo-lag` (0 % before).
   transform. Otherwise jumps and freezes of the pose go unnoticed. The ROS 2
   node sends it, unless the detections already arrive in `tracking_frame`.
 - `--no-follow-pose-jumps` (`EngineConfig::follow_pose_jumps`) turns it off.
+
+### Small heading errors
+
+When the robot starts or stops turning, its heading in the map can be a few
+degrees off for some scans: a slow localization, or poses interpolated between
+sparse ones as in CODa. That is no jump (below 8 degrees), but 5 degrees move a
+person 15 m away by 1.3 m, and the tracks around the robot get new ids. How
+often it happens was measured by registering consecutive scans of 26 CODa
+recordings (9.6 min): 20 times the heading was more than 3 degrees off within 3
+scans, up to 7.7.
+
+Such an error moves all people around the robot by the same angle. If turning
+the tracks by 1.5 to 8 degrees puts them clearly better on the detections
+(1.3 times, at least 4 people), the engine turns them, and they stay where they
+are relative to the robot:
+
+| | off | on | heading corrected from the point clouds |
+| --- | --- | --- | --- |
+| 8 labelled windows: ID switches | 513 | 471 | 447 |
+| ... HOTA / IDF1 | 0.688 / 0.810 | 0.691 / 0.815 | 0.692 / 0.815 |
+| 18 unlabelled segments: tracks created | 1061 | 967 | 958 |
+
+Checked once on 45 abrupt starts and ends of turns that were not used for the
+rule (11 scans each, drawn at random from the 143 in 108 min of CODa poses): in
+34 of them the heading was more than 3 degrees off. Compared with tracking with
+the heading corrected from the point clouds, 244 of 6163 detections changed id
+without the rule and 47 with it. 26 turns got better, none worse. There are no
+labels for these scans, so this counts agreement with that reference, not
+correct ids.
+
+- The rule was chosen on these recordings; nearby settings give 467-480 ID
+  switches. GrandTour, whose poses have no such errors, does not change.
+- About one correction in ten was made without a real error of 1 degree.
+- The frame has `heading_shift`, the row-major 4x4 transform. Other than
+  `pose_jump_shift` it must not be applied to positions remembered in the map:
+  the error passes. The ROS 2 node does not publish it.
+- It needs the sensor's pose (`sensor_pose` or the setup's `poses`).
+  `--no-follow-heading-errors` (`EngineConfig::follow_heading_errors`) turns it
+  off; `heading_shifts` in the diagnostics counts the scans.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.

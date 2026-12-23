@@ -28,6 +28,8 @@ pub struct EngineCounters {
     /// Ego-pose jumps the tracks were moved with.
     #[serde(default)]
     pub pose_jumps: u64,
+    /// Scans at which the tracks were turned with an error of the ego heading.
+    pub heading_shifts: u64,
     /// Batches dropped because only their time stamp jumped.
     #[serde(default)]
     pub time_outliers: u64,

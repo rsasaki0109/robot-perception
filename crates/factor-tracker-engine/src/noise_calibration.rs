@@ -516,6 +516,7 @@ mod tests {
             unmatched_track_ids: Vec::new(),
             pose_correction: None,
             pose_jump_shift: None,
+            heading_shift: None,
             smoothed: false,
             health: None,
         }

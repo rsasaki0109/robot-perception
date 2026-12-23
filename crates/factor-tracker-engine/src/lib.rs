@@ -32,6 +32,7 @@ pub mod eval;
 pub mod fgo;
 pub mod fixture;
 pub mod geometry;
+mod heading;
 pub mod health;
 pub mod inject;
 pub mod input;
