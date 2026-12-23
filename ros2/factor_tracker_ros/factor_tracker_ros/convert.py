@@ -6,6 +6,7 @@ Matrices are plain nested lists or flat row-major lists.
 
 import json
 import math
+import threading
 
 SCHEMA_VERSION = 1
 LIDAR_SENSOR_ID = 1
@@ -216,6 +217,54 @@ def ellipse_95(xx, xy, yy):
 # diagnostic_msgs/DiagnosticStatus levels.
 DIAGNOSTIC_OK, DIAGNOSTIC_WARN, DIAGNOSTIC_ERROR, DIAGNOSTIC_STALE = 0, 1, 2, 3
 HEALTH_LEVEL = {"ok": DIAGNOSTIC_OK, "degraded": DIAGNOSTIC_WARN, "failed": DIAGNOSTIC_ERROR}
+
+
+class HealthSummary:
+    """Collects what happens between two diagnostics, so that a fault of a
+    single frame, or a crash the node recovered from, is reported once."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.clear()
+
+    def clear(self):
+        """Forgets the engine's health (it was restarted), not the problems."""
+        with self.lock:
+            self.latest = None
+            self.pending = None
+            self.problems = getattr(self, "problems", [])
+
+    def add(self, health):
+        """The health of the next frame."""
+        with self.lock:
+            self.latest = health
+            self.pending = health if self.pending is None else merge_health(self.pending, health)
+
+    def add_problem(self, level, text):
+        with self.lock:
+            self.problems.append((level, text))
+
+    def take(self):
+        """(health, problems) since the last call; without a new frame, the
+        health of the latest one again."""
+        with self.lock:
+            health, problems = self.pending or self.latest, self.problems
+            self.pending, self.problems = None, []
+            return health, problems
+
+
+def merge_health(before, after):
+    """The later health with the worst status, all faults and the summed
+    events of both."""
+    def level(health):
+        return HEALTH_LEVEL.get(health.get("status"), DIAGNOSTIC_ERROR)
+
+    events = dict(before.get("events") or {})
+    for key, count in (after.get("events") or {}).items():
+        events[key] = events.get(key, 0) + count
+    return {**after, "status": max(before, after, key=level).get("status"),
+            "faults": list(dict.fromkeys([*before.get("faults", []), *after.get("faults", [])])),
+            "events": events}
 
 
 def diagnostic_status(health, problems=()):

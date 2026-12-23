@@ -155,3 +155,29 @@ def test_pose_jump_shift_is_passed_on():
     record = {"type": "lidar_frame", "timestamp_ns": 5, "tracks": []}
     assert convert.tracks_from_record(record)["pose_jump_shift"] is None
     assert convert.tracks_from_record({**record, "pose_jump_shift": [1.0] * 16})["pose_jump_shift"] == [1.0] * 16
+
+
+def test_health_summary_reports_a_fault_of_a_single_frame_once():
+    def health(status="ok", faults=(), dropped=0, detections=3):
+        return {"status": status, "faults": list(faults), "detections": detections, "events": {"dropped_batches": dropped}}
+
+    summary = convert.HealthSummary()
+    assert summary.take() == (None, [])
+    summary.add(health())
+    summary.add(health("degraded", ["pose_jump"], 1))
+    summary.add(health("failed", ["scan_gap", "pose_jump"], 2))
+    summary.add(health(detections=5))
+    merged, _ = summary.take()
+    assert merged["status"] == "failed" and merged["faults"] == ["pose_jump", "scan_gap"]
+    assert merged["events"] == {"dropped_batches": 3} and merged["detections"] == 5
+    # Reported; without a new frame the latest one is repeated.
+    assert summary.take() == (health(detections=5), [])
+
+
+def test_health_summary_keeps_problems_through_an_engine_restart():
+    summary = convert.HealthSummary()
+    summary.add({"status": "ok"})
+    summary.add_problem(convert.DIAGNOSTIC_ERROR, "engine exited with code 1")
+    summary.clear()
+    assert summary.take() == (None, [(convert.DIAGNOSTIC_ERROR, "engine exited with code 1")])
+    assert summary.take() == (None, [])

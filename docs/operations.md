@@ -163,10 +163,11 @@ recording.
 The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
 `factor_tracker_node: tracking`. Its level is the worst of these sources:
 
-- The latest frame health: `ok` → OK, `degraded` → WARN, `failed` → ERROR.
-  The fault codes appear in the message; latency, scan gap, NIS and nonzero
-  event counts appear in the values.
-- "engine process not running" → ERROR.
+- The worst frame health since the last message: `ok` → OK, `degraded` → WARN,
+  `failed` → ERROR. All fault codes since then appear in the message, so a
+  fault of a single frame (`pose_jump`, `time_outlier`) is reported too; the
+  values have the latest latency, scan gap and NIS and the summed event counts.
+- "engine process not running" and, once, "engine exited with code X" → ERROR.
 - "no detections for X s" → ERROR, after `input_timeout`.
 - STALE before the first frame.
 

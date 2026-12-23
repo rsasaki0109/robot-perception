@@ -11,7 +11,7 @@ process); the node only converts messages and applies TF.
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
 | out | `tracks/markers` | `visualization_msgs/MarkerArray` (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
-| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the engine's per-frame health (`ok` / `degraded` / `failed` with fault codes), engine process down, no detections for `input_timeout` |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes), engine process down or crashed, no detections for `input_timeout` |
 | out | `tracks/pose_jump` | `geometry_msgs/TransformStamped`, only when the ego pose jumped in `tracking_frame`: the transform the tracks of this scan were moved by. Apply it to positions remembered from earlier scans |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
 
@@ -77,6 +77,12 @@ cd ros2/factor_tracker_ros && python3 -m pytest test/
 `test_node_e2e.py` runs the node against a robot driving at 0.5 m/s past one
 standing and one walking person and checks the tracks in `odom` (standing
 person at rest, walker at 1 m/s, two stable IDs), and with `smooth_lag` 5
-that `tracks/smoothed` trails `tracks` by five scans with the same IDs.
+that `tracks/smoothed` trails `tracks` by five scans with the same IDs. It
+also makes the localization jump by 3 m, stops the detections for 2 s and
+kills the engine, and checks the IDs and `/diagnostics`. Without ROS 2 or a
+release build of `factor-tracker` these tests are skipped; with
+`REQUIRE_ROS_E2E=1` they fail instead. CI runs them on Jazzy, and
+`scripts/ci/ros_launch_check.sh` builds the package with colcon and starts and
+stops it with the launch file.
 Jazzy's `rclpy` is built for Python 3.12 (`python3.12 -m pytest test/` where
 `python3` is newer).
