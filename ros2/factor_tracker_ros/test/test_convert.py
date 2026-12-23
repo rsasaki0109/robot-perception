@@ -217,3 +217,13 @@ def test_backlog_does_not_wait_forever_for_rejected_scans():
     unlimited = convert.Backlog(limit=0)
     unlimited.sent(100, received=0.0, now=0.0)
     assert not unlimited.busy(0.1)
+
+
+def test_a_blind_direction_is_reported_with_the_fault():
+    summary = convert.HealthSummary()
+    summary.add({"status": "degraded", "faults": ["blind_sector"], "blind_direction_deg": 90.0})
+    summary.add({"status": "ok", "faults": []})
+    health, _ = summary.take()
+    level, message, values = convert.diagnostic_status(health)
+    assert (level, message) == (convert.DIAGNOSTIC_WARN, "blind_sector")
+    assert ("blind_direction_deg", "90") in values

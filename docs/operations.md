@@ -49,6 +49,7 @@ Each `lidar_frame` record has a `health` object:
 | `all_tracks_missed` | degraded | For 3 scans in a row, none of 2 or more established tracks got a detection | Detector dropout, or an ego-pose jump that moved every detection |
 | `tracks_missed` | degraded | Over 5 scans, the tracks seen within the last 0.5 s got a detection less than half of the time | Part of the detections missing, noisy positions, an ego-pose jump |
 | `unmatched_detections` | degraded | Over 5 scans, more than 20 % of the detections belong to no established track | False detections, noisy positions, an ego-pose jump |
+| `blind_sector` | degraded | In 90 degrees around the LiDAR nothing was detected for 0.5 s, although at least 3 people were tracked there within the last second and detected in 80 % of the scans before; `blind_direction_deg` is the direction (0 ahead along the sensor's x axis, 90 left) | Part of the LiDAR's view is covered, dirty or lost |
 | `repeated_detections` | degraded | 3 scans in a row carry exactly the same detections (at least 2) | The detector repeats its last output |
 | `scan_rate_drop` | degraded | The last 5 scans came more than 1.5 times slower than usual | Scans dropped now and then |
 | `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure; the tracks [follow it](#ego-pose-jumps) |
@@ -67,7 +68,8 @@ frame after the event and are cleared after that frame. `events` counts what
 happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
-`--health-min-hit-rate` and `--health-max-unmatched-share`.
+`--health-min-hit-rate`, `--health-max-unmatched-share` and
+`--health-blind-sector-tracks`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
@@ -95,7 +97,7 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 | half the scans lost | 0 / 8 | 4 | -0.35 | 100 % |
 | no detections | 8 / 8 | 2 | -0.87 | 86 % (before: 0 %) |
 | half the detections lost | 0 / 8 | 3 | -0.31 | 94 % |
-| one side blind | 0 / **5** | 3 | -0.30 | 62 % |
+| one side blind | 0 / 8 | 4 | -0.30 | 62 % |
 | position noise 0.5 m | 0 / 8 | 4 | -0.11 | 29 % |
 | 30 false detections per scan | 0 / 8 | 0.5 | -0.11 | 100 % |
 | frozen detections | 0 / 8 | 1 | -0.44 | 16 % |
@@ -112,7 +114,8 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 "Now" is after adding the checks above; none of the 1285 undisturbed CODa
 frames and 201 GrandTour frames raises a fault. The thresholds were chosen on
 the same eight windows; with the faults at two other times and lasting 1 s and
-1.5 s the results held, except `one side blind` (3 and 4 of 8).
+1.5 s the results held. `one side blind` was found in 5 of 8 before
+`blind_sector` was added (see [below](#blind-directions)).
 
 What to take from it:
 
@@ -121,12 +124,41 @@ What to take from it:
   people have new ids, and after shorter outages some do. A consumer that follows one person has to find them
   again after these faults. An ego-pose jump or a single wrong time stamp no
   longer costs the ids.
-- A detector that is blind on one side is only noticed while the people there
-  are still expected. Where few people are on that side it stays hidden.
+- A detector that is blind on one side is only noticed if at least three people
+  were there. An empty side cannot be told from a blind one.
 - F1 is measured in the robot's frame. After a pose fault the tracks are right
   relative to the robot, but wrong in the map.
 - When no scans arrive at all, only `--input-timeout-ms` (below) can tell while
   it lasts.
+
+### Blind directions
+
+`blind_sector` watches 24 overlapping directions of 90 degrees. It stays until
+something is detected in the direction again, but for 5 s at most: the people
+may simply have left. To test it, all detections in a half or a quarter of the
+view were removed for 2 s, in every direction and at 3 times (CODa) or 5 times
+(GrandTour). Share of the cases found, by any fault:
+
+| | half, before | half, now | quarter, before | quarter, now |
+| --- | --- | --- | --- | --- |
+| CODa, 5 windows used for tuning | 73 % | 100 % | 27 % | 87 % |
+| CODa, 3 others | 67 % | 97 % | 25 % | 72 % |
+| GrandTour | 60 % | 80 % | 35 % | 55 % |
+
+It takes about 0.5 s. The reported direction is within 30 degrees of the middle
+of the blind part in 90 % of the frames, and always within 45.
+
+- None of the 1285 CODa and 201 GrandTour frames without a fault is flagged. A
+  first version that counted every track flagged 78 of the 201 GrandTour frames:
+  that detector finds a person in only about half of the scans, so three
+  unlucky ones looked like a blind direction. The 80 % rule comes from there, so
+  GrandTour is not an independent test of it.
+- That is about 2.5 minutes of recordings. A group of three that walks behind a
+  wall together looks the same as a covered LiDAR; `--health-blind-sector-tracks`
+  raises the number of people needed (0 disables).
+- If the caller gives neither ego poses nor `sensor_pose`, a moving LiDAR's
+  position is unknown and the directions mean nothing. The ROS 2 node sends the
+  pose unless the detections already arrive in the `tracking_frame`.
 
 ### Silent input
 

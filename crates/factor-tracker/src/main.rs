@@ -199,6 +199,11 @@ struct TrackerArgs {
     /// detector that often misses people; 0 disables. Default 0.5.
     #[arg(long)]
     health_min_hit_rate: Option<f64>,
+    /// Health: `blind_sector` when nothing is detected for 0.5 s in 90
+    /// degrees around the LiDAR where at least this many reliably detected
+    /// tracks were seen within the last second; 0 disables. Default 3.
+    #[arg(long)]
+    health_blind_sector_tracks: Option<usize>,
     /// Health: `unmatched_detections` when more than this share of the
     /// detections (0-1, over 5 scans) belongs to no established track; 1
     /// disables. Default 0.2.
@@ -259,6 +264,7 @@ impl TrackerArgs {
             health_max_scan_gap_ms: self.health_max_scan_gap_ms,
             health_max_latency_ms: self.health_max_latency_ms,
             health_min_hit_rate: self.health_min_hit_rate,
+            health_blind_sector_tracks: self.health_blind_sector_tracks,
             health_max_unmatched_share: self.health_max_unmatched_share,
             health_max_nis: self.health_max_nis,
             adaptive_noise: self.adaptive_noise,

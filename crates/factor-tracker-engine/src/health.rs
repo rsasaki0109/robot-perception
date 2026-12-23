@@ -16,6 +16,7 @@
 //! | `all_tracks_missed` | degraded | for `all_missed_scans` scans in a row, none of at least `all_missed_min_tracks` established tracks got a detection (detector dropout, or an ego-pose jump that moved every detection) |
 //! | `tracks_missed` | degraded | over the last `rate_window_scans` scans, the tracks seen within the last 0.5 s got a detection less often than `min_hit_rate` (part of the detections missing, or moved away from the tracks) |
 //! | `unmatched_detections` | degraded | over the same scans, more than `max_unmatched_share` of the detections belong to no established track (false detections, noisy positions, an ego-pose jump) |
+//! | `blind_sector` | degraded | in 90 degrees around the LiDAR nothing is detected for 0.5 s, although at least `blind_sector_min_tracks` tracks that were detected in most scans were seen there within the last second (part of the view covered or lost); stays until something is detected there, at most 5 s |
 //! | `repeated_detections` | degraded | `repeated_scans` scans in a row carry exactly the same detections (a detector that repeats its last output) |
 //! | `scan_rate_drop` | degraded | the last 5 scans came more than `max_period_ratio` times slower than usual (scans dropped now and then) |
 //! | `pose_jump` | degraded | the ego pose is more than `pose_jump_m` or `pose_jump_deg` away from where its previous motion leads |
@@ -31,7 +32,7 @@
 //!
 //! Faults only describe the pipeline; they never change the tracking.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use factor_tracker_core::RigidTransform3D;
 use nalgebra::Vector3;
@@ -67,6 +68,9 @@ pub struct HealthConfig {
     pub min_hit_rate: f64,
     /// `unmatched_detections` above this share; 1 disables.
     pub max_unmatched_share: f64,
+    /// `blind_sector` when at least this many reliably seen tracks are lost in
+    /// a direction without any detection; 0 disables.
+    pub blind_sector_min_tracks: usize,
     /// `repeated_detections` after this many identical scans in a row; 0
     /// disables (a noise-free simulation repeats itself legitimately).
     pub repeated_scans: u32,
@@ -97,6 +101,7 @@ impl Default for HealthConfig {
             rate_min_samples: 15,
             min_hit_rate: 0.5,
             max_unmatched_share: 0.2,
+            blind_sector_min_tracks: 3,
             repeated_scans: 3,
             max_period_ratio: 1.5,
             pose_jump_m: 0.5,
@@ -244,6 +249,10 @@ pub struct FrameHealth {
     /// last scans (`unmatched_detections`); `None` with too few detections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmatched_share: Option<f64>,
+    /// Direction in which the LiDAR sees nothing any more (`blind_sector`):
+    /// degrees from its x axis, counterclockwise seen from above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blind_direction_deg: Option<f64>,
     /// Mean NIS of this scan's updates.
     pub scan_nis: Option<f64>,
     /// Moving average of `scan_nis` over scans.
@@ -254,6 +263,15 @@ pub struct FrameHealth {
     pub noise_scale: Option<[f64; 2]>,
     /// Events since the previous LiDAR frame.
     pub events: HealthEvents,
+}
+
+/// Where an established track is, seen from the LiDAR.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sighting {
+    pub track_id: u64,
+    pub bearing_deg: f64,
+    /// Time since its last detection; 0 when detected in this scan.
+    pub age_ns: i64,
 }
 
 /// What the engine knows about one processed scan.
@@ -272,6 +290,11 @@ pub(crate) struct ScanFacts {
     pub strong_detections: usize,
     /// ... of which belong to no established track.
     pub unmatched_strong_detections: usize,
+    /// Directions of the detections from the LiDAR (degrees, see
+    /// [`FrameHealth::blind_direction_deg`]).
+    pub detection_bearings: Vec<f64>,
+    /// The tracks that were established before the scan.
+    pub sightings: Vec<Sighting>,
     /// Detection positions as received.
     pub positions: Vec<Vector3<f64>>,
     /// Sensor pose used for the scan, before any correction; `None` without
@@ -291,6 +314,7 @@ pub(crate) struct HealthMonitor {
     nis_average: Option<f64>,
     pending: HealthEvents,
     rates: RateMonitor,
+    sectors: SectorMonitor,
     repeated: RepeatMonitor,
     periods: PeriodMonitor,
     pose: PoseMonitor,
@@ -336,6 +360,110 @@ impl RateMonitor {
         };
         (share(total(1), total(0)), share(total(3), total(2)))
     }
+}
+
+/// One of the overlapping directions [`SectorMonitor`] watches.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sector {
+    /// Scans in a row without a detection.
+    empty_scans: u32,
+    last_detection_ns: Option<i64>,
+    /// Last scan in which it was found blind.
+    blind_ns: Option<i64>,
+}
+
+/// Directions in which detections stopped although people were there.
+#[derive(Debug, Clone, Default)]
+struct SectorMonitor {
+    sectors: [Sector; Self::COUNT],
+    /// Per track: moving share of the scans with a detection, as of its last
+    /// detection, and the scans missed since.
+    seen: BTreeMap<u64, (f64, i32)>,
+}
+
+impl SectorMonitor {
+    const COUNT: usize = 24;
+    const HALF_WIDTH_DEG: f64 = 45.0;
+    const EMPTY_SCANS: u32 = 3;
+    const EMPTY_NS: i64 = 450_000_000;
+    /// Lost tracks count while their last detection is at most this old ...
+    const TRACK_NS: i64 = 1_000_000_000;
+    /// ... and if they were detected in at least this share of the scans
+    /// before: others come and go without a fault.
+    const MIN_SEEN: f64 = 0.8;
+    const SEEN_ALPHA: f64 = 0.2;
+    /// Without any detection the people may as well have left.
+    const HOLD_NS: i64 = 5_000_000_000;
+
+    /// The middle of the blind directions, if any.
+    fn update(&mut self, c: &HealthConfig, facts: &ScanFacts) -> Option<f64> {
+        let lost = self.lost_bearings(&facts.sightings);
+        // Nothing detected at all is not about a direction (`all_tracks_missed`).
+        if c.blind_sector_min_tracks == 0 || facts.detection_bearings.is_empty() {
+            return None;
+        }
+        let now = facts.event_ns;
+        let mut sum = (0.0, 0.0);
+        let mut blind = false;
+        for (k, sector) in self.sectors.iter_mut().enumerate() {
+            let center = k as f64 * 360.0 / Self::COUNT as f64;
+            let count = |bearings: &[f64]| {
+                bearings
+                    .iter()
+                    .filter(|&&b| wrap_deg(b - center).abs() <= Self::HALF_WIDTH_DEG)
+                    .count()
+            };
+            if count(&facts.detection_bearings) > 0 {
+                *sector = Sector {
+                    last_detection_ns: Some(now),
+                    ..Sector::default()
+                };
+                continue;
+            }
+            sector.empty_scans = sector.empty_scans.saturating_add(1);
+            if sector.empty_scans >= Self::EMPTY_SCANS
+                && sector
+                    .last_detection_ns
+                    .is_some_and(|last| now - last >= Self::EMPTY_NS)
+                && count(&lost) >= c.blind_sector_min_tracks
+            {
+                sector.blind_ns = Some(now);
+            }
+            if sector.blind_ns.is_some_and(|t| now - t <= Self::HOLD_NS) {
+                blind = true;
+                sum.0 += center.to_radians().cos();
+                sum.1 += center.to_radians().sin();
+            }
+        }
+        blind.then(|| sum.1.atan2(sum.0).to_degrees().round())
+    }
+
+    /// Directions of the lost tracks that used to be detected reliably.
+    fn lost_bearings(&mut self, sightings: &[Sighting]) -> Vec<f64> {
+        let mut seen = BTreeMap::new();
+        let mut lost = Vec::new();
+        for s in sightings {
+            let (mut share, mut missed) = self.seen.get(&s.track_id).copied().unwrap_or((0.0, 0));
+            if s.age_ns <= 0 {
+                let keep = 1.0 - Self::SEEN_ALPHA;
+                share = share * keep.powi(missed + 1) + Self::SEEN_ALPHA;
+                missed = 0;
+            } else {
+                missed = missed.saturating_add(1);
+                if share >= Self::MIN_SEEN && s.age_ns <= Self::TRACK_NS {
+                    lost.push(s.bearing_deg);
+                }
+            }
+            seen.insert(s.track_id, (share, missed));
+        }
+        self.seen = seen;
+        lost
+    }
+}
+
+/// The angle in `[-180, 180)` degrees.
+fn wrap_deg(angle: f64) -> f64 {
+    (angle + 180.0).rem_euclid(360.0) - 180.0
 }
 
 /// Scans in a row with exactly the same detections.
@@ -398,6 +526,7 @@ impl HealthMonitor {
             nis_average: None,
             pending: HealthEvents::default(),
             rates: RateMonitor::default(),
+            sectors: SectorMonitor::default(),
             repeated: RepeatMonitor::default(),
             periods: PeriodMonitor::default(),
             pose: PoseMonitor::default(),
@@ -420,6 +549,7 @@ impl HealthMonitor {
         self.all_missed_streak = 0;
         self.nis_average = None;
         self.rates = RateMonitor::default();
+        self.sectors = SectorMonitor::default();
         self.repeated = RepeatMonitor::default();
         self.periods = PeriodMonitor::default();
         self.pose = PoseMonitor::default();
@@ -446,6 +576,7 @@ impl HealthMonitor {
         }
         let events = std::mem::take(&mut self.pending);
         let (hit_rate, unmatched_share) = self.rates.update(c, &facts);
+        let blind_direction_deg = self.sectors.update(c, &facts);
         let repeated = self.repeated.update(facts.positions);
         // Long gaps are `scan_gap`s.
         let period_ratio = scan_gap_ns
@@ -490,6 +621,7 @@ impl HealthMonitor {
                 unmatched_share.is_some_and(|s| s > c.max_unmatched_share),
                 "unmatched_detections",
             ),
+            (blind_direction_deg.is_some(), "blind_sector"),
             (
                 c.repeated_scans > 0 && repeated >= c.repeated_scans.max(2),
                 "repeated_detections",
@@ -538,6 +670,7 @@ impl HealthMonitor {
             all_missed_streak: self.all_missed_streak,
             hit_rate,
             unmatched_share,
+            blind_direction_deg,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
             noise_scale: facts.noise_scale,
@@ -561,6 +694,8 @@ mod tests {
             updated_recent_tracks: 2,
             strong_detections: 2,
             unmatched_strong_detections: 0,
+            detection_bearings: Vec::new(),
+            sightings: Vec::new(),
             positions: Vec::new(),
             pose: None,
             scan_nis: Some(3.0),
@@ -631,6 +766,95 @@ mod tests {
 
     fn at(k: i64) -> ScanFacts {
         facts(k * 100_000_000)
+    }
+
+    /// Scan `k` with people at `seen` and tracks at `lost` last detected in
+    /// scan `last`.
+    fn sector_scan(k: i64, seen: &[f64], lost: &[f64], last: i64) -> ScanFacts {
+        let sighting = |bearing_deg: f64, age_ns| Sighting {
+            track_id: (bearing_deg + 360.0) as u64,
+            bearing_deg,
+            age_ns,
+        };
+        ScanFacts {
+            detection_bearings: seen.to_vec(),
+            sightings: (seen.iter().map(|&b| sighting(b, 0)))
+                .chain(lost.iter().map(|&b| sighting(b, (k - last) * 100_000_000)))
+                .collect(),
+            ..at(k)
+        }
+    }
+
+    #[test]
+    fn a_direction_without_detections_is_blind_when_people_were_there() {
+        let mut monitor = HealthMonitor::new(HealthConfig::default());
+        let all = [0.0, 60.0, 90.0, 120.0];
+        let left = &all[1..];
+        for k in 0..10 {
+            monitor.frame(sector_scan(k, &all, &[], k));
+        }
+        // Two people may be hidden.
+        for k in 10..20 {
+            let health = monitor.frame(sector_scan(k, &all[..1], &left[..2], 9));
+            assert!(health.faults.is_empty());
+        }
+        for k in 20..30 {
+            monitor.frame(sector_scan(k, &all, &[], k));
+        }
+        // Three at once are not: after half a second.
+        for k in 30..34 {
+            let health = monitor.frame(sector_scan(k, &all[..1], left, 29));
+            assert!(health.faults.is_empty());
+        }
+        let health = monitor.frame(sector_scan(34, &all[..1], left, 29));
+        assert_eq!(health.faults, vec!["blind_sector"]);
+        assert_eq!(health.blind_direction_deg, Some(90.0));
+        // It stays when the lost tracks are gone, but for 5 s at most: the
+        // people may have left.
+        for (k, blind) in [(35, true), (84, true), (85, false)] {
+            let health = monitor.frame(sector_scan(k, &all[..1], &[], 0));
+            assert_eq!(health.blind_direction_deg.is_some(), blind);
+        }
+        // A detection there ends it at once.
+        for k in 86..96 {
+            monitor.frame(sector_scan(k, &all, &[], k));
+        }
+        for k in 96..101 {
+            monitor.frame(sector_scan(k, &all[..1], left, 95));
+        }
+        let health = monitor.frame(sector_scan(101, &all[..1], &[], 0));
+        assert_eq!(health.faults, vec!["blind_sector"]);
+        let health = monitor.frame(sector_scan(102, &[0.0, 90.0], &[], 0));
+        assert!(health.faults.is_empty());
+    }
+
+    #[test]
+    fn people_who_are_often_missed_do_not_make_a_direction_blind() {
+        let mut monitor = HealthMonitor::new(HealthConfig::default());
+        let back = [170.0, 180.0, -170.0];
+        // Detected in every second scan, then not for 0.6 s.
+        for k in 0..20 {
+            let facts = if k % 2 == 0 {
+                sector_scan(k, &[0.0, 170.0, 180.0, -170.0], &[], k)
+            } else {
+                sector_scan(k, &[0.0], &back, k - 1)
+            };
+            monitor.frame(facts);
+        }
+        for k in 20..25 {
+            let health = monitor.frame(sector_scan(k, &[0.0], &back, 18));
+            assert!(health.faults.is_empty());
+        }
+        // The same with people who were detected in every scan.
+        for k in 25..35 {
+            monitor.frame(sector_scan(k, &[0.0, 170.0, 180.0, -170.0], &[], k));
+        }
+        for k in 35..40 {
+            let direction = monitor
+                .frame(sector_scan(k, &[0.0], &back, 34))
+                .blind_direction_deg;
+            assert_eq!(direction.map(f64::abs), (k == 39).then_some(180.0));
+        }
     }
 
     #[test]

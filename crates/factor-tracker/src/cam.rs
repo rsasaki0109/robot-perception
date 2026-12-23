@@ -120,6 +120,9 @@ pub struct TrackerOverrides {
     pub health_max_latency_ms: Option<i64>,
     /// Health: `tracks_missed` below this hit rate; 0 disables.
     pub health_min_hit_rate: Option<f64>,
+    /// Health: `blind_sector` when this many tracks are lost in a direction
+    /// without detections; 0 disables.
+    pub health_blind_sector_tracks: Option<usize>,
     /// Health: `unmatched_detections` above this share; 1 disables.
     pub health_max_unmatched_share: Option<f64>,
     /// Health: filter inconsistent above this NIS average.
@@ -393,6 +396,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_min_hit_rate {
         config.health.min_hit_rate = value;
+    }
+    if let Some(value) = overrides.health_blind_sector_tracks {
+        config.health.blind_sector_min_tracks = value;
     }
     if let Some(value) = overrides.health_max_unmatched_share {
         config.health.max_unmatched_share = value;

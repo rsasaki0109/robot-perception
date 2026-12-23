@@ -40,7 +40,9 @@ use crate::diagnostics::{
 };
 use crate::error::{EngineError, EngineResult};
 use crate::geometry::{compose, inverse, Box3DShape, Calibration, ProjectedBox};
-use crate::health::{FrameHealth, HealthConfig, HealthMonitor, ScanFacts, RECENT_TRACK_NS};
+use crate::health::{
+    FrameHealth, HealthConfig, HealthMonitor, ScanFacts, Sighting, RECENT_TRACK_NS,
+};
 use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
 use crate::pose_jump::{shift_output, PoseMonitor};
@@ -891,6 +893,9 @@ impl CameraAssistedLidarEngine {
             }
             None => (sensor_to_tracking, None),
         };
+        let lidar_pose = placed_with
+            .clone()
+            .unwrap_or_else(|| sensor_to_tracking.clone());
         let mut pose_jump_shift = None;
         if let Some(pose) = placed_with.filter(|_| self.config.follow_pose_jumps) {
             let limits = self.config.health.pose_limits();
@@ -1043,6 +1048,23 @@ impl CameraAssistedLidarEngine {
                 .iter()
                 .filter(|a| !updates_one_of(a, &established_before))
                 .count(),
+            detection_bearings: core_batch
+                .observations
+                .iter()
+                .map(|o| bearing_deg(&lidar_pose, &o.position))
+                .collect(),
+            sightings: snapshots
+                .iter()
+                .filter(|s| established_before.contains(&s.track_id))
+                .filter_map(|s| {
+                    let last = s.last_observation_timestamp?;
+                    Some(Sighting {
+                        track_id: s.track_id.value(),
+                        bearing_deg: bearing_deg(&lidar_pose, &s.position),
+                        age_ns: batch.event_time.as_nanos() - last.as_nanos(),
+                    })
+                })
+                .collect(),
             positions: batch.detections.iter().map(|d| d.position).collect(),
             pose: raw_pose,
             scan_nis: report.mean_nis,
@@ -1432,3 +1454,14 @@ pub type CoreBatchReport = BatchReport3D;
 
 /// A `BTreeMap` of class ids used by adapters.
 pub type ClassIdMap = BTreeMap<u32, u32>;
+
+/// Direction of a point from a sensor, in the horizontal plane of the tracking
+/// frame: degrees from the sensor's x axis, counterclockwise.
+fn bearing_deg(
+    sensor_to_tracking: &factor_tracker_core::RigidTransform3D,
+    point: &Vector3<f64>,
+) -> f64 {
+    let offset = point - sensor_to_tracking.translation();
+    let x_axis = sensor_to_tracking.rotation().column(0);
+    (offset.y.atan2(offset.x) - x_axis[1].atan2(x_axis[0])).to_degrees()
+}

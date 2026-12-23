@@ -112,7 +112,9 @@ each group.
   half of these changes.
   Fault injection (`scripts/eval/fault_injection.py`, 21 faults on the eight
   windows) showed that partial failures went unnoticed; the health now finds
-  all but a detector blind on one side (5 of 8). Tracks
+  them, including a LiDAR blind in one direction (`blind_sector`: 97-100 % of
+  the half-blind and 72-87 % of the quarter-blind cases on CODa, if people were
+  there). Tracks
   now follow ego-pose jumps (97-99 % of the ids kept, 1-35 % before) and
   survive a single wrong time stamp, and most ids survive an outage (77 % in
   crowds and 93 % elsewhere after 2 s, none before).

@@ -975,6 +975,40 @@ mod operations {
         assert_ne!(ids(&frames[19]), ids(&frames[39]));
     }
 
+    /// The robot looks along +y while it drives, far from the origin; its
+    /// LiDAR goes blind on the left (-x).
+    #[test]
+    fn a_blind_side_is_reported_in_the_direction_seen_from_the_lidar() {
+        use factor_tracker_engine::io::EngineInputRecord;
+        let mut engine = engine();
+        for k in 0..30i64 {
+            let y = 50.0 + 0.1 * k as f64;
+            let detections: Vec<_> = [(-5.0, -2.0), (-5.0, 1.0), (-5.0, 4.0), (5.0, 0.0)]
+                .iter()
+                .filter(|(px, _)| k < 15 || *px > 0.0)
+                .map(|(px, py)| {
+                    serde_json::json!({"position": [20.0 + px, y + py, 0.0], "score": 0.9,
+                        "covariance": [0.02, 0, 0, 0, 0.02, 0, 0, 0, 0.02]})
+                })
+                .collect();
+            let record: EngineInputRecord = serde_json::from_value(serde_json::json!({
+                "type": "lidar_batch", "schema_version": 1, "sensor_id": 1, "sequence": k,
+                "event_time_ns": k * 100_000_000, "arrival_time_ns": k * 100_000_000,
+                "frame_id": "velodyne", "detections": detections,
+                "sensor_pose": [0, -1, 0, 20, 1, 0, 0, y, 0, 0, 1, 0, 0, 0, 0, 1]}))
+            .unwrap();
+            let (batch, arrival) = record.into_batch().unwrap();
+            engine.ingest(batch, arrival);
+            engine.poll(arrival).unwrap();
+        }
+        let frames = engine.take_lidar_frames();
+        let blind = |k: usize| frames[k].health.as_ref().unwrap().blind_direction_deg;
+        assert!((0..19).all(|k| blind(k).is_none()));
+        let direction = blind(19).unwrap();
+        assert!((direction - 90.0).abs() <= 25.0, "{direction}");
+        assert!(blind(29).is_some());
+    }
+
     /// A pose that jitters is always far from its extrapolation, but the
     /// tracks are where the detections are.
     #[test]
