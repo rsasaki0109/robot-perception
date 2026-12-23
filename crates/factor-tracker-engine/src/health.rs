@@ -14,8 +14,8 @@
 //! | `scan_gap` | degraded / failed | event time since the previous scan above `max_scan_gap_ns` / `failed_scan_gap_ns` (sensor or detector stalled) |
 //! | `high_latency` | degraded | arrival time minus event time above `max_latency_ns` (the output is stale) |
 //! | `all_tracks_missed` | degraded | for `all_missed_scans` scans in a row, none of at least `all_missed_min_tracks` established tracks got a detection (detector dropout, or an ego-pose jump that moved every detection) |
-//! | `tracks_missed` | degraded | over the last `rate_window_scans` scans, the tracks seen within the last 0.5 s got a detection less often than `min_hit_rate` (part of the detections missing, or moved away from the tracks) |
-//! | `unmatched_detections` | degraded | over the same scans, more than `max_unmatched_share` of the detections belong to no established track (false detections, noisy positions, an ego-pose jump) |
+//! | `tracks_missed` | degraded | over the last `rate_window_scans` scans, the tracks seen within the last 0.5 s got a detection less often than `min_hit_rate`, for 3 scans in a row (part of the detections missing, or moved away from the tracks) |
+//! | `unmatched_detections` | degraded | over the same scans, more than `max_unmatched_share` of the detections, and 2 more, belong to no established track, for 7 scans in a row (people who walk into view are new too, but not for long) (false detections, noisy positions, an ego-pose jump) |
 //! | `blind_sector` | degraded | in 90 degrees around the LiDAR nothing is detected for 0.5 s, although at least `blind_sector_min_tracks` tracks that were detected in most scans were seen there within the last second (part of the view covered or lost); stays until something is detected there, at most 5 s |
 //! | `repeated_detections` | degraded | `repeated_scans` scans in a row carry exactly the same detections (a detector that repeats its last output) |
 //! | `scan_rate_drop` | degraded | the last 5 scans came more than `max_period_ratio` times slower than usual (scans dropped now and then) |
@@ -64,9 +64,10 @@ pub struct HealthConfig {
     /// ... which need at least this many tracks or detections in total.
     pub rate_min_samples: usize,
     /// `tracks_missed` below this share of recently seen tracks that get a
-    /// detection; 0 disables.
+    /// detection for 3 scans in a row; 0 disables.
     pub min_hit_rate: f64,
-    /// `unmatched_detections` above this share; 1 disables.
+    /// `unmatched_detections` above this share (and 2 detections more) for 7
+    /// scans in a row; 1 disables.
     pub max_unmatched_share: f64,
     /// `blind_sector` when at least this many reliably seen tracks are lost in
     /// a direction without any detection; 0 disables.
@@ -100,7 +101,7 @@ impl Default for HealthConfig {
             rate_window_scans: 5,
             rate_min_samples: 15,
             min_hit_rate: 0.5,
-            max_unmatched_share: 0.2,
+            max_unmatched_share: 0.15,
             blind_sector_min_tracks: 3,
             repeated_scans: 3,
             max_period_ratio: 1.5,
@@ -326,6 +327,23 @@ pub(crate) const RECENT_TRACK_NS: i64 = 500_000_000;
 /// Scans with established tracks before the rates are judged: at the start
 /// nearly every detection is new.
 const RATE_WARM_UP_SCANS: u32 = 10;
+/// Detections without an established track allowed on top of
+/// `max_unmatched_share`, for when few people are in view.
+const UNMATCHED_SPARE: usize = 2;
+/// Scans in a row above the limit before `unmatched_detections`: a group that
+/// walks into view exceeds it too, but only until its tracks are established.
+const UNMATCHED_SCANS: u32 = 7;
+/// Scans in a row below the limit before `tracks_missed`.
+const MISSED_SCANS: u32 = 3;
+
+/// The rates over the last scans; `None` with too few tracks or detections.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rates {
+    hit: Option<f64>,
+    unmatched: Option<f64>,
+    tracks_missed: bool,
+    too_many_unmatched: bool,
+}
 
 /// Hit rate and unmatched share over the last scans.
 #[derive(Debug, Clone, Default)]
@@ -333,17 +351,20 @@ struct RateMonitor {
     scans_with_tracks: u32,
     /// Per scan: recent tracks, updated, strong detections, unmatched.
     window: VecDeque<[usize; 4]>,
+    /// Scans in a row with a low hit rate, and with a high unmatched share.
+    low_hits: u32,
+    high_unmatched: u32,
 }
 
 impl RateMonitor {
-    fn update(&mut self, c: &HealthConfig, facts: &ScanFacts) -> (Option<f64>, Option<f64>) {
+    fn update(&mut self, c: &HealthConfig, facts: &ScanFacts) -> Rates {
         if facts.established_tracks == 0 {
             *self = RateMonitor::default();
-            return (None, None);
+            return Rates::default();
         }
         self.scans_with_tracks = self.scans_with_tracks.saturating_add(1);
         if self.scans_with_tracks <= RATE_WARM_UP_SCANS {
-            return (None, None);
+            return Rates::default();
         }
         self.window.push_back([
             facts.recent_tracks,
@@ -358,7 +379,21 @@ impl RateMonitor {
         let share = |part: usize, whole: usize| {
             (whole >= c.rate_min_samples).then(|| part as f64 / whole as f64)
         };
-        (share(total(1), total(0)), share(total(3), total(2)))
+        let hit = share(total(1), total(0));
+        let unmatched = share(total(3), total(2));
+        let above_spare = share(total(3).saturating_sub(UNMATCHED_SPARE), total(2));
+        let count = |streak: u32, raised: bool| if raised { streak.saturating_add(1) } else { 0 };
+        self.low_hits = count(self.low_hits, hit.is_some_and(|h| h < c.min_hit_rate));
+        self.high_unmatched = count(
+            self.high_unmatched,
+            above_spare.is_some_and(|s| s > c.max_unmatched_share),
+        );
+        Rates {
+            hit,
+            unmatched,
+            tracks_missed: self.low_hits >= MISSED_SCANS,
+            too_many_unmatched: self.high_unmatched >= UNMATCHED_SCANS,
+        }
     }
 }
 
@@ -575,7 +610,7 @@ impl HealthMonitor {
             });
         }
         let events = std::mem::take(&mut self.pending);
-        let (hit_rate, unmatched_share) = self.rates.update(c, &facts);
+        let rates = self.rates.update(c, &facts);
         let blind_direction_deg = self.sectors.update(c, &facts);
         let repeated = self.repeated.update(facts.positions);
         // Long gaps are `scan_gap`s.
@@ -613,14 +648,8 @@ impl HealthMonitor {
             faults.push(("all_tracks_missed", HealthStatus::Degraded));
         }
         for (raised, code) in [
-            (
-                hit_rate.is_some_and(|r| r < c.min_hit_rate),
-                "tracks_missed",
-            ),
-            (
-                unmatched_share.is_some_and(|s| s > c.max_unmatched_share),
-                "unmatched_detections",
-            ),
+            (rates.tracks_missed, "tracks_missed"),
+            (rates.too_many_unmatched, "unmatched_detections"),
             (blind_direction_deg.is_some(), "blind_sector"),
             (
                 c.repeated_scans > 0 && repeated >= c.repeated_scans.max(2),
@@ -668,8 +697,8 @@ impl HealthMonitor {
             established_tracks: facts.established_tracks,
             updated_established_tracks: facts.updated_established_tracks,
             all_missed_streak: self.all_missed_streak,
-            hit_rate,
-            unmatched_share,
+            hit_rate: rates.hit,
+            unmatched_share: rates.unmatched,
             blind_direction_deg,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
@@ -876,15 +905,49 @@ mod tests {
         for k in 10..20 {
             assert!(monitor.frame(crowd(k, 9, 1)).faults.is_empty());
         }
-        let half: Vec<_> = (20..25).map(|k| monitor.frame(crowd(k, 3, 0))).collect();
-        assert!(half[0].faults.is_empty());
-        assert_eq!(half[4].faults, vec!["tracks_missed"]);
+        let half: Vec<_> = (20..26).map(|k| monitor.frame(crowd(k, 3, 0))).collect();
+        assert!(half[4].faults.is_empty());
         assert_eq!(half[4].hit_rate, Some(0.3));
-        for k in 25..30 {
+        assert_eq!(half[5].faults, vec!["tracks_missed"]);
+        for k in 26..31 {
             monitor.frame(crowd(k, 9, 0));
         }
-        let health = monitor.frame(crowd(30, 9, 20));
-        assert_eq!(health.faults, vec!["unmatched_detections"]);
+        let clutter: Vec<_> = (31..38)
+            .map(|k| monitor.frame(crowd(k, 9, 20)).faults)
+            .collect();
+        assert!(clutter[5].is_empty());
+        assert_eq!(clutter[6], vec!["unmatched_detections"]);
+    }
+
+    #[test]
+    fn people_walking_into_view_are_no_fault() {
+        let quiet = |k: i64, unmatched: usize| ScanFacts {
+            established_tracks: 6,
+            updated_established_tracks: 5,
+            recent_tracks: 6,
+            updated_recent_tracks: 5,
+            strong_detections: 5 + unmatched,
+            unmatched_strong_detections: unmatched,
+            ..at(k)
+        };
+        let mut monitor = HealthMonitor::new(HealthConfig::default());
+        for k in 0..20 {
+            monitor.frame(quiet(k, 0));
+        }
+        // A group of four, each new for two scans.
+        let share: Vec<_> = (20..30)
+            .map(|k| {
+                let health = monitor.frame(quiet(k, if k < 22 { 4 } else { 0 }));
+                assert!(health.faults.is_empty());
+                health.unmatched_share.unwrap()
+            })
+            .collect();
+        assert!(share[1] > 0.2);
+        // Three false detections in every scan stay a fault.
+        let faults: Vec<_> = (30..40)
+            .map(|k| monitor.frame(quiet(k, 3)).faults)
+            .collect();
+        assert_eq!(faults[9], vec!["unmatched_detections"]);
     }
 
     #[test]

@@ -47,8 +47,8 @@ Each `lidar_frame` record has a `health` object:
 | `scan_gap` | degraded, or failed above 2 s | The event time since the previous scan exceeds 500 ms | The LiDAR or detector stalled, or scans were dropped |
 | `high_latency` | degraded | Arrival time minus event time exceeds 500 ms | The detector is too slow, so the output is stale |
 | `all_tracks_missed` | degraded | For 3 scans in a row, none of 2 or more established tracks got a detection | Detector dropout, or an ego-pose jump that moved every detection |
-| `tracks_missed` | degraded | Over 5 scans, the tracks seen within the last 0.5 s got a detection less than half of the time | Part of the detections missing, noisy positions, an ego-pose jump |
-| `unmatched_detections` | degraded | Over 5 scans, more than 20 % of the detections belong to no established track | False detections, noisy positions, an ego-pose jump |
+| `tracks_missed` | degraded | Over 5 scans, the tracks seen within the last 0.5 s got a detection less than half of the time, for 3 scans in a row | Part of the detections missing, noisy positions, an ego-pose jump |
+| `unmatched_detections` | degraded | Over 5 scans, more than 15 % of the detections and 2 more belong to no established track, for 7 scans in a row (people who walk into view are new too, but not for long) | False detections, noisy positions, an ego-pose jump |
 | `blind_sector` | degraded | In 90 degrees around the LiDAR nothing was detected for 0.5 s, although at least 3 people were tracked there within the last second and detected in 80 % of the scans before; `blind_direction_deg` is the direction (0 ahead along the sensor's x axis, 90 left) | Part of the LiDAR's view is covered, dirty or lost |
 | `repeated_detections` | degraded | 3 scans in a row carry exactly the same detections (at least 2) | The detector repeats its last output |
 | `scan_rate_drop` | degraded | The last 5 scans came more than 1.5 times slower than usual | Scans dropped now and then |
@@ -96,10 +96,10 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 | all scans lost | 8 / 8 | first scan afterwards | -0.87 | 86 % (before: 0 %) |
 | half the scans lost | 0 / 8 | 4 | -0.35 | 100 % |
 | no detections | 8 / 8 | 2 | -0.87 | 86 % (before: 0 %) |
-| half the detections lost | 0 / 8 | 3 | -0.31 | 94 % |
+| half the detections lost | 0 / 8 | 5 | -0.31 | 94 % |
 | one side blind | 0 / 8 | 4 | -0.30 | 62 % |
-| position noise 0.5 m | 0 / 8 | 4 | -0.11 | 29 % |
-| 30 false detections per scan | 0 / 8 | 0.5 | -0.11 | 100 % |
+| position noise 0.5 m | 0 / 8 | 9 | -0.11 | 29 % |
+| 30 false detections per scan | 0 / 8 | 6 | -0.11 | 100 % |
 | frozen detections | 0 / 8 | 1 | -0.44 | 16 % |
 | frozen ego pose | 0 / 8 | 1 | -0.01 | 62 % (before: 6 %) |
 | ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 98 / 97 / 99 % (before: 35 / 1 / 27 %) |
