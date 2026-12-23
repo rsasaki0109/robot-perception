@@ -14,6 +14,7 @@ fail if REQUIRE_ROS_E2E is set (CI).
 """
 
 import os
+import signal
 import threading
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose  # noqa: E402
+from visualization_msgs.msg import MarkerArray  # noqa: E402
 
 from factor_tracker_ros.tracker_node import TrackerNode  # noqa: E402
 
@@ -54,11 +56,12 @@ class Scene(Node):
         super().__init__("scene")
         self.tf = TransformBroadcaster(self)
         self.pub = self.create_publisher(Detection3DArray, "detections", 10)
-        self.tracks, self.smoothed, self.jumps, self.diagnostics = [], [], [], []
+        self.tracks, self.smoothed, self.jumps, self.diagnostics, self.markers = [], [], [], [], []
         self.create_subscription(ObjectWithCovarianceArray, "tracks", self.tracks.append, 10)
         self.create_subscription(ObjectWithCovarianceArray, "tracks/smoothed", self.smoothed.append, 10)
         self.create_subscription(TransformStamped, "tracks/pose_jump", self.jumps.append, 10)
         self.create_subscription(DiagnosticArray, "/diagnostics", self.diagnostics.append, 10)
+        self.create_subscription(MarkerArray, "tracks/markers", self.markers.append, 10)
         self.t0 = self.get_clock().now()
 
     def step(self, publish_detections, map_x=0.0):
@@ -97,11 +100,12 @@ class Scene(Node):
         return {(s.level, s.message) for a in self.diagnostics for s in a.status}
 
 
-def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None):
+def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None,
+              frozen=None):
     """Runs the node for `scans` scans (10 Hz) and returns the scene with the
     messages it received. From scan `jump_at` on the localization is off by
     `JUMP_M`; the scans in `silent` are not published; at scan `crash_at` the
-    engine process is killed."""
+    engine process is killed; it is stopped during the scans `frozen`."""
     if not Path(CLI).exists():
         if REQUIRED:
             pytest.fail(f"factor-tracker not built at {CLI}")
@@ -130,6 +134,8 @@ def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0)
             scene.step(phase == 4 and scan not in silent, map_x)
             if scan == crash_at and phase == 0:
                 tracker.engine.kill()
+            if frozen and phase == 0 and scan in (frozen.start, frozen.stop):
+                tracker.engine.send_signal(signal.SIGSTOP if scan == frozen.start else signal.SIGCONT)
         time.sleep(1.2)  # the last scans and one more /diagnostics
         for executor in executors:
             executor.shutdown()
@@ -161,6 +167,7 @@ def test_tracks_are_in_odom_with_velocity():
     seen = set().union(*(ids(m) for m in scene.tracks[len(scene.tracks) // 2:]))
     assert len(seen) == 2, seen
     assert not scene.jumps
+    assert len(scene.markers) > 30
 
 
 def test_smoothed_tracks_are_published_late_with_the_same_ids():
@@ -210,3 +217,16 @@ def test_a_crashed_engine_is_restarted_with_new_ids():
     assert len(after) == 2 and not before & after, (before, after)
     errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
     assert any("engine" in m for m in errors), scene.messages()
+
+
+def test_a_slow_engine_costs_scans_but_the_tracks_catch_up():
+    # Stopped for 0.8 s: at most 2 scans wait in the engine and 1 in the node.
+    scene = run_scene(frozen=range(21, 29))
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    assert 32 <= len(scene.tracks) <= 37, len(scene.tracks)
+    stamps = [m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec for m in scene.tracks]
+    assert stamps == sorted(stamps)
+    last_scan = scene.t0.nanoseconds * 1e-9 + 3.98
+    assert abs(stamps[-1] - last_scan) < 0.15
+    warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
+    assert any("scans skipped" in m for m in warnings) and any("late" in m for m in warnings), scene.messages()

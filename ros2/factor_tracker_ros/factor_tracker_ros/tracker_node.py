@@ -29,6 +29,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from collections import deque
 
 import rclpy
@@ -38,6 +39,7 @@ from geometry_msgs.msg import Point, TransformStamped
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.serialization import deserialize_message
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
@@ -110,7 +112,9 @@ class TrackerNode(Node):
         self.markers_pub = self.create_publisher(MarkerArray, "tracks/markers", 10)
         self.jump_pub = self.create_publisher(TransformStamped, "tracks/pose_jump", 10)
         self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
-        self.create_subscription(Detection3DArray, "detections", self.on_message, 10)
+        # Short, so that old arrays do not pile up unseen before `on_message`.
+        # Raw, so that the arrays skipped under overload are not decoded.
+        self.create_subscription(Detection3DArray, "detections", self.on_message, 3, raw=True)
 
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
@@ -118,12 +122,14 @@ class TrackerNode(Node):
         self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
         self.sequence = 0
         self.last_marker_ids = set()
+        self.last_markers_time = float("-inf")
         self.ids = convert.IdRemapper()
         self.engine_lock = threading.Lock()
         self.shutting_down = False
         self.engine_failures = 0
         self.restart_at = None
         self.health = convert.HealthSummary()
+        self.backlog = convert.Backlog(p("max_backlog", 2).value)
         self.last_message_time = None
         self.start_time = self.get_clock().now()
         self.start_engine()
@@ -149,22 +155,35 @@ class TrackerNode(Node):
         self.restart_at = None
         self.ids.engine_restarted()
         self.health.clear()
+        self.backlog.clear()
         self.start_engine()
 
     def engine_running(self):
         with self.engine_lock:
             return self.engine.poll() is None
 
-    def on_message(self, msg):
+    def on_message(self, msg, info):
         self.last_message_time = self.get_clock().now()
-        self.queue.append(msg)
+        # When it reached this process, which is earlier if the node is busy.
+        waited = max(time.time() - info["received_timestamp"] * 1e-9, 0.0) if info["received_timestamp"] else 0.0
+        self.queue.append((msg, time.monotonic() - waited))
+        self.drain_queue()
 
     def drain_queue(self):
         """Processes queued arrays in arrival order while their transform is
         available; drops the oldest once it has waited longer than
-        `tf_timeout`."""
+        `tf_timeout`. While the engine or this node is behind, only the
+        newest array waits; the older ones are skipped."""
         while self.queue:
-            msg = self.queue[0]
+            if self.backlog.busy(time.monotonic()):
+                self.backlog.skip(len(self.queue) - 1)
+                while len(self.queue) > 1:
+                    self.queue.popleft()
+                return
+            msg, received = self.queue[0]
+            if isinstance(msg, bytes):
+                msg = deserialize_message(msg, Detection3DArray)
+                self.queue[0] = (msg, received)
             transform = self.lookup(msg)
             if transform is None:
                 waited = self.get_clock().now() - Time.from_msg(msg.header.stamp)
@@ -176,7 +195,7 @@ class TrackerNode(Node):
                     f"within {self.tf_timeout.nanoseconds * 1e-9:.2f} s", throttle_duration_sec=2.0)
                 continue
             self.queue.popleft()
-            self.on_detections(msg, *transform)
+            self.on_detections(msg, received, *transform)
 
     def lookup(self, msg):
         """(rotation, translation) from the array's frame to the tracking
@@ -191,7 +210,7 @@ class TrackerNode(Node):
         q, t = tf.transform.rotation, tf.transform.translation
         return convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z]
 
-    def on_detections(self, msg, rotation, translation):
+    def on_detections(self, msg, received, rotation, translation):
         detections, landmarks = [], []
         for detection in msg.detections:
             best = max(detection.results, key=lambda r: r.hypothesis.score, default=None)
@@ -225,6 +244,7 @@ class TrackerNode(Node):
                                           # Unknown when the detector already uses the tracking frame.
                                           None if msg.header.frame_id == self.tracking_frame
                                           else (rotation, translation))
+        self.backlog.sent(stamp_to_ns(msg.header.stamp), received, time.monotonic())
         try:
             with self.engine_lock:
                 self.engine.stdin.write(line + "\n")
@@ -233,29 +253,35 @@ class TrackerNode(Node):
             self.get_logger().error("engine process is not running; detections dropped",
                                     throttle_duration_sec=2.0)
 
+    def handle_output(self, line):
+        record = convert.parse_output(line)
+        if record is None:
+            return
+        if record.get("type") == "health":
+            self.health.add(record)
+            return
+        frame = convert.tracks_from_record(record, self.include_tentative)
+        if frame is None:
+            return
+        for track in frame["tracks"]:
+            track["id"] = self.ids(track["id"])
+        if frame["smoothed"]:
+            if self.smoothed_pub is not None:
+                self.smoothed_pub.publish(self.tracks_message(frame))
+        else:
+            self.engine_failures = 0
+            if frame["health"] is not None:
+                self.health.add(frame["health"])
+            if frame["pose_jump_shift"] is not None:
+                self.jump_pub.publish(self.jump_message(frame))
+            self.publish(frame)
+            self.backlog.published(frame["timestamp_ns"], time.monotonic())
+
     def read_engine(self, engine):
         for line in engine.stdout:
-            record = convert.parse_output(line)
-            if record is None:
-                continue
-            if record.get("type") == "health":
-                self.health.add(record)
-                continue
-            frame = convert.tracks_from_record(record, self.include_tentative)
-            if frame is None:
-                continue
-            for track in frame["tracks"]:
-                track["id"] = self.ids(track["id"])
-            if frame["smoothed"]:
-                if self.smoothed_pub is not None:
-                    self.smoothed_pub.publish(self.tracks_message(frame))
-            else:
-                self.engine_failures = 0
-                if frame["health"] is not None:
-                    self.health.add(frame["health"])
-                if frame["pose_jump_shift"] is not None:
-                    self.jump_pub.publish(self.jump_message(frame))
-                self.publish(frame)
+            self.backlog.output(True, time.monotonic())
+            self.handle_output(line)
+            self.backlog.output(False, time.monotonic())
         code = engine.wait()
         if self.shutting_down:
             return
@@ -270,6 +296,8 @@ class TrackerNode(Node):
 
     def publish_diagnostics(self):
         health, problems = self.health.take()
+        overload, delay_values = self.backlog.take()
+        problems.extend(overload)
         if not self.engine_running():
             problems.append((convert.DIAGNOSTIC_ERROR, "engine process not running"
                              + (", restarting" if self.restart_engine else "")))
@@ -281,7 +309,7 @@ class TrackerNode(Node):
         level, message, values = convert.diagnostic_status(health, problems)
         status = DiagnosticStatus(level=bytes([level]), name=f"{self.get_name()}: tracking",
                                   message=message, hardware_id=self.hardware_id,
-                                  values=[KeyValue(key=k, value=v) for k, v in values])
+                                  values=[KeyValue(key=k, value=v) for k, v in values + delay_values])
         array = DiagnosticArray(status=[status])
         array.header.stamp = now.to_msg()
         self.diagnostics_pub.publish(array)
@@ -318,6 +346,16 @@ class TrackerNode(Node):
 
     def publish(self, frame):
         array = self.tracks_message(frame)
+        self.tracks_pub.publish(array)
+        # Markers cost more than all the rest: only for someone who looks at
+        # them, and once per second while behind.
+        now = time.monotonic()
+        if self.markers_pub.get_subscription_count() and (
+                not self.backlog.behind() or now - self.last_markers_time >= 1.0):
+            self.last_markers_time = now
+            self.publish_markers(frame, array)
+
+    def publish_markers(self, frame, array):
         markers = MarkerArray()
         ids = set()
         for obj, track in zip(array.objects, frame["tracks"]):
@@ -330,7 +368,6 @@ class TrackerNode(Node):
                 marker = Marker(header=array.header, ns=ns, id=stale, action=Marker.DELETE)
                 markers.markers.append(marker)
         self.last_marker_ids = ids
-        self.tracks_pub.publish(array)
         self.markers_pub.publish(markers)
 
     @staticmethod

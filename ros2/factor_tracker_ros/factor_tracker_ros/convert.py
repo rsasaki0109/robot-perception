@@ -7,6 +7,7 @@ Matrices are plain nested lists or flat row-major lists.
 import json
 import math
 import threading
+from collections import deque
 
 SCHEMA_VERSION = 1
 LIDAR_SENSOR_ID = 1
@@ -251,6 +252,86 @@ class HealthSummary:
             health, problems = self.pending or self.latest, self.problems
             self.pending, self.problems = None, []
             return health, problems
+
+
+class Backlog:
+    """Scans sent to the engine whose tracks are not published yet, so that
+    the node can skip scans instead of falling ever further behind.
+
+    Times are seconds of any steady clock.
+    """
+
+    # When the engine writes nothing for this long, it rejected the scans.
+    NO_OUTPUT_S = 1.0
+    LATE_S = 0.5
+
+    def __init__(self, limit):
+        self.limit = limit  # 0: never busy
+        self.lock = threading.Lock()
+        self.scans = deque()
+        self.progress = float("-inf")
+        self.reading = False
+        self.skipped, self.worst_delay = 0, None
+
+    def clear(self):
+        """The engine was restarted."""
+        with self.lock:
+            self.scans.clear()
+
+    def sent(self, stamp_ns, received, now):
+        """A scan stamped `stamp_ns`, received at `received`, goes to the engine."""
+        with self.lock:
+            if not self.scans:
+                self.progress = now
+            self.scans.append((stamp_ns, received))
+
+    def output(self, reading, now):
+        """The node starts (`reading`) or has finished handling one line of
+        engine output; meanwhile a silent engine means nothing."""
+        with self.lock:
+            self.reading, self.progress = reading, now
+
+    def published(self, stamp_ns, now):
+        """The tracks of the scan are out; so are those of all scans before
+        it, or they were rejected."""
+        with self.lock:
+            if all(stamp != stamp_ns for stamp, _ in self.scans):
+                return
+            while True:
+                stamp, received = self.scans.popleft()
+                if stamp == stamp_ns:
+                    break
+            self.worst_delay = max(self.worst_delay or 0.0, now - received)
+
+    def busy(self, now):
+        """Whether to wait before sending another scan."""
+        with self.lock:
+            if self.scans and not self.reading and now - self.progress > self.NO_OUTPUT_S:
+                self.scans.clear()
+            return 0 < self.limit <= len(self.scans)
+
+    def behind(self):
+        """Whether more scans wait after the one being published."""
+        with self.lock:
+            return len(self.scans) > 1
+
+    def skip(self, count):
+        with self.lock:
+            self.skipped += count
+
+    def take(self):
+        """(problems, values) for `diagnostic_status` since the last call."""
+        with self.lock:
+            skipped, delay = self.skipped, self.worst_delay
+            self.skipped, self.worst_delay = 0, None
+        problems, values = [], []
+        if skipped:
+            problems.append((DIAGNOSTIC_WARN, f"overloaded: {skipped} scans skipped"))
+        if delay is not None:
+            values.append(("processing_delay_ms", f"{delay * 1e3:.1f}"))
+            if delay > self.LATE_S:
+                problems.append((DIAGNOSTIC_WARN, f"tracks published {delay:.1f} s late"))
+        return problems, values
 
 
 def merge_health(before, after):
