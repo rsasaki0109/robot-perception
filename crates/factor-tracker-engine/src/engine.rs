@@ -741,7 +741,7 @@ impl CameraAssistedLidarEngine {
 
     /// The turn around the sensor at `origin` that brings the recently seen
     /// tracks back onto the detections, if the ego heading is off
-    /// ([`crate::heading`]).
+    /// (see the `heading` module).
     fn heading_shift(
         &self,
         batch: &LidarBatch,
