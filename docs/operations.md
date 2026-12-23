@@ -678,6 +678,14 @@ are relative to the robot:
 | ... HOTA / IDF1 | 0.688 / 0.810 | 0.691 / 0.815 | 0.692 / 0.815 |
 | 18 unlabelled segments: tracks created | 1061 | 967 | 958 |
 
+Checked once on 45 abrupt starts and ends of turns that were not used for the
+rule (11 scans each, drawn at random from the 143 in 108 min of CODa poses): in
+34 of them the heading was more than 3 degrees off. Compared with tracking with
+the heading corrected from the point clouds, 244 of 6163 detections changed id
+without the rule and 47 with it. 26 turns got better, none worse. There are no
+labels for these scans, so this counts agreement with that reference, not
+correct ids.
+
 - The rule was chosen on these recordings; nearby settings give 467-480 ID
   switches. GrandTour, whose poses have no such errors, does not change.
 - About one correction in ten was made without a real error of 1 degree.
