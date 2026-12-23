@@ -82,12 +82,25 @@ impl TrackLifecycle {
         }
     }
 
+    /// [`Self::advance_blind`] for a tracker that saw all the time.
+    pub(crate) fn advance(&mut self, now: Timestamp, config: &TrackerConfig) -> bool {
+        self.advance_blind(now, 0, config)
+    }
+
     /// Advances time to `now`, applying every time-based transition that has
     /// become due. Returns `true` when the track has reached `Deleted`.
     ///
     /// Transitions are applied repeatedly so that a single large time jump can
     /// carry a track through `Confirmed -> Lost -> Deleted`.
-    pub(crate) fn advance(&mut self, now: Timestamp, config: &TrackerConfig) -> bool {
+    ///
+    /// `blind_ns` of the time since the last observation nothing at all was
+    /// seen; it does not count toward the deletion of a lost track.
+    pub(crate) fn advance_blind(
+        &mut self,
+        now: Timestamp,
+        blind_ns: i64,
+        config: &TrackerConfig,
+    ) -> bool {
         loop {
             let reference = self.last_observation_timestamp.unwrap_or(self.created_at);
             let age_ns = now
@@ -111,7 +124,7 @@ impl TrackLifecycle {
                     }
                 }
                 TrackLifecycleState::Lost => {
-                    if age_ns > config.lost_to_delete_ns {
+                    if age_ns.saturating_sub(blind_ns) > config.lost_to_delete_ns {
                         self.state = TrackLifecycleState::Deleted;
                     }
                 }
@@ -205,6 +218,16 @@ mod tests {
         assert_eq!(life.state(), TrackLifecycleState::Lost);
         assert!(life.advance(ts(600), &config()));
         assert_eq!(life.state(), TrackLifecycleState::Deleted);
+    }
+
+    #[test]
+    fn blind_time_only_delays_the_deletion() {
+        let mut life = TrackLifecycle::new(ts(0));
+        life.register_observation(ts(0), &config());
+        life.register_observation(ts(1), &config());
+        assert!(!life.advance_blind(ts(900), 400, &config()));
+        assert_eq!(life.state(), TrackLifecycleState::Lost);
+        assert!(life.advance_blind(ts(902), 400, &config()));
     }
 
     #[test]

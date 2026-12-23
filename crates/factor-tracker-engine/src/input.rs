@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use factor_tracker_core::{BBox2D, ClassLabel, FrameId, SensorId, Timestamp};
+use factor_tracker_core::{BBox2D, ClassLabel, FrameId, RigidTransform3D, SensorId, Timestamp};
 use nalgebra::{Matrix3, Vector2, Vector3};
 
 use crate::geometry::Box3DShape;
@@ -52,6 +52,11 @@ pub struct LidarBatch {
     /// for ego-pose correction (`EngineConfig::pose_correction`), never
     /// tracked. Send the reliable ones: near the sensor, high score.
     pub landmarks: Vec<Vector3<f64>>,
+    /// Pose of the sensor in the tracking frame, for a caller that has
+    /// already placed the detections in the tracking frame with it. It only
+    /// tells the engine about jumps and freezes of the pose
+    /// ([`crate::pose_jump`]); no position is transformed with it.
+    pub sensor_pose: Option<RigidTransform3D>,
 }
 
 /// A single 2D camera detection.

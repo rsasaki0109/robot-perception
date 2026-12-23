@@ -134,3 +134,24 @@ def test_doubtful_ids_are_marked():
     assert [t["id_change_probability"] for t in tracks] == [None, 0.3]
     assert [convert.track_label(t["id"], t["id_change_probability"]) for t in tracks] == ["1", "2?"]
     assert convert.track_label(3, 0.05) == "3"
+
+
+def test_sensor_pose_is_sent_as_a_matrix():
+    rotation = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    record = json.loads(convert.lidar_batch_record([], "map", 1, 0, 0, sensor_pose=(rotation, [1.0, 2.0, 3.0])))
+    assert record["sensor_pose"] == [0, -1, 0, 1, 1, 0, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1]
+    assert "sensor_pose" not in json.loads(convert.lidar_batch_record([], "map", 1, 0, 0))
+
+
+def test_matrix_to_quaternion_inverts_quaternion_to_matrix():
+    for q in [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)), (0.5, -0.5, 0.5, 0.5),
+              (0.1, 0.2, -0.3, math.sqrt(1 - 0.14))]:
+        r = convert.quaternion_to_matrix(*q)
+        m = [v for row in r for v in (*row, 0.0)] + [0.0, 0.0, 0.0, 1.0]
+        assert close(convert.matrix_to_quaternion(m), q, 1e-9)
+
+
+def test_pose_jump_shift_is_passed_on():
+    record = {"type": "lidar_frame", "timestamp_ns": 5, "tracks": []}
+    assert convert.tracks_from_record(record)["pose_jump_shift"] is None
+    assert convert.tracks_from_record({**record, "pose_jump_shift": [1.0] * 16})["pose_jump_shift"] == [1.0] * 16

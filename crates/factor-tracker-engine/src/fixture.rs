@@ -233,6 +233,7 @@ pub fn generate(seed: u64) -> EngineResult<FixtureData> {
             frame_id: "velodyne".to_string(),
             detections: lidar_detections,
             landmarks: Vec::new(),
+            sensor_pose: None,
         });
         inputs.push(EngineInputRecord::Camera {
             schema_version: ENGINE_SCHEMA_VERSION,

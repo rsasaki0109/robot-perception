@@ -614,6 +614,7 @@ pub fn prepare_sequence(
                     })
                     .collect(),
                 landmarks: Vec::new(),
+                sensor_pose: None,
             });
         }
 
@@ -754,6 +755,7 @@ pub fn lidar_batch(
         frame_id: FrameId::new("velodyne"),
         detections,
         landmarks: Vec::new(),
+        sensor_pose: None,
     })
 }
 

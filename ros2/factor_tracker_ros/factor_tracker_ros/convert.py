@@ -66,7 +66,8 @@ def parse_class_map(entries):
     return out
 
 
-def lidar_batch_record(detections, frame_id, sequence, event_time_ns, arrival_time_ns, landmarks=()):
+def lidar_batch_record(detections, frame_id, sequence, event_time_ns, arrival_time_ns, landmarks=(),
+                       sensor_pose=None):
     """One `lidar_batch` input line.
 
     `detections` holds dicts with `position` (3 floats, already in
@@ -96,6 +97,9 @@ def lidar_batch_record(detections, frame_id, sequence, event_time_ns, arrival_ti
     }
     if landmarks:
         batch["landmarks"] = [{"position": list(p)} for p in landmarks]
+    if sensor_pose is not None:
+        rotation, translation = sensor_pose
+        batch["sensor_pose"] = [v for row, t in zip(rotation, translation) for v in (*row, t)] + [0.0, 0.0, 0.0, 1.0]
     return json.dumps(batch)
 
 
@@ -146,6 +150,8 @@ def tracks_from_record(record, include_tentative=False):
     `smoothed` is true for a frame
     re-estimated with later scans (engine --smooth-lag), which arrives that
     many scans late; `health` is the frame's pipeline health (or None).
+    `pose_jump_shift` is the row-major 4x4 transform the tracks were moved by
+    because the ego pose jumped at this scan (or None).
     """
     if record.get("type") != "lidar_frame":
         return None
@@ -172,7 +178,17 @@ def tracks_from_record(record, include_tentative=False):
             }
         )
     return {"timestamp_ns": record["timestamp_ns"], "tracks": tracks,
-            "smoothed": record.get("smoothed", False), "health": record.get("health")}
+            "smoothed": record.get("smoothed", False), "health": record.get("health"),
+            "pose_jump_shift": record.get("pose_jump_shift")}
+
+
+def matrix_to_quaternion(m):
+    """(x, y, z, w) of the rotation in the upper left of a row-major 4x4."""
+    w = 0.5 * math.sqrt(max(1.0 + m[0] + m[5] + m[10], 0.0))
+    x = 0.5 * math.copysign(math.sqrt(max(1.0 + m[0] - m[5] - m[10], 0.0)), m[9] - m[6])
+    y = 0.5 * math.copysign(math.sqrt(max(1.0 - m[0] + m[5] - m[10], 0.0)), m[2] - m[8])
+    z = 0.5 * math.copysign(math.sqrt(max(1.0 - m[0] - m[5] + m[10], 0.0)), m[4] - m[1])
+    return x, y, z, w
 
 
 ID_CHANGE_WARNING = 0.1

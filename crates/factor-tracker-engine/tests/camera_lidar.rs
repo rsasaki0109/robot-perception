@@ -707,6 +707,7 @@ fn jittered_scans(pose_correction: bool) -> Vec<Vec<f64>> {
             frame_id: "velodyne".into(),
             detections: vec![lidar_detection(Vector3::new(8.0, 2.0, 0.0), Some(2))],
             landmarks: landmarks.clone(),
+            sensor_pose: None,
         };
         engine.ingest(EngineBatch::Lidar(batch), t);
     }
@@ -932,6 +933,46 @@ mod operations {
         let (left, _) = pose_jump_frames(false, true);
         assert!(left.iter().all(|f| f.pose_jump_shift.is_none()));
         assert_ne!(ids(&left[19]), ids(left.last().unwrap()));
+    }
+
+    /// A caller such as the ROS 2 node places the detections itself and only
+    /// tells the pose it used.
+    #[test]
+    fn tracks_follow_a_jump_of_a_given_sensor_pose() {
+        use factor_tracker_engine::io::EngineInputRecord;
+        let run = |tell_pose: bool| {
+            let mut engine = engine();
+            for k in 0..40i64 {
+                let x = 0.1 * k as f64 + if k >= 20 { 3.0 } else { 0.0 };
+                let detections: Vec<_> = [(8.0 - 0.1 * k as f64, 3.0), (8.0, -3.0)]
+                    .map(|(px, y)| {
+                        serde_json::json!({"position": [x + px, y, 0.0], "score": 0.9,
+                            "covariance": [0.02, 0, 0, 0, 0.02, 0, 0, 0, 0.02]})
+                    })
+                    .into();
+                let mut record = serde_json::json!({"type": "lidar_batch", "schema_version": 1,
+                    "sensor_id": 1, "sequence": k, "event_time_ns": k * 100_000_000,
+                    "arrival_time_ns": k * 100_000_000, "frame_id": "velodyne", "detections": detections});
+                if tell_pose {
+                    record["sensor_pose"] =
+                        serde_json::json!([1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+                }
+                let record: EngineInputRecord = serde_json::from_value(record).unwrap();
+                let (batch, arrival) = record.into_batch().unwrap();
+                engine.ingest(batch, arrival);
+                engine.poll(arrival).unwrap();
+            }
+            engine.take_lidar_frames()
+        };
+        let frames = run(true);
+        assert_eq!(frames.len(), 40);
+        assert_eq!(ids(&frames[19]), ids(&frames[39]));
+        let shift = frames[20].pose_jump_shift.as_ref().unwrap();
+        assert!((shift[3] - 3.0).abs() < 1e-9);
+        let health = frames[20].health.as_ref().unwrap();
+        assert!(health.faults.contains(&"pose_jump".to_string()));
+        let frames = run(false);
+        assert_ne!(ids(&frames[19]), ids(&frames[39]));
     }
 
     /// A pose that jitters is always far from its extrapolation, but the

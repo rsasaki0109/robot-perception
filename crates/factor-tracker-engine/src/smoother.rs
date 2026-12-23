@@ -190,6 +190,7 @@ mod tests {
                     velocity: None,
                 }],
                 landmarks: Vec::new(),
+                sensor_pose: None,
             };
             engine.ingest(EngineBatch::Lidar(batch), t);
         }

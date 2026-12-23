@@ -114,8 +114,8 @@ each group.
   windows) showed that partial failures went unnoticed; the health now finds
   all but a detector blind on one side (5 of 8). Tracks
   now follow ego-pose jumps (97-99 % of the ids kept, 1-35 % before) and
-  survive a single wrong time stamp. Next: keep the ids through 2 s without
-  data, which still loses all of them.
+  survive a single wrong time stamp, and most ids survive an outage (77 % in
+  crowds and 93 % elsewhere after 2 s, none before).
 - Fixed-lag smoothing (`--smooth-lag`, ROS 2 `tracks/smoothed`): at 0.5 s
   the velocity error drops by 23-29 % and HOTA rises (CODa held-out 0.777 ->
   0.782). Next: smoothing on top of `--fgo-lag`.

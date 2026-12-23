@@ -84,6 +84,8 @@ pub struct TrackerOverrides {
     pub confirmed_to_lost_ms: Option<i64>,
     /// Lost-to-delete time (ms).
     pub lost_to_delete_ms: Option<i64>,
+    /// Outage time (ms) that does not count toward it.
+    pub outage_hold_ms: Option<i64>,
     /// Report only tracks observed within this long (ms).
     pub report_coast_ms: Option<i64>,
     /// Weight of the newest detection in a track's confidence.
@@ -356,6 +358,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.lost_to_delete_ms {
         config.tracker.common.lost_to_delete_ns = value * 1_000_000;
+    }
+    if let Some(value) = overrides.outage_hold_ms {
+        config.tracker.outage_hold_ns = value * 1_000_000;
     }
     if overrides.reacquire {
         let mut reacquisition = factor_tracker_core::ReacquisitionConfig::default();

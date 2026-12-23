@@ -20,7 +20,9 @@ Each fault starts at scan --start and lasts --scans scans (the ones marked
 - recovery: scans after the end of the fault until F1 stays within 0.05 of
   the undisturbed run for 3 scans;
 - ids: of the people tracked before the fault and labelled 1 s after it, the
-  share with the same track id, against the undisturbed run.
+  share with the same track id, against the undisturbed run;
+- wrong: of the people tracked 1 s after the fault, the share whose track id
+  belonged to someone else before it.
 """
 
 import argparse
@@ -231,6 +233,7 @@ def score(run, base, scans, permanent):
         return a, b
     (a, b), (a0, b0) = kept(run), kept(base)
     both = [g for g in a0 if g in b0]
+    owner = {i: g for g, i in a.items()}
     late = [k for k in range(end + 3, len(run)) if run[k] is not None]
     return {
         "found": bool(hits), "delay": max(hits[0] - start, 0) if hits else None,
@@ -239,6 +242,7 @@ def score(run, base, scans, permanent):
         "loss_during": float(np.mean(loss[start:end])), "loss_after": float(np.mean(loss[end:end + 30])),
         "recovery": recovery,
         "ids": [sum(a.get(g) is not None and a.get(g) == b.get(g) for g in both), sum(a0[g] == b0[g] for g in both)],
+        "wrong": [sum(owner.get(i, g) != g for g, i in b.items()), len(b)],
     }
 
 
@@ -263,7 +267,7 @@ def main():
     quiet = [r[0] for w in a.windows for r in runs["none", w] if r is not None]
     alarms = [h for h in quiet if h["status"] != "ok"]
     print(f"undisturbed: {len(alarms)} of {len(quiet)} frames not ok {sorted({c for h in alarms for c in h['faults']})}")
-    print(f"{'fault':26s} found  delay  after  F1 during / after   recovery  ids    codes")
+    print(f"{'fault':26s} found  delay  after  F1 during / after   recovery  ids   wrong  codes")
     results = {}
     for n in names:
         r = [score(runs[n, w], runs["none", w], scans, FAULTS[n][1]) for w in a.windows]
@@ -271,8 +275,9 @@ def main():
         delay = [x["delay"] for x in r if x["found"]]
         recovery = [math.inf if x["recovery"] is None else x["recovery"] for x in r]
         same, possible = (sum(x["ids"][i] for x in r) for i in (0, 1))
+        wrong, tracked = (sum(x["wrong"][i] for x in r) for i in (0, 1))
         print(f"{n:26s} {sum(x['found'] for x in r)}/{len(r)}   {np.median(delay) if delay else '-':>4}   {np.mean([x['after'] for x in r]):4.0%}  "
-              f"{np.mean([x['loss_during'] for x in r]):+.2f} / {np.mean([x['loss_after'] for x in r]):+.2f}     {np.median(recovery):5.1f}     {same / max(possible, 1):4.0%}   "
+              f"{np.mean([x['loss_during'] for x in r]):+.2f} / {np.mean([x['loss_after'] for x in r]):+.2f}     {np.median(recovery):5.1f}     {same / max(possible, 1):4.0%}  {wrong / max(tracked, 1):4.0%}   "
               f"{','.join(sorted({c for x in r for c in x['codes']}))}")
     if a.json:
         a.json.write_text(json.dumps(results, indent=1))

@@ -606,6 +606,7 @@ mod tests {
                     })
                     .collect(),
                 landmarks: Vec::new(),
+                sensor_pose: None,
             }));
             frames.push(frame(t, points, Vec::new()));
             truth.push(labels(t, &objects));

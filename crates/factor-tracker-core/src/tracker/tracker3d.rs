@@ -133,6 +133,12 @@ pub struct Cartesian3DTrackerConfig {
     /// that grows with the time since its last observation. The track keeps
     /// its id and is re-initialized at the observation. `None` disables it.
     pub reacquisition: Option<ReacquisitionConfig>,
+    /// When nothing is detected for more than 0.5 s (no batches arrive, or
+    /// they are empty although at least two objects were seen before), up to
+    /// this much of that time (ns) does not count toward
+    /// `lost_to_delete_ns`: the sensor was blind, the objects did not leave.
+    /// 0 counts all time.
+    pub outage_hold_ns: i64,
     /// Upper bound on a track's horizontal speed (m/s). A track whose
     /// estimate exceeds it (usually after a wrong association) gets its
     /// velocity scaled down to the bound and its velocity covariance reset
@@ -311,6 +317,12 @@ impl ReacquisitionConfig {
 /// average ([`Track3DSnapshot::nis_average`]).
 pub const NIS_AVERAGE_WEIGHT: f64 = 0.2;
 
+/// Default of [`Cartesian3DTrackerConfig::outage_hold_ns`].
+pub const DEFAULT_OUTAGE_HOLD_NS: i64 = 3_000_000_000;
+
+/// Time without any detection after which the sensor counts as blind.
+const OUTAGE_MIN_NS: i64 = 500_000_000;
+
 impl Default for Cartesian3DTrackerConfig {
     fn default() -> Self {
         Cartesian3DTrackerConfig {
@@ -331,6 +343,7 @@ impl Default for Cartesian3DTrackerConfig {
             birth_candidate_timeout_ns: 300_000_000,
             velocity_measurement_std: None,
             reacquisition: None,
+            outage_hold_ns: DEFAULT_OUTAGE_HOLD_NS,
             max_speed_mps: None,
             measurement_noise_scale: NoiseScale::ONE,
             adaptive_noise: None,
@@ -410,6 +423,11 @@ impl Cartesian3DTrackerConfig {
         if matches!(self.recent_track_window_ns, Some(window) if window <= 0) {
             return Err(InputError::InvalidConfig {
                 reason: "recent_track_window_ns must be > 0",
+            });
+        }
+        if self.outage_hold_ns < 0 {
+            return Err(InputError::InvalidConfig {
+                reason: "outage_hold_ns must be >= 0",
             });
         }
         if let Some(reacquisition) = &self.reacquisition {
@@ -600,6 +618,8 @@ struct Track3D {
     last_observed_position: Vector3<f64>,
     /// How likely the track recently changed the person.
     identity_risk: IdentityRisk,
+    /// The tracker's `blind_ns` at the most recent observation.
+    blind_at_observation: i64,
 }
 
 /// A suppressed birth that may turn out to be a real neighbour.
@@ -704,6 +724,13 @@ pub struct Cartesian3DTracker {
     tracks: Vec<Track3D>,
     next_track_id: u64,
     last_time: Option<Timestamp>,
+    /// Time and number of detections of the last batch that had any.
+    last_detections: Option<(Timestamp, usize)>,
+    /// Batches without detections since then.
+    empty_batches: bool,
+    /// Total time (ns) of the outages that are over, each up to
+    /// `outage_hold_ns`.
+    blind_ns: i64,
     last_sequence: BTreeMap<SensorId, u64>,
     birth_candidates: Vec<BirthCandidate>,
     /// Tracks removed after a filter failure, not yet reported.
@@ -722,6 +749,9 @@ impl Cartesian3DTracker {
             tracks: Vec::new(),
             next_track_id: 1,
             last_time: None,
+            last_detections: None,
+            empty_batches: false,
+            blind_ns: 0,
             last_sequence: BTreeMap::new(),
             birth_candidates: Vec::new(),
             failed_since_report: Vec::new(),
@@ -768,6 +798,9 @@ impl Cartesian3DTracker {
     pub fn reset(&mut self) {
         self.tracks.clear();
         self.last_time = None;
+        self.last_detections = None;
+        self.empty_batches = false;
+        self.blind_ns = 0;
         self.last_sequence.clear();
         self.birth_candidates.clear();
         self.failed_since_report.clear();
@@ -988,7 +1021,15 @@ impl Cartesian3DTracker {
             &scaled
         };
         let mut adaptation_nis = Vec::new();
+        let outage_ns = self.outage_ns(batch.timestamp);
         self.predict_to_inner(batch.timestamp)?;
+        if batch.observations.is_empty() {
+            self.empty_batches = true;
+        } else {
+            self.blind_ns += outage_ns;
+            self.last_detections = Some((batch.timestamp, batch.observations.len()));
+            self.empty_batches = false;
+        }
         for track in &mut self.tracks {
             track.updated_this_batch = false;
         }
@@ -1634,6 +1675,7 @@ impl Cartesian3DTracker {
         track.last_update_sensor = Some(batch.sensor_id);
         track.last_observed_position = observation.position;
         track.updated_this_batch = true;
+        track.blind_at_observation = self.blind_ns;
         record_sensor(
             &mut track.contributing_sensors,
             batch.sensor_id,
@@ -1699,8 +1741,23 @@ impl Cartesian3DTracker {
             nis_average: None,
             last_observed_position: observation.position,
             identity_risk: IdentityRisk::default(),
+            blind_at_observation: self.blind_ns,
         });
         Ok(id)
+    }
+
+    /// How long (ns, up to `outage_hold_ns`) nothing has been detected at
+    /// `now`; 0 while that is no outage.
+    fn outage_ns(&self, now: Timestamp) -> i64 {
+        let Some((last, count)) = self.last_detections else {
+            return 0;
+        };
+        let gap = now.as_nanos().saturating_sub(last.as_nanos());
+        // One person who is no longer detected has probably left.
+        if gap <= OUTAGE_MIN_NS || (self.empty_batches && count < 2) {
+            return 0;
+        }
+        gap.min(self.config.outage_hold_ns)
     }
 
     fn predict_to_inner(&mut self, timestamp: Timestamp) -> Result<(), TrackerError> {
@@ -1715,8 +1772,11 @@ impl Cartesian3DTracker {
         }
 
         let common = self.config.common.clone();
-        self.tracks
-            .retain_mut(|track| !track.lifecycle.advance(timestamp, &common));
+        let blind_ns = self.blind_ns + self.outage_ns(timestamp);
+        self.tracks.retain_mut(|track| {
+            let blind = blind_ns - track.blind_at_observation;
+            !track.lifecycle.advance_blind(timestamp, blind, &common)
+        });
 
         let q = self.config.accel_spectral_density;
         let mut failed = Vec::new();
@@ -2225,7 +2285,11 @@ mod tests {
 
     #[test]
     fn lost_then_deleted_by_time() {
-        let mut tracker = Cartesian3DTracker::new(config()).unwrap();
+        let config = Cartesian3DTrackerConfig {
+            outage_hold_ns: 0,
+            ..config()
+        };
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
         tracker
             .process_batch(&batch(1, 0, 0, vec![observation(0.0, 0.0, 0.0)]))
             .unwrap();
@@ -2309,6 +2373,59 @@ mod tests {
             .process_batch_reported(&batch(1, sequence, t, vec![small(reappear.0, reappear.1)]))
             .unwrap();
         (snapshots.iter().map(|s| s.track_id).collect(), report)
+    }
+
+    /// Two people 5 m apart, seen every 0.1 s until 1 s; then `gap_s` during
+    /// which `during` says what the batches hold (`None`: there are none);
+    /// then both are back. Returns whether the first keeps its id.
+    fn id_survives(hold_ns: i64, gap_s: f64, during: Option<&[f64]>, before: &[f64]) -> bool {
+        let mut config = people_config(None);
+        config.common.lost_to_delete_ns = 2_000_000_000;
+        config.outage_hold_ns = hold_ns;
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
+        let mut sequence = 0;
+        let mut step = |tracker: &mut Cartesian3DTracker, t: f64, xs: &[f64]| {
+            sequence += 1;
+            let batch = ObservationBatch3D {
+                sensor_id: SensorId::new(1),
+                sequence,
+                timestamp: Timestamp::from_nanos((t * 1e9).round() as i64),
+                frame_id: FrameId::new("world"),
+                observations: xs.iter().map(|&x| small(x, 0.0)).collect(),
+            };
+            tracker.process_batch(&batch).unwrap()
+        };
+        let mut id = None;
+        for k in 0..=10 {
+            let snapshots = step(&mut tracker, 0.1 * f64::from(k), before);
+            id = snapshots.iter().map(|s| s.track_id).min();
+        }
+        if let Some(xs) = during {
+            for k in 1..(gap_s * 10.0).round() as i32 {
+                step(&mut tracker, 1.0 + 0.1 * f64::from(k), xs);
+            }
+        }
+        step(&mut tracker, 1.0 + gap_s, before)
+            .iter()
+            .any(|s| Some(s.track_id) == id && s.updated_in_last_batch)
+    }
+
+    #[test]
+    fn ids_survive_an_outage() {
+        const HOLD: i64 = 3_000_000_000;
+        let two = [0.0, 5.0];
+        for during in [None, Some(&[][..])] {
+            assert!(id_survives(HOLD, 1.9, during, &two));
+            assert!(id_survives(HOLD, 4.8, during, &two));
+            assert!(!id_survives(HOLD, 5.2, during, &two));
+            assert!(!id_survives(0, 2.2, during, &two), "without the hold");
+        }
+        // The other person is still seen: this one has really gone.
+        assert!(!id_survives(HOLD, 2.2, Some(&[5.0]), &two));
+        // A single person who is no longer detected has probably left, but
+        // not when there are no batches at all.
+        assert!(!id_survives(HOLD, 2.2, Some(&[]), &[0.0]));
+        assert!(id_survives(HOLD, 2.2, None, &[0.0]));
     }
 
     #[test]
