@@ -131,6 +131,35 @@ What to take from it:
 - When no scans arrive at all, only `--input-timeout-ms` (below) can tell while
   it lasts.
 
+### How often does it report without a fault?
+
+Measured on CODa recordings that nobody disturbed, away from the windows above
+and from the detector's training scans (18 segments of 25 s, sequences 3, 4, 9,
+13 and 20, 10 Hz, unlabelled). Reports of the same fault within 1 s count once:
+
+| | minutes | `unmatched_detections`, before / now | `tracks_missed`, before / now | other faults |
+| --- | --- | --- | --- | --- |
+| 12 segments used to choose the rule | 5 | 8 / 2 | 1 / 0 | 0 |
+| 6 segments drawn at random, evaluated once | 2.5 | 9 / 1 | 4 / 5 | 0 |
+
+- `unmatched_detections` used to need 20 % of the detections in 5 scans. With
+  few people in view, a group that walks in exceeds that until its tracks are
+  established. The price of waiting 7 scans: noisy positions and false
+  detections are reported about 0.5 s later, and position noise of 0.3 m, found
+  in 6 of 18 cases before, is hardly found any more (1 of 18).
+- The `tracks_missed` reports (5, in 4 segments) come with visible problems in
+  the recording: in one the ego heading lags about 7 degrees behind when the
+  robot starts to turn, and most people get new ids; in the others the detector
+  misses about half of the people for a while. Judged from the detections
+  and poses, as there are no labels.
+- 7.5 minutes are too short for a rate per hour, and scenes with few people
+  raise nearly all of the reports. Expect several per hour with a detector like
+  this one, and act on faults that last rather than on single frames.
+- The checks of time stamps and ego pose do not need detections, so they ran on
+  the full sequences (108 min, 64,674 scans): one report, a `pose_jump` where a
+  turn at 70 degrees/s stops within one scan. These poses were optimised
+  offline; live localization may jump more often.
+
 ### Blind directions
 
 `blind_sector` watches 24 overlapping directions of 90 degrees. It stays until
