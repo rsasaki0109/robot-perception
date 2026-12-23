@@ -52,6 +52,38 @@ jobs:
             --camera-delay-ns 150000000 --reverse-window 3 --duplicate-every 7 \
             --pause-sensor camera --pause-start-ns 1000000000 --pause-end-ns 2000000000
 
+  ros2:
+    name: ROS 2 node (Jazzy)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ROS 2 Jazzy
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o ros.key
+          gpg --show-keys --with-colons ros.key | grep -q '^fpr:*C1CF6E31E6BADE8868B172B4F42ED6FBAB17C654:'
+          sudo install -m644 ros.key /usr/share/keyrings/ros-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main" \
+            | sudo tee /etc/apt/sources.list.d/ros2.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-tf2-ros-py \
+            ros-jazzy-vision-msgs ros-jazzy-visualization-msgs ros-jazzy-diagnostic-msgs \
+            ros-jazzy-derived-object-msgs python3-pytest python3-setuptools python3-colcon-common-extensions
+      - name: Build the engine
+        run: cargo build --release -p factor-tracker
+      - name: Node tests (conversions and end to end)
+        env:
+          REQUIRE_ROS_E2E: "1"
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cd ros2/factor_tracker_ros
+          /usr/bin/python3 -m pytest -v test
+      - name: Build with colcon and start with the launch file
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          scripts/ci/ros_launch_check.sh target/release/factor-tracker "$RUNNER_TEMP/ros_ws"
+
   msrv:
     name: MSRV (1.89)
     runs-on: ubuntu-latest

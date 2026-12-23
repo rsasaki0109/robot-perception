@@ -25,6 +25,7 @@ exponential back-off (tracks start afresh; published ids stay unique).
 import json
 import math
 import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -35,6 +36,7 @@ from derived_object_msgs.msg import ObjectWithCovariance, ObjectWithCovarianceAr
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Point, TransformStamped
 from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -121,7 +123,7 @@ class TrackerNode(Node):
         self.shutting_down = False
         self.engine_failures = 0
         self.restart_at = None
-        self.latest_health = None
+        self.health = convert.HealthSummary()
         self.last_message_time = None
         self.start_time = self.get_clock().now()
         self.start_engine()
@@ -130,8 +132,10 @@ class TrackerNode(Node):
 
     def start_engine(self):
         self.get_logger().info("starting engine: " + " ".join(self.command))
+        # In its own session, so that Ctrl-C reaches only this node; the engine
+        # ends when its input closes, also if the node is killed.
         engine = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, bufsize=1)
+                                  text=True, bufsize=1, start_new_session=True)
         with self.engine_lock:
             self.engine = engine
         threading.Thread(target=self.read_engine, args=(engine,), daemon=True).start()
@@ -144,7 +148,7 @@ class TrackerNode(Node):
             return
         self.restart_at = None
         self.ids.engine_restarted()
-        self.latest_health = None
+        self.health.clear()
         self.start_engine()
 
     def engine_running(self):
@@ -235,7 +239,7 @@ class TrackerNode(Node):
             if record is None:
                 continue
             if record.get("type") == "health":
-                self.latest_health = record
+                self.health.add(record)
                 continue
             frame = convert.tracks_from_record(record, self.include_tentative)
             if frame is None:
@@ -248,7 +252,7 @@ class TrackerNode(Node):
             else:
                 self.engine_failures = 0
                 if frame["health"] is not None:
-                    self.latest_health = frame["health"]
+                    self.health.add(frame["health"])
                 if frame["pose_jump_shift"] is not None:
                     self.jump_pub.publish(self.jump_message(frame))
                 self.publish(frame)
@@ -257,6 +261,7 @@ class TrackerNode(Node):
             return
         self.engine_failures += 1
         delay = convert.restart_delay(self.engine_failures)
+        self.health.add_problem(convert.DIAGNOSTIC_ERROR, f"engine exited with code {code}")
         if self.restart_engine:
             self.get_logger().error(f"engine exited with code {code}; restarting in {delay:.1f} s")
             self.restart_at = self.get_clock().now() + Duration(seconds=delay)
@@ -264,7 +269,7 @@ class TrackerNode(Node):
             self.get_logger().error(f"engine exited with code {code}")
 
     def publish_diagnostics(self):
-        problems = []
+        health, problems = self.health.take()
         if not self.engine_running():
             problems.append((convert.DIAGNOSTIC_ERROR, "engine process not running"
                              + (", restarting" if self.restart_engine else "")))
@@ -273,7 +278,7 @@ class TrackerNode(Node):
         if now - silent_since > self.input_timeout:
             silent = (now - silent_since).nanoseconds * 1e-9
             problems.append((convert.DIAGNOSTIC_ERROR, f"no detections for {silent:.1f} s"))
-        level, message, values = convert.diagnostic_status(self.latest_health, problems)
+        level, message, values = convert.diagnostic_status(health, problems)
         status = DiagnosticStatus(level=bytes([level]), name=f"{self.get_name()}: tracking",
                                   message=message, hardware_id=self.hardware_id,
                                   values=[KeyValue(key=k, value=v) for k, v in values])
@@ -376,9 +381,12 @@ def main():
     node = TrackerNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        # On Ctrl-C both the terminal and `ros2 launch` send SIGINT; the second
+        # one must not interrupt the cleanup.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
