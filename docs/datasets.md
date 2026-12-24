@@ -108,7 +108,7 @@ line (score 1.0) or a full 16-field detection line (score last).
 ## Commands
 
 ```sh
-cargo run -p factor-tracker -- prepare \
+cargo run -p robot-perception -- prepare \
     --calib sequence/calib.txt \
     --times sequence/times.txt \
     --poses sequence/poses.txt \
@@ -119,14 +119,14 @@ cargo run -p factor-tracker -- prepare \
     --out-inputs cam-demo-out/inputs.jsonl \
     --out-truth cam-demo-out/truth.jsonl
 
-cargo run -p factor-tracker -- replay --setup cam-demo-out/setup.json \
+cargo run -p robot-perception -- replay --setup cam-demo-out/setup.json \
     --inputs cam-demo-out/inputs.jsonl --mode camera_assisted \
     --output cam-demo-out/outputs.jsonl --diagnostics cam-demo-out/diagnostics.json
 
-cargo run -p factor-tracker -- evaluate --output cam-demo-out/outputs.jsonl \
+cargo run -p robot-perception -- evaluate --output cam-demo-out/outputs.jsonl \
     --truth cam-demo-out/truth.jsonl --metrics cam-demo-out/metrics.json
 
-cargo run -p factor-tracker -- report --setup cam-demo-out/setup.json \
+cargo run -p robot-perception -- report --setup cam-demo-out/setup.json \
     --output cam-demo-out/outputs.jsonl --truth cam-demo-out/truth.jsonl \
     --metrics cam-demo-out/metrics.json --html cam-demo-out/report.html
 ```
@@ -258,7 +258,7 @@ tracks are the output of another tracker. After unpacking:
 ```sh
 python3 scripts/crowdbot/convert_crowdbot.py --root 1203_manual_defaced_processed \
     --run defaced_2021-12-03-19-27-16_filtered_lidar_odom --out crowdbot/1203_19-27-16
-factor-tracker replay --mode lidar_only --setup crowdbot/1203_19-27-16/setup.json \
+robot-perception replay --mode lidar_only --setup crowdbot/1203_19-27-16/setup.json \
     --inputs crowdbot/1203_19-27-16/inputs.jsonl --output out.jsonl --diagnostics diag.json
 ```
 

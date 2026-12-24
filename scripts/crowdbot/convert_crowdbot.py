@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert CrowdBot_v2 recordings to factor-tracker inputs.
+"""Convert CrowdBot_v2 recordings to robot-perception inputs.
 
 CrowdBot_v2 (https://zenodo.org/records/17694140, CC BY 4.0): a personal
 mobility robot (Qolo) in the crowds of a street market, 20 Hz. Its

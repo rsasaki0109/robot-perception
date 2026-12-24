@@ -3,14 +3,14 @@
 Accuracy on a benchmark is not enough for a tracker that a robot depends on.
 The pipeline has to tell when its output should not be trusted, report how
 uncertain each track is, and recover by itself when the input breaks. This
-page describes what the engine, `factor-tracker stream` and the ROS 2 node do
+page describes what the engine, `robot-perception stream` and the ROS 2 node do
 for that. Everything here applies to the 3D LiDAR pipeline
 (`CameraAssistedLidarEngine`).
 
 | Concern | What happens |
 | --- | --- |
 | [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics` and skips scans rather than falling behind ([overload](#overload)). |
-| [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `factor-tracker calibrate` fits the covariance to labelled data. |
+| [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `robot-perception calibrate` fits the covariance to labelled data. |
 | [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and survive outages of up to 5 s with their ids. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
 ## Failure detection
@@ -274,7 +274,7 @@ recording.
 ### ROS 2 `/diagnostics`
 
 The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
-`factor_tracker_node: tracking`. Its level is the worst of these sources:
+`robot_perception_node: tracking`. Its level is the worst of these sources:
 
 - The worst frame health since the last message: `ok` → OK, `degraded` → WARN,
   `failed` → ERROR. All fault codes since then appear in the message, so a
@@ -311,7 +311,7 @@ Xeon (median / maximum in ms, scans that came out):
 
 "Before", the delay kept growing for as long as the run lasted, and
 `/diagnostics` said "ok". The engine needs 94 ms for 500 people; the limit is
-the Python node. `factor-tracker stream` itself skips nothing: a program that
+the Python node. `robot-perception stream` itself skips nothing: a program that
 pipes detections into it has to watch its own delay (`latency_ns` compares only
 the two time stamps of the input).
 
@@ -475,13 +475,13 @@ and the output is unchanged.
 
 ### Calibrating against labelled data
 
-`factor-tracker calibrate` fits the reported covariance to labelled scans of
+`robot-perception calibrate` fits the reported covariance to labelled scans of
 your robot, detector and scenes:
 
 ```sh
-factor-tracker calibrate --setup setup.json --inputs inputs.jsonl --truth truth.jsonl \
+robot-perception calibrate --setup setup.json --inputs inputs.jsonl --truth truth.jsonl \
     --out calibration.json <the tracker flags you run with>
-factor-tracker replay ... --noise-calibration calibration.json   # or stream; ROS 2: noise_calibration
+robot-perception replay ... --noise-calibration calibration.json   # or stream; ROS 2: noise_calibration
 ```
 
 `truth.jsonl` holds `truth3d` records (labelled object positions in the
@@ -862,7 +862,7 @@ default. On GrandTour ETH-2 it never triggers, even at 3 m/s.
 
 ### Engine process supervision (ROS 2)
 
-The node runs `factor-tracker stream` as a child process. If the process
+The node runs `robot-perception stream` as a child process. If the process
 exits, the node logs the exit code and restarts it after 0.5 s, doubling the
 delay for each consecutive failure up to 10 s (`restart_engine`, default
 true). While it is down, `/diagnostics` reports ERROR, and detections are

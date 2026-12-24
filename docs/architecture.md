@@ -2,12 +2,12 @@
 
 ## Overview
 
-`factor-tracker` is a small Cargo workspace with two crates:
+`robot-perception` is a small Cargo workspace with two crates:
 
-- `factor-tracker-core` — the tracking library. It has no file I/O, networking or
+- `robot-perception-core` — the tracking library. It has no file I/O, networking or
   media dependencies. Its only runtime dependencies are `nalgebra` and
   `thiserror`.
-- `factor-tracker` — a thin binary around the library that performs file I/O,
+- `robot-perception` — a thin binary around the library that performs file I/O,
   synthetic scenario generation and HTML visualization.
 
 The processing pipeline is:
@@ -25,7 +25,7 @@ ObservationBatch (one sensor, one timestamp)
 Ground truth never enters the library. It exists only in the CLI scenario
 generator and the renderer.
 
-## Module map (`factor-tracker-core`)
+## Module map (`robot-perception-core`)
 
 | Module | Responsibility |
 | --- | --- |
@@ -119,12 +119,12 @@ estimate ego-motion.
 
 ## Scope
 
-- A small Rust library (`factor-tracker-core`) with two concrete trackers:
+- A small Rust library (`robot-perception-core`) with two concrete trackers:
   - `BBox2DTracker`: axis-aligned 2D bounding boxes on **one** camera image
     plane.
   - `Cartesian3DTracker`: 3D positions in **one** common frame, with
     multi-sensor sequential fusion.
-- A CLI (`factor-tracker`) that generates reproducible synthetic scenarios,
+- A CLI (`robot-perception`) that generates reproducible synthetic scenarios,
   reads/writes JSONL observations and tracks, and writes a self-contained HTML
   visualization.
 
@@ -174,21 +174,21 @@ Future work is listed in [`ROADMAP.md`](../ROADMAP.md).
 ## Repository layout
 
 ```
-factor-tracker/
-  crates/factor-tracker-core/    tracking core (types, filter, assignment, lifecycle, trackers)
-  crates/factor-tracker-engine/  camera-assisted LiDAR SDK (calibration, projection, async, eval, KITTI)
-  crates/factor-tracker/     CLI, JSONL schemas, scenarios, reports
-  crates/factor-tracker-wasm/    2D tracker exported to WebAssembly for the browser demo
-  web/                       browser demo: phone camera -> person detector -> tracker (GitHub Pages)
-  scripts/kitti/             KITTI tracking conversion and multi-sequence evaluation (Python + NumPy)
-  scripts/coda/              CODa (robot dataset) frame fetch, CPU LiDAR detector, conversion to engine JSONL
-  scripts/grandtour/         GrandTour (ANYmal + Livox Mid-360 + cameras) conversion to engine JSONL
-  scripts/reid/              appearance embeddings for LiDAR detections from camera crops
-  scripts/eval/              LiDAR/camera agreement for recordings without 3D ground truth
-  scripts/runpod/            GPU detector runs (OpenPCDet, Ultralytics) on a RunPod pod
-  docs/                      architecture, data format, algorithms, camera-lidar, datasets, evaluation
-  assets/                    demo assets (hero image)
-  .github/workflows/         CI and the GitHub Pages deployment of web/
+robot-perception/
+  crates/robot-perception-core/     tracking core (types, filter, assignment, lifecycle, trackers)
+  crates/robot-perception-engine/   camera-assisted LiDAR SDK (calibration, projection, async, eval, KITTI)
+  crates/robot-perception/          CLI, JSONL schemas, scenarios, reports
+  crates/robot-perception-wasm/     2D tracker exported to WebAssembly for the browser demo
+  web/                              browser demo: phone camera -> person detector -> tracker (GitHub Pages)
+  scripts/kitti/                    KITTI tracking conversion and multi-sequence evaluation (Python + NumPy)
+  scripts/coda/                     CODa (robot dataset) frame fetch, CPU LiDAR detector, conversion to engine JSONL
+  scripts/grandtour/                GrandTour (ANYmal + Livox Mid-360 + cameras) conversion to engine JSONL
+  scripts/reid/                     appearance embeddings for LiDAR detections from camera crops
+  scripts/eval/                     LiDAR/camera agreement for recordings without 3D ground truth
+  scripts/runpod/                   GPU detector runs (OpenPCDet, Ultralytics) on a RunPod pod
+  docs/                             architecture, data format, algorithms, camera-lidar, datasets, evaluation
+  assets/                           demo assets (hero image)
+  .github/workflows/                CI and the GitHub Pages deployment of web/
 ```
 
 ## Assumptions and contracts

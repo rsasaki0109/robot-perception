@@ -2,27 +2,27 @@
 # Builds the ROS 2 package with colcon, starts it with its launch file as a user
 # would, and waits for its first /diagnostics message.
 #
-# usage: ros_launch_check.sh <factor-tracker binary> <empty workspace directory>
+# usage: ros_launch_check.sh <robot-perception binary> <empty workspace directory>
 # Needs a sourced ROS 2 and colcon.
 set -eo pipefail
 engine=$(realpath "$1")
 workspace=$2
-package=$(realpath "$(dirname "$0")/../../ros2/factor_tracker_ros")
+package=$(realpath "$(dirname "$0")/../../ros2/robot_perception_ros")
 
 mkdir -p "$workspace/src"
-ln -sfn "$package" "$workspace/src/factor_tracker_ros"
+ln -sfn "$package" "$workspace/src/robot_perception_ros"
 cd "$workspace"
-colcon build --packages-select factor_tracker_ros
+colcon build --packages-select robot_perception_ros
 source install/setup.bash
 
 # Job control: without it a background process ignores the SIGINT below.
 set -m
-ros2 launch factor_tracker_ros tracker.launch.py "engine_executable:=$engine" > launch.log 2>&1 &
+ros2 launch robot_perception_ros tracker.launch.py "engine_executable:=$engine" > launch.log 2>&1 &
 launch=$!
 set +m
 trap 'kill -KILL -- -$launch 2>/dev/null || true; cat launch.log' EXIT
 timeout 30 ros2 topic echo --no-daemon --once /diagnostics diagnostic_msgs/msg/DiagnosticArray | tee diagnostics.txt
-grep -q "factor_tracker_node: tracking" diagnostics.txt
+grep -q "robot_perception_node: tracking" diagnostics.txt
 # Nothing is published to it, and it must say so rather than "ok".
 grep -q "no tracking output yet\|no detections" diagnostics.txt
 

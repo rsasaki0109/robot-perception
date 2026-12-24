@@ -21,7 +21,7 @@ jobs:
       - name: Build the browser tracker (WebAssembly)
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo build --release --target wasm32-unknown-unknown -p factor-tracker-wasm
+          cargo build --release --target wasm32-unknown-unknown -p robot-perception-wasm
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -34,11 +34,11 @@ jobs:
         run: cargo bench --workspace --no-run
       - name: Run the library examples
         run: |
-          cargo run -p factor-tracker-core --example quickstart
-          cargo run -p factor-tracker-core --example two_d_tracking
-          cargo run -p factor-tracker-core --example three_d_fusion
+          cargo run -p robot-perception-core --example quickstart
+          cargo run -p robot-perception-core --example two_d_tracking
+          cargo run -p robot-perception-core --example three_d_fusion
       - name: Run the CLI demo
-        run: cargo run -p factor-tracker -- demo --out-dir demo-out
+        run: cargo run -p robot-perception -- demo --out-dir demo-out
       - name: KITTI script unit tests
         run: |
           python3 -m pip install --quiet numpy
@@ -46,10 +46,10 @@ jobs:
           python3 -m unittest discover -s scripts/coda -v
           python3 -m unittest discover -s scripts/crowdbot -v
       - name: Run the camera+LiDAR demo
-        run: cargo run -p factor-tracker -- cam-demo --out-dir cam-demo-out
+        run: cargo run -p robot-perception -- cam-demo --out-dir cam-demo-out
       - name: Run the camera+LiDAR demo with injected faults
         run: |
-          cargo run -p factor-tracker -- cam-demo --out-dir cam-demo-out-injected \
+          cargo run -p robot-perception -- cam-demo --out-dir cam-demo-out-injected \
             --camera-delay-ns 150000000 --reverse-window 3 --duplicate-every 7 \
             --pause-sensor camera --pause-start-ns 1000000000 --pause-end-ns 2000000000
 
@@ -72,18 +72,18 @@ jobs:
             ros-jazzy-vision-msgs ros-jazzy-visualization-msgs ros-jazzy-diagnostic-msgs \
             ros-jazzy-derived-object-msgs python3-pytest python3-setuptools python3-colcon-common-extensions
       - name: Build the engine
-        run: cargo build --release -p factor-tracker
+        run: cargo build --release -p robot-perception
       - name: Node tests (conversions and end to end)
         env:
           REQUIRE_ROS_E2E: "1"
         run: |
           source /opt/ros/jazzy/setup.bash
-          cd ros2/factor_tracker_ros
+          cd ros2/robot_perception_ros
           /usr/bin/python3 -m pytest -v test
       - name: Build with colcon and start with the launch file
         run: |
           source /opt/ros/jazzy/setup.bash
-          scripts/ci/ros_launch_check.sh target/release/factor-tracker "$RUNNER_TEMP/ros_ws"
+          scripts/ci/ros_launch_check.sh target/release/robot-perception "$RUNNER_TEMP/ros_ws"
 
   msrv:
     name: MSRV (1.89)
