@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Track the simulated detections with the ROS 2 node's settings and score them.
+"""Track simulated or real detections with the ROS 2 node's settings and score them.
 
     python3 scripts/argoverse2/measure_tracking.py score <simulated> --half test
     python3 scripts/argoverse2/measure_tracking.py score <simulated> --half test --position-std 1=0.15,3=0.15
@@ -186,7 +186,7 @@ def print_health(results) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=["score", "health"])
-    parser.add_argument("simulated", type=Path, help="from simulate_detections.py")
+    parser.add_argument("simulated", type=Path, help="from simulate_detections.py or detect_lidar_cpu.py")
     parser.add_argument("--half", choices=["tune", "test", "all"], default="tune")
     parser.add_argument("--position-std", default="", metavar="CLASS=M,...")
     parser.add_argument("--replay-args", default="", help="engine options with one value each")

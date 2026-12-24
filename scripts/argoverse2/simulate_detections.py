@@ -6,7 +6,7 @@
 Every labelled object is found, scored and displaced as detector_model.json says
 for its class and distance, and false boxes are added. The model was measured
 every 0.5 s, so it does not tell how errors change within that time. Two
-versions agree with it, and a real detector lies in between:
+versions agree with it (docs/evaluation.md compares them with a real detector):
 
   rough   a constant part, and noise that is new at every scan
   smooth  errors that drift
