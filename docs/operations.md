@@ -164,6 +164,44 @@ and from the detector's training scans (18 segments of 25 s, sequences 3, 4, 9,
   turn at 70 degrees/s stops within one scan. These poses were optimised
   offline; live localization may jump more often.
 
+### Checked on another robot (CrowdBot)
+
+The limits above were chosen on CODa. CrowdBot_v2 is another robot (Qolo, two
+VLP-16) with another detector in the crowds of a street market: 98 recordings,
+216 min, 253,332 scans at 20 Hz, about 27 detections per scan. All of them ran
+once with the settings used for CODa, nothing was tuned. There are no manual
+labels, so this says nothing about tracking accuracy.
+
+| fault | reports per hour | share of the scans |
+| --- | --- | --- |
+| `tracks_missed` | **201** | 2.5 % |
+| `unmatched_detections` | 10 | 0.1 % |
+| `blind_sector`, `pose_jump`, `heading_error` | below 1 each (2, 1 and 1 in total) | 0.04 % |
+
+- **`tracks_missed` and `unmatched_detections` depend on the scan rate.** They
+  count scans, not time. With every second scan left out (10 Hz, 33 of the
+  recordings) `tracks_missed` falls from 207 to 36 per hour and
+  `unmatched_detections` rises from 12 to 63. The detector does lose people
+  then (18 % fewer detections than the second before, median), but mostly for
+  a quarter of a second. At 20 Hz, expect too many `tracks_missed` reports, and
+  act only on those that last.
+- **Heading errors** are rare here: 18 occasions in 216 min were followed.
+  Registering the point clouds shows a real error at all 18 (1.2 to 4.5 degrees
+  within 0.3 s). In 60 random pieces of 10 s it is above 1.5 degrees in 0.04 %
+  of the pairs of scans.
+- **Late poses are found much less often than on CODa.** Poses delayed on
+  purpose in 14 recordings (30 min): `heading_error` is raised in 0 % of the
+  time at 50 ms, 5 % at 100 ms and 54 % at 200 ms (CODa: 72, 93 and 96 %).
+  `pose_delay_ms` is hardly shown at 100 ms and too low at 200 ms (median 130).
+  No `heading_error` does not mean that the poses are on time.
+- **Faults injected** with `scripts/eval/fault_injection.py` into 12 random
+  pieces of 15 s, for 2 s: 20 of the 21 kinds are found in all 12, a frozen
+  pose in 11.
+
+The published detections are already in the map frame, so the converter
+(`scripts/crowdbot/convert_crowdbot.py`) moves them back to the robot with the
+published pose.
+
 ### Blind directions
 
 `blind_sector` watches 24 overlapping directions of 90 degrees. It stays until
@@ -727,7 +765,8 @@ the point clouds or as it is, and the poses delayed on purpose:
   as a value to correct with.
 - Frozen detections, a frozen pose and strong pose noise can raise it as well.
   It counts a minute, so it stays for up to that long after such a fault.
-- The limits were chosen on the same recordings.
+- The limits were chosen on the same recordings. On [another robot](#checked-on-another-robot-crowdbot)
+  late poses were found much less often.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.

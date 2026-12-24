@@ -245,3 +245,28 @@ Conventions, each checked on the data before use:
   are used.
 
 See `docs/mid360.md` for what this sensor pair implies for perception.
+
+## CrowdBot_v2 (Qolo, two VLP-16)
+
+[CrowdBot_v2](https://zenodo.org/records/17694140) (CC BY 4.0, no registration)
+is recorded with the personal mobility robot Qolo in the crowds of Lausanne's
+markets. The `processed_*.zip` archives hold 3D pedestrian detections and the
+robot's pose per scan, resampled to an even 20 Hz (19 Hz in the March
+recordings), and the point clouds. There are no manual labels; the published
+tracks are the output of another tracker. After unpacking:
+
+```sh
+python3 scripts/crowdbot/convert_crowdbot.py --root 1203_manual_defaced_processed \
+    --run defaced_2021-12-03-19-27-16_filtered_lidar_odom --out crowdbot/1203_19-27-16
+factor-tracker replay --mode lidar_only --setup crowdbot/1203_19-27-16/setup.json \
+    --inputs crowdbot/1203_19-27-16/inputs.jsonl --output out.jsonl --diagnostics diag.json
+```
+
+- Detections and point clouds are in the map frame, not the sensor's: they do
+  not move with the robot, and none lies within 0.5 m of the robot's position
+  in nearly all scans. The converter undoes this with the published pose.
+- Boxes are x, y, z, length, width, height, yaw, score; scores start at 0.5.
+- The files are pickled dictionaries. The converter loads arrays only and
+  refuses anything else in them.
+
+Results: [operations.md](operations.md#checked-on-another-robot-crowdbot).
