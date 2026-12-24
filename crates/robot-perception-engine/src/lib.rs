@@ -26,6 +26,7 @@
 
 pub mod camera;
 pub mod diagnostics;
+mod duplicates;
 pub mod engine;
 pub mod error;
 pub mod eval;

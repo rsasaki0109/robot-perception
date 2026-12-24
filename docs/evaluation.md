@@ -1125,6 +1125,47 @@ scooters) to measure it on a robot.
 To reproduce: `CATEGORY=all scripts/nuscenes/nuscenes_benchmark.sh ...`, then
 the devkit as above, reading every row.
 
+#### One object as two classes
+
+In the tune half the detector gives 15567 pairs of a car and a truck box with
+an overlap above 0.3 (IoU seen from above, scores above 0.1), and thousands
+for other pairs of vehicles. Among the labels, no two objects of different
+classes overlap that much. The benchmark scores each class on its own, so it
+does not show an object tracked twice. Counted per labelled object instead,
+over the tracks with confidence 0.2 or more: how many objects have a track of
+their kind (person or not) nearby, how many of these have tracks of two or more
+classes, and how often the most confident track's id changes.
+
+Three ways, on a third of the tune scenes:
+
+| | found | two or more classes | id changes | mean AMOTA |
+| --- | --- | --- | --- | --- |
+| as detected | 0.861 | 9.5 % | 613 | 0.608 |
+| drop the weaker detection before tracking (IoU 0.3 / 0.5 / 0.7) | 0.857 / 0.858 / 0.859 | 1.2 / 1.5 / 3.1 % | 833 / 819 / 786 | 0.602 / 0.594 / 0.598 |
+| track both, report the more confident (IoU 0.3 / 0.5) | 0.859 / 0.860 | 1.1 / 1.5 % | 600 / 604 | 0.604 / 0.596 |
+| the same (IoU 0.3), the reported one ahead by 0.1 / 0.2 | 0.857 / 0.856 | 1.1 / 1.1 % | **514** / 484 | 0.602 / 0.602 |
+
+Dropping detections costs ids: when the scores change places, the track of
+the dropped class has no detections. The tracker therefore keeps both and
+marks the weaker one (`duplicate_of`). In the engine, on whole halves:
+
+| | found | people found as people | two or more classes | id changes | mean AMOTA / switches |
+| --- | --- | --- | --- | --- | --- |
+| tune, all tracks | 0.875 | 0.861 | 8.7 % | 1636 | 0.606 / 271 |
+| tune, IoU 0.1 | 0.866 | | 0.3 % | 1203 | 0.575 / 245 |
+| tune, IoU 0.2 | 0.869 | | 0.9 % | 1280 | 0.592 / 241 |
+| tune, IoU 0.3 (default) | 0.870 | 0.859 | 1.1 % | 1305 | 0.596 / 240 |
+| tune, IoU 0.4 | 0.871 | | 1.1 % | 1322 | 0.593 / 241 |
+| tune, IoU 0.5 | 0.872 | | 1.3 % | 1369 | 0.594 / 273 |
+| test, all tracks | 0.874 | 0.858 | 8.7 % | 1483 | 0.601 / 253 |
+| test, IoU 0.3 | 0.868 | 0.856 | 0.8 % | 1179 | 0.586 / 211 |
+
+AMOTA falls, most for trucks (0.628 to 0.564 on the test half; buses 0.755 to
+0.737): per class it rewards reporting both guesses. The bus accuracy lost
+with births next to other classes does not come back this way. The
+tables above and the benchmark script count all tracks;
+`nuscenes_tracking.py results --hide-duplicates` leaves the marked ones out.
+
 ## Reproducing
 
 ```sh

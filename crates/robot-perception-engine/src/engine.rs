@@ -122,6 +122,12 @@ pub struct EngineConfig {
     /// it moves all of them around the robot by the same angle. Needs the
     /// sensor's pose and at least 4 people.
     pub follow_heading_errors: bool,
+    /// Two tracks of different classes whose boxes overlap by more than this
+    /// (intersection over union seen from above) are one object that the
+    /// detector reported twice: the weaker one is marked
+    /// ([`TrackOutput::duplicate_of`]). Needs detections with a shape. `None`
+    /// marks nothing.
+    pub duplicate_iou: Option<f64>,
 }
 
 impl Default for EngineConfig {
@@ -150,6 +156,8 @@ impl Default for EngineConfig {
             reset_on_time_jump_ns: Some(2_000_000_000),
             follow_pose_jumps: true,
             follow_heading_errors: true,
+            // docs/evaluation.md ("One object as two classes").
+            duplicate_iou: Some(0.3),
         }
     }
 }
@@ -163,6 +171,9 @@ impl EngineConfig {
         self.camera_association.validate()?;
         self.class_evidence.validate()?;
         self.reorder.validate()?;
+        if matches!(self.duplicate_iou, Some(iou) if !(iou > 0.0 && iou < 1.0)) {
+            return Err(EngineError::config("duplicate_iou must be between 0 and 1"));
+        }
         if self.max_shape_age_ns <= 0 {
             return Err(EngineError::config("max_shape_age_ns must be > 0"));
         }
@@ -242,6 +253,12 @@ pub struct TrackOutput {
     /// `covariance`, for consumers that do not want the full matrix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncertainty: Option<TrackUncertainty>,
+    /// Id of the stronger track that stands for the same object: the detector
+    /// reported it as two classes and the boxes overlap
+    /// ([`EngineConfig::duplicate_iou`]). Skip these tracks to get one per
+    /// object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<u64>,
 }
 
 /// Summary of a track's covariance ([`TrackOutput::uncertainty`]).
@@ -432,6 +449,8 @@ pub struct CameraAssistedLidarEngine {
     last_camera_support: HashMap<TrackId, Timestamp>,
     /// Per track: moving average of its detections' log-odds.
     confidence: HashMap<TrackId, f64>,
+    /// Tracks not marked as duplicates in the last LiDAR frame.
+    shown: std::collections::HashSet<u64>,
     buffer: AsyncReorderBuffer,
     pose_corrector: Option<LandmarkPoseCorrector>,
     /// Follows the poses the detections are placed with (after correction).
@@ -483,6 +502,7 @@ impl CameraAssistedLidarEngine {
             class_evidence: HashMap::new(),
             last_camera_support: HashMap::new(),
             confidence: HashMap::new(),
+            shown: std::collections::HashSet::new(),
             buffer,
             pose_corrector,
             pose_monitor: PoseMonitor::default(),
@@ -579,6 +599,7 @@ impl CameraAssistedLidarEngine {
         self.class_evidence.clear();
         self.last_camera_support.clear();
         self.confidence.clear();
+        self.shown.clear();
         if let Some(config) = self.config.pose_correction.clone() {
             self.pose_corrector =
                 Some(LandmarkPoseCorrector::new(config).expect("validated at construction"));
@@ -1187,7 +1208,16 @@ impl CameraAssistedLidarEngine {
             })
             .collect();
 
-        let tracks = self.track_outputs(&snapshots);
+        let mut tracks = self.track_outputs(&snapshots);
+        if let Some(min_iou) = self.config.duplicate_iou {
+            let shapes = &self.shapes;
+            crate::duplicates::mark_duplicates(
+                &mut tracks,
+                |id| shapes.get(&TrackId::new(id)).map(|record| &record.shape),
+                min_iou,
+                &mut self.shown,
+            );
+        }
         self.lidar_frames.push(LidarFrameOutput {
             mode: self.config.mode,
             timestamp_ns: batch.event_time.as_nanos(),
@@ -1455,6 +1485,7 @@ impl CameraAssistedLidarEngine {
                     nis_average: snapshot.nis_average,
                     id_change_probability: Some(snapshot.id_change_probability),
                     uncertainty: None,
+                    duplicate_of: None,
                 }
             })
             .map(|mut track| {

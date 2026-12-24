@@ -1,6 +1,8 @@
 import json
 import math
 
+import pytest
+
 from robot_perception_ros import convert
 
 
@@ -37,6 +39,34 @@ def test_every_vehicle_class_has_motion_settings_and_a_ros_classification():
         classes = {int(e.partition("=")[0]) for e in entries}
         assert classes == {1, 3, 4, 5, 7, 10, 11, 12}, name
         assert classes <= set(convert.CLASSIFICATION)
+
+
+def test_box_shape_turns_the_corners_and_needs_a_size():
+    turned = convert.quaternion_to_matrix(0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4))
+    shape = convert.box_shape((4.0, 2.0, 1.5), turned)
+    assert (shape["length"], shape["width"], shape["height"]) == (4.0, 2.0, 1.5)
+    corners = [shape["corners"][k:k + 3] for k in range(0, 24, 3)]
+    # Turned by 90 degrees, the length lies along y.
+    assert max(c[0] for c in corners) == pytest.approx(1.0)
+    assert max(c[1] for c in corners) == pytest.approx(2.0)
+    assert max(c[2] for c in corners) == pytest.approx(0.75)
+    assert convert.box_shape((0.0, 0.0, 0.0), turned) is None
+
+
+def test_a_track_of_one_object_seen_as_two_classes_is_listed_once():
+    def track(track_id, lifecycle, duplicate_of=None):
+        out = {"track_id": track_id, "lifecycle": lifecycle, "state_timestamp_ns": 5, "position": [0, 0, 0],
+               "velocity": [0, 0, 0], "covariance": [0.0] * 36, "class_label": 5, "prediction_only": False}
+        return out if duplicate_of is None else {**out, "duplicate_of": duplicate_of}
+
+    def listed(tracks, **options):
+        record = {"type": "lidar_frame", "timestamp_ns": 5, "tracks": tracks}
+        return [t["id"] for t in convert.tracks_from_record(record, **options)["tracks"]]
+
+    assert listed([track(1, "confirmed"), track(2, "confirmed", 1)]) == [1]
+    assert listed([track(1, "confirmed"), track(2, "confirmed", 1)], include_duplicates=True) == [1, 2]
+    # The other track is not listed itself: do not lose the object.
+    assert listed([track(1, "lost"), track(2, "confirmed", 1)]) == [2]
 
 
 def test_lidar_batch_record_uses_engine_field_names():

@@ -181,6 +181,12 @@ struct TrackerArgs {
     /// other classes use --max-speed-mps.
     #[arg(long, value_delimiter = ',', value_parser = parse_class_value)]
     class_max_speed_mps: Vec<(u32, f64)>,
+    /// Mark a track as `duplicate_of` a stronger one of another class when
+    /// their boxes (`shape`), seen from above, overlap by more than this
+    /// (intersection over union): the detector reported one object as two
+    /// classes. 0 disables. Default 0.3.
+    #[arg(long)]
+    duplicate_iou: Option<f64>,
     /// A batch this much (ms) older than the last processed one restarts
     /// tracking (log replayed from the start, simulator reset, clock jump);
     /// smaller jumps are dropped as late. 0 never restarts. Default 2000.
@@ -306,6 +312,7 @@ impl TrackerArgs {
             reacquire_max_distance_m: self.reacquire_max_distance_m,
             max_speed_mps: self.max_speed_mps,
             class_max_speed_mps: self.class_max_speed_mps.clone(),
+            duplicate_iou: self.duplicate_iou,
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
             no_follow_pose_jumps: self.no_follow_pose_jumps,
             no_follow_heading_errors: self.no_follow_heading_errors,

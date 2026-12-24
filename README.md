@@ -72,7 +72,8 @@ half scored once; Chiu et al. ran with their published setting.
 The detections' velocities are used as measurements (`--velocity-std`).
 Vehicles, bicycles and pedestrians tracked together in one run: mean AMOTA
 0.601 over the seven classes on the held-out half (0.573 without measured
-velocities), with motion settings per class.
+velocities), with motion settings per class. An object the detector reports as two classes
+is marked, so that it can be counted once.
 Reproduction and the tuning steps: [`docs/evaluation.md`](docs/evaluation.md).
 
 ### CODa (robot)

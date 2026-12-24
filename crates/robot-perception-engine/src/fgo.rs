@@ -606,6 +606,8 @@ impl FixedLagRefiner {
                 id_change_probability: None,
                 uncertainty: crate::engine::TrackUncertainty::from_covariance(&covariance),
                 covariance,
+                // No confidence to compare: the refiner marks no duplicates.
+                duplicate_of: None,
             });
         }
         let forget = c.forget_after_ns;

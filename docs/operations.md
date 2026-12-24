@@ -894,9 +894,32 @@ model and ignores them when it re-decides associations.
 
 Classes never mix: a track takes detections of its own class only, and
 `--min-birth-distance-m` suppresses a second box of the same class but not a
-person next to a car. A detector that reports one object as two classes
-therefore gives two tracks. The numbers, and what they do not cover, are in
+person next to a car. The numbers, and what they do not cover, are in
 [evaluation.md](evaluation.md#nuscenes-tracking-all-seven-classes).
+
+### One object as two classes
+
+A detector that wavers between bus and truck often returns both boxes, and
+each becomes a track of its class. When two tracks of different classes
+overlap by more than 0.3 (intersection over union of the boxes seen from
+above, `--duplicate-iou`; 0 disables), the weaker one carries `duplicate_of`,
+the id of the other. Take only tracks without it to get one per object; the
+ROS 2 node does so unless `publish_duplicates` is set.
+
+- Nothing is deleted: both stay tracked, so neither loses its id while the
+  detector changes its mind. The more confident track is reported, and the
+  other takes over only when it is more confident by 0.1. The reported id
+  changes then.
+- It needs box sizes: `shape` in the JSON input, `bbox.size` and the
+  orientation in `Detection3D`. Without them nothing is marked.
+- Different objects do not overlap that much: none of the nuScenes labels of
+  different classes does, people beside cars included. A person riding a
+  bicycle does; the stronger of the two is then reported, as one object.
+- The factor-graph refiner (`--fgo-lag`) marks nothing.
+
+On nuScenes, objects with tracks of two classes go from 8.7 to 0.8 %, and
+changes of the id reported for an object from 1483 to 1179 on the held-out
+half ([evaluation.md](evaluation.md#one-object-as-two-classes)).
 
 ### Engine process supervision (ROS 2)
 

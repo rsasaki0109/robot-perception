@@ -55,6 +55,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `landmark_classes` | none | detector `class_id`s of static objects (poles, trees, ...): sent as landmarks for `pose_correction`, never tracked |
 | `class_map` | `person:2`, `pedestrian:2`, `Pedestrian:2` | detector `class_id` to engine class. The class settings below know 1 car, 2 pedestrian, 3 bicycle, 4 van, 5 truck, 7 tram, 10 bus, 11 trailer, 12 motorcycle; e.g. add `car:1` |
 | `keep_unmapped_classes` | `false` | track detections whose class is not in `class_map` |
+| `publish_duplicates` | `false` | also publish the weaker of two tracks for one object that the detector reported as two classes (needs `bbox.size`; see `docs/operations.md`) |
 | `min_score` | `0.0` | drop detections below this score |
 | `default_position_std` | `0.15` | position std (m) when the detection carries no covariance |
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
