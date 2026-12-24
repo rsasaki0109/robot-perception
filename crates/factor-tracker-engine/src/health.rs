@@ -14,8 +14,8 @@
 //! | `scan_gap` | degraded / failed | event time since the previous scan above `max_scan_gap_ns` / `failed_scan_gap_ns` (sensor or detector stalled) |
 //! | `high_latency` | degraded | arrival time minus event time above `max_latency_ns` (the output is stale) |
 //! | `all_tracks_missed` | degraded | for `all_missed_scans` scans in a row, none of at least `all_missed_min_tracks` established tracks got a detection (detector dropout, or an ego-pose jump that moved every detection) |
-//! | `tracks_missed` | degraded | over the last `rate_window_scans` scans, the tracks seen within the last 0.5 s got a detection less often than `min_hit_rate`, for 3 scans in a row (part of the detections missing, or moved away from the tracks) |
-//! | `unmatched_detections` | degraded | over the same scans, more than `max_unmatched_share` of the detections, and 2 more, belong to no established track, for 7 scans in a row (people who walk into view are new too, but not for long) (false detections, noisy positions, an ego-pose jump) |
+//! | `tracks_missed` | degraded | over the last `rate_window_scans` scans, the tracks seen within the last 0.5 s got a detection less often than `min_hit_rate` (or, if the detector often misses people, clearly less often than usual), for 3 scans in a row and 0.2 s (part of the detections missing, or moved away from the tracks) |
+//! | `unmatched_detections` | degraded | over the same scans, more than `max_unmatched_share` of the detections, and 2 more, belong to no established track, for 7 scans in a row and 0.6 s (people who walk into view are new too, but not for long) (false detections, noisy positions, an ego-pose jump) |
 //! | `blind_sector` | degraded | in 90 degrees around the LiDAR nothing is detected for 0.5 s, although at least `blind_sector_min_tracks` tracks that were detected in most scans were seen there within the last second (part of the view covered or lost); stays until something is detected there, at most 5 s |
 //! | `repeated_detections` | degraded | `repeated_scans` scans in a row carry exactly the same detections (a detector that repeats its last output) |
 //! | `scan_rate_drop` | degraded | the last 5 scans came more than `max_period_ratio` times slower than usual (scans dropped now and then) |
@@ -60,12 +60,15 @@ pub struct HealthConfig {
     pub max_nis_average: f64,
     /// Weight of the newest scan in the NIS moving average, in `(0, 1]`.
     pub nis_alpha: f64,
-    /// Scans pooled for `tracks_missed` and `unmatched_detections`.
+    /// Scans pooled for `tracks_missed` and `unmatched_detections`, at up to
+    /// 10 Hz. A faster LiDAR pools the scans of the same time.
     pub rate_window_scans: usize,
     /// ... which need at least this many tracks or detections in total.
     pub rate_min_samples: usize,
     /// `tracks_missed` below this share of recently seen tracks that get a
-    /// detection for 3 scans in a row; 0 disables.
+    /// detection for 3 scans in a row; 0 disables. With a detector that
+    /// usually misses many people, the limit is 0.7 times the usual share, but
+    /// at least 0.8 times this value.
     pub min_hit_rate: f64,
     /// `unmatched_detections` above this share (and 2 detections more) for 7
     /// scans in a row; 1 disables.
@@ -349,12 +352,81 @@ pub(crate) const RECENT_TRACK_NS: i64 = 500_000_000;
 const RATE_WARM_UP_SCANS: u32 = 10;
 /// Detections without an established track allowed on top of
 /// `max_unmatched_share`, for when few people are in view.
-const UNMATCHED_SPARE: usize = 2;
+const UNMATCHED_SPARE: f64 = 2.0;
 /// Scans in a row above the limit before `unmatched_detections`: a group that
 /// walks into view exceeds it too, but only until its tracks are established.
 const UNMATCHED_SCANS: u32 = 7;
 /// Scans in a row below the limit before `tracks_missed`.
 const MISSED_SCANS: u32 = 3;
+/// The numbers of scans of the rates are meant at this scan period. A faster
+/// LiDAR needs more scans, for the same time: a detector that loses people for
+/// a quarter of a second would be reported at 20 Hz and not at 10 Hz. A slower
+/// one keeps the number of scans.
+const RATE_PERIOD_NS: i64 = 100_000_000;
+/// Allowance for the jitter of the time stamps.
+const RATE_SLACK_NS: i64 = 40_000_000;
+
+/// Some detectors miss people all the time. `tracks_missed` needs a hit rate
+/// below this share of the usual one ...
+const USUAL_HIT_SHARE: f64 = 0.7;
+/// ... but one below this share of `min_hit_rate` is always too low.
+const LOWEST_HIT_LIMIT: f64 = 0.8;
+/// Time over which the usual hit rate is averaged.
+const USUAL_HIT_NS: f64 = 10.0e9;
+
+/// Moving average of the hit rate while it is not too low, so that a lasting
+/// fault does not become the usual state.
+#[derive(Debug, Clone, Copy, Default)]
+struct UsualHitRate {
+    average: Option<f64>,
+    samples: u32,
+    last_ns: i64,
+}
+
+impl UsualHitRate {
+    /// Whether `hit` is too low.
+    fn update(&mut self, now: i64, hit: Option<f64>, min_hit_rate: f64) -> bool {
+        let gap_ns = now - std::mem::replace(&mut self.last_ns, now);
+        let Some(hit) = hit else { return false };
+        let limit = self.average.map_or(min_hit_rate, |usual| {
+            (USUAL_HIT_SHARE * usual)
+                .max(LOWEST_HIT_LIMIT * min_hit_rate)
+                .min(min_hit_rate)
+        });
+        if hit < limit {
+            return true;
+        }
+        self.samples = self.samples.saturating_add(1);
+        let average = self.average.unwrap_or(hit);
+        let weight = (gap_ns as f64 / USUAL_HIT_NS).max(1.0 / f64::from(self.samples));
+        self.average = Some(average + weight.min(1.0) * (hit - average));
+        false
+    }
+}
+
+/// Consecutive scans in which a condition held.
+#[derive(Debug, Clone, Copy, Default)]
+struct Streak {
+    scans: u32,
+    since_ns: i64,
+}
+
+impl Streak {
+    /// Whether it held for `scans` scans, and as long as they take at
+    /// [`RATE_PERIOD_NS`].
+    fn update(&mut self, now: i64, holds: bool, scans: u32) -> bool {
+        if !holds {
+            *self = Streak::default();
+            return false;
+        }
+        if self.scans == 0 {
+            self.since_ns = now;
+        }
+        self.scans = self.scans.saturating_add(1);
+        let time = i64::from(scans.saturating_sub(1)) * RATE_PERIOD_NS - RATE_SLACK_NS;
+        self.scans >= scans && now - self.since_ns >= time
+    }
+}
 
 /// The rates over the last scans; `None` with too few tracks or detections.
 #[derive(Debug, Clone, Copy, Default)]
@@ -368,12 +440,13 @@ struct Rates {
 /// Hit rate and unmatched share over the last scans.
 #[derive(Debug, Clone, Default)]
 struct RateMonitor {
-    scans_with_tracks: u32,
-    /// Per scan: recent tracks, updated, strong detections, unmatched.
-    window: VecDeque<[usize; 4]>,
+    with_tracks: Streak,
+    /// Per scan: time; recent tracks, updated, strong detections, unmatched.
+    window: VecDeque<(i64, [usize; 4])>,
     /// Scans in a row with a low hit rate, and with a high unmatched share.
-    low_hits: u32,
-    high_unmatched: u32,
+    low_hits: Streak,
+    usual_hits: UsualHitRate,
+    high_unmatched: Streak,
 }
 
 impl RateMonitor {
@@ -382,37 +455,43 @@ impl RateMonitor {
             *self = RateMonitor::default();
             return Rates::default();
         }
-        self.scans_with_tracks = self.scans_with_tracks.saturating_add(1);
-        if self.scans_with_tracks <= RATE_WARM_UP_SCANS {
+        let now = facts.event_ns;
+        if !self.with_tracks.update(now, true, RATE_WARM_UP_SCANS + 1) {
             return Rates::default();
         }
-        self.window.push_back([
-            facts.recent_tracks,
-            facts.updated_recent_tracks,
-            facts.strong_detections,
-            facts.unmatched_strong_detections,
-        ]);
-        while self.window.len() > c.rate_window_scans {
+        self.window.push_back((
+            now,
+            [
+                facts.recent_tracks,
+                facts.updated_recent_tracks,
+                facts.strong_detections,
+                facts.unmatched_strong_detections,
+            ],
+        ));
+        let scans = c.rate_window_scans;
+        let time = (scans as i64 - 1).saturating_mul(RATE_PERIOD_NS) + RATE_SLACK_NS;
+        while self.window.len() > scans && self.window.front().is_some_and(|(t, _)| now - t > time)
+        {
             self.window.pop_front();
         }
-        let total = |k: usize| self.window.iter().map(|scan| scan[k]).sum::<usize>();
-        let share = |part: usize, whole: usize| {
-            (whole >= c.rate_min_samples).then(|| part as f64 / whole as f64)
+        // With more scans in the window, a person counts more often.
+        let factor = (self.window.len() as f64 / scans as f64).max(1.0);
+        let total = |k: usize| self.window.iter().map(|(_, scan)| scan[k]).sum::<usize>() as f64;
+        let share = |part: f64, whole: f64| {
+            (whole >= factor * c.rate_min_samples as f64).then(|| part / whole)
         };
         let hit = share(total(1), total(0));
         let unmatched = share(total(3), total(2));
-        let above_spare = share(total(3).saturating_sub(UNMATCHED_SPARE), total(2));
-        let count = |streak: u32, raised: bool| if raised { streak.saturating_add(1) } else { 0 };
-        self.low_hits = count(self.low_hits, hit.is_some_and(|h| h < c.min_hit_rate));
-        self.high_unmatched = count(
-            self.high_unmatched,
-            above_spare.is_some_and(|s| s > c.max_unmatched_share),
-        );
+        let above_spare = share(total(3) - factor * UNMATCHED_SPARE, total(2));
+        let few_hits = self.usual_hits.update(now, hit, c.min_hit_rate);
+        let many_unmatched = above_spare.is_some_and(|s| s > c.max_unmatched_share);
         Rates {
             hit,
             unmatched,
-            tracks_missed: self.low_hits >= MISSED_SCANS,
-            too_many_unmatched: self.high_unmatched >= UNMATCHED_SCANS,
+            tracks_missed: self.low_hits.update(now, few_hits, MISSED_SCANS),
+            too_many_unmatched: self
+                .high_unmatched
+                .update(now, many_unmatched, UNMATCHED_SCANS),
         }
     }
 }
@@ -961,6 +1040,65 @@ mod tests {
 
     fn at(k: i64) -> ScanFacts {
         facts(k * 100_000_000)
+    }
+
+    #[test]
+    fn a_short_dip_of_the_detections_is_judged_alike_at_10_and_20_hz() {
+        // When `code` is first raised by a dip that starts at 10 s.
+        let first = |hz: i64, code: &str, dip_ns: i64, bad: fn(&mut ScanFacts)| {
+            let mut monitor = HealthMonitor::new(HealthConfig::default());
+            (0..20 * hz).find_map(|k| {
+                let mut scan = facts(k * 1_000_000_000 / hz);
+                scan.recent_tracks = 10;
+                scan.updated_recent_tracks = 10;
+                scan.strong_detections = 10;
+                let t = scan.event_ns - 10_000_000_000;
+                if (0..dip_ns).contains(&t) {
+                    bad(&mut scan);
+                }
+                let health = monitor.frame(scan);
+                health.faults.iter().any(|f| f == code).then_some(t)
+            })
+        };
+        let missed: fn(&mut ScanFacts) = |s| s.updated_recent_tracks = 2;
+        let unmatched: fn(&mut ScanFacts) = |s| s.unmatched_strong_detections = 5;
+        for (code, bad, short) in [
+            ("tracks_missed", missed, 300_000_000),
+            ("unmatched_detections", unmatched, 200_000_000),
+        ] {
+            for hz in [10, 20] {
+                assert_eq!(first(hz, code, short, bad), None, "{code} {hz} Hz");
+            }
+            let at = |hz| first(hz, code, 2_000_000_000, bad).expect(code);
+            assert!((at(10) - at(20)).abs() <= 100_000_000, "{code}");
+        }
+        // Below 10 Hz the number of scans counts: at 2 Hz the sixth scan.
+        assert_eq!(
+            first(2, "tracks_missed", 5_000_000_000, missed),
+            Some(2_500_000_000)
+        );
+    }
+
+    #[test]
+    fn a_detector_that_often_misses_people_is_judged_by_its_usual_rate() {
+        // Hit rate per scan of 20 tracks; whether the last scan is flagged.
+        let flagged = |usual: usize, now: usize| {
+            let mut monitor = HealthMonitor::new(HealthConfig::default());
+            let mut last = false;
+            for k in 0..400 {
+                let mut scan = at(k);
+                scan.recent_tracks = 20;
+                scan.updated_recent_tracks = if k < 100 { usual } else { now };
+                let health = monitor.frame(scan);
+                last = health.faults.iter().any(|f| f == "tracks_missed");
+            }
+            last
+        };
+        assert!(flagged(18, 9), "45 % instead of 90 %");
+        assert!(!flagged(12, 9), "45 % instead of 60 %");
+        // 30 s later it still is a fault, also if it was never better.
+        assert!(flagged(12, 7), "35 % instead of 60 %");
+        assert!(flagged(7, 7), "always 35 %");
     }
 
     /// Scan `k` with people at `seen` and tracks at `lost` last detected in
