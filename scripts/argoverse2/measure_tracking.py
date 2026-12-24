@@ -6,7 +6,8 @@
     python3 scripts/argoverse2/measure_tracking.py health <simulated> --half test --position-std all=0.1
 
 `score`   MOTA and id switches per class of the confirmed tracks within 50 m,
-          matched within 2 m (1 m for people and two-wheelers).
+          matched within 2 m (1 m for people and two-wheelers). Tracks marked as
+          the duplicate of another are left out, as the node does.
 `health`  recordings joined to runs of 5 minutes: how long the fault
           position_std_too_small is raised, for which classes, and what it suggests.
 
@@ -41,6 +42,7 @@ VEHICLES = [CLASSES[name] for name in ("car", "truck", "bus", "trailer")]
 SPEEDS = (0, 1, 5, 10, 15)  # m/s
 SCORED_WITHIN_M = 50.0
 RUN_RECORDINGS = 20
+PEDESTRIAN = CLASSES["pedestrian"]
 FAULT = "position_std_too_small"
 # engine_args, max_speed_mps and default_position_std of tracker_node.py.
 NODE_ARGS = {"--initial-velocity-variance": "1", "--accel-spectral-density": "0.5", "--max-association-distance-m": "1.0",
@@ -93,17 +95,39 @@ def replay(recordings: list[Path], stds: dict[int, float], args: list[str], bina
         return [frame for frame in frames if frame["type"] == "lidar_frame"]
 
 
-def score(recording: Path, stds, args, binary) -> dict:
+def objects_shown(objects, tracks, last: dict) -> np.ndarray:
+    """Labelled objects; those with a track of their kind (person or not)
+    nearby, whatever its class; those with tracks of two or more classes; and id
+    changes of the most confident track. `last`: the id at the previous scan."""
+    counts = np.zeros(4)
+    for number, label, x, y, *_ in objects:
+        if label == 0:
+            continue
+        person, limit = label == PEDESTRIAN, 2.0 if label in VEHICLES else 1.0
+        near = [t for t in tracks if (t["class_label"] == PEDESTRIAN) == person
+                and np.hypot(t["position"][0] - x, t["position"][1] - y) < limit]
+        counts[0] += 1
+        if near:
+            best = max(near, key=lambda t: t.get("confidence") or 0.0)["track_id"]
+            counts[1:] += 1, len({t["class_label"] for t in near}) > 1, last.get(number, best) != best
+            last[number] = best
+    return counts
+
+
+def score(recording: Path, stds, args, binary, all_tracks: bool = False) -> dict:
     """Per class: labels, found, false tracks, id switches, squared velocity
-    error; and the same for vehicles by speed."""
+    error; the same for vehicles by speed; and `objects_shown`."""
     from scipy.optimize import linear_sum_assignment
 
     truth = json.loads((recording / "labels.json").read_text())
-    tracks = {frame["timestamp_ns"]: [t for t in frame["tracks"] if t["lifecycle"] == "confirmed"]
+    tracks = {frame["timestamp_ns"]: [t for t in frame["tracks"] if t["lifecycle"] == "confirmed"
+                                      and (all_tracks or t.get("duplicate_of") is None)]
               for frame in replay([recording], stds, args, binary)}
-    total, last = defaultdict(lambda: np.zeros(5)), {}
+    total, last, last_shown = defaultdict(lambda: np.zeros(5)), {}, {}
+    total["objects"] = np.zeros(4)
     for time, ego, objects in zip(truth["times_ns"], truth["ego"], truth["objects"]):
         ignored = np.array([o[2:4] for o in objects if o[1] == 0]).reshape(-1, 2)
+        total["objects"] += objects_shown(objects, tracks.get(time, []), last_shown)
         for label in NAMES:
             limit = 2.0 if label in VEHICLES else 1.0
             labels = [o for o in objects if o[1] == label]
@@ -155,7 +179,7 @@ def print_score(results: list[dict]) -> None:
     total = defaultdict(lambda: np.zeros(5))
     for result in results:
         for key, value in result.items():
-            total[key] += value
+            total[key] = total[key] + value if key in total else value
 
     def line(name, t):
         mota = 1 - (t[0] - t[1] + t[2] + t[3]) / max(1, t[0])
@@ -167,6 +191,9 @@ def print_score(results: list[dict]) -> None:
     for label, name in NAMES.items():
         line(name, total[label])
     line("all", sum(total[c] for c in NAMES))
+    labels, found, several, changes = total["objects"]
+    print(f"objects: {found / max(1, labels):.3f} found as any class of their kind, {100 * several / max(1, found):.1f} %"
+          f" of these with tracks of several classes, {changes:.0f} id changes of the most confident track")
     print("vehicles by speed, found / velocity error:", ", ".join(
         f"{speed}+ m/s {t[1] / max(1, t[0]):.2f} / {np.sqrt(t[4] / max(1, t[1])):.1f}"
         for speed, t in ((speed, total["speed", i]) for i, speed in enumerate(SPEEDS))))
@@ -191,6 +218,7 @@ def main() -> None:
     parser.add_argument("--position-std", default="", metavar="CLASS=M,...")
     parser.add_argument("--replay-args", default="", help="engine options with one value each")
     parser.add_argument("--pedestrian-settings", action="store_true", help="the settings for people for every class")
+    parser.add_argument("--all-tracks", action="store_true", help="score duplicates as well")
     parser.add_argument("--binary", type=Path, default=REPO / "target" / "release" / "robot-perception")
     a = parser.parse_args()
     recordings = sorted(d for d in a.simulated.iterdir() if (d / "labels.json").exists())
@@ -199,7 +227,7 @@ def main() -> None:
                     binary=a.binary)
     with ProcessPoolExecutor() as pool:
         if a.what == "score":
-            print_score(list(pool.map(partial(score, **settings), recordings)))
+            print_score(list(pool.map(partial(score, all_tracks=a.all_tracks, **settings), recordings)))
         else:
             runs = [recordings[i:i + RUN_RECORDINGS] for i in range(0, len(recordings), RUN_RECORDINGS)]
             print_health(list(pool.map(partial(health, **settings), [r for r in runs if len(r) > RUN_RECORDINGS // 2])))

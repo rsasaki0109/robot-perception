@@ -178,7 +178,7 @@ class PointPillars:
         return image.view(1, 64, GRID, GRID)
 
     def __call__(self, points: np.ndarray, min_score: float):
-        """[(class name, score, [x, y, z, length, width, height, yaw])]"""
+        """[(class name, score, [x, y, z, length, width, height, yaw, vx, vy])]"""
         import torch
         import torch.nn.functional as F
 
@@ -215,7 +215,8 @@ class PointPillars:
         a, scores = self.anchors[head][likely], scores[likely]
         found = np.column_stack([
             t[:, :2] * np.hypot(a[:, 3], a[:, 4])[:, None] + a[:, :2], t[:, 2] * a[:, 5] + a[:, 2],
-            np.exp(t[:, 3:6]) * a[:, 3:6], np.arctan2(t[:, 7] + np.sin(a[:, 6]), t[:, 6] + np.cos(a[:, 6]))])
+            np.exp(t[:, 3:6]) * a[:, 3:6], np.arctan2(t[:, 7] + np.sin(a[:, 6]), t[:, 6] + np.cos(a[:, 6])),
+            t[:, 8:10]])
         for k, label in enumerate(classes):
             best = np.argsort(-scores[:, k])[:1000]
             best = best[scores[best, k] > min_score]
@@ -232,6 +233,19 @@ def to_detector(points: np.ndarray, turn: np.ndarray, ego: np.ndarray, now_turn:
 def to_world(position: np.ndarray, turn: np.ndarray, ego: np.ndarray) -> np.ndarray:
     x, y, z = position
     return turn @ np.array([y + LIDAR_AHEAD_M, -x, z + LIDAR_ABOVE_M]) + ego
+
+
+def box_record(box: np.ndarray, turn: np.ndarray) -> dict:
+    """The engine's shape and velocity fields of a detection."""
+    length, width, height, yaw, vx, vy = box[3:9]
+    c, s = np.cos(yaw), np.sin(yaw)
+    corners = np.array([[u * length * c - v * width * s, u * length * s + v * width * c, w * height]
+                        for w in (-0.5, 0.5) for u, v in ((0.5, 0.5), (0.5, -0.5), (-0.5, -0.5), (-0.5, 0.5))])
+    to_ego = np.array([[0.0, 1, 0], [-1, 0, 0], [0, 0, 1]])  # x is to the right for the detector
+    return {"shape": {"height": round(float(height), 3), "width": round(float(width), 3),
+                      "length": round(float(length), 3), "rotation_y": 0.0,  # the corners are turned
+                      "corners": (corners @ (turn @ to_ego).T).round(3).reshape(-1).tolist()},
+            "velocity": (turn @ to_ego @ [vx, vy, 0])[:2].round(3).tolist()}
 
 
 def read_scan(path: Path) -> np.ndarray:
@@ -270,7 +284,7 @@ def fetch_lidar(recording: str, out: Path) -> None:
 
 
 def detect(recording: Path, lidar: Path, model: PointPillars, min_score: float):
-    """Detections [(class, position, score)] for each scan with labels, and
+    """Detections [(class, position, score, box)] for each scan with labels, and
     what simulate_detections.load returns."""
     import pyarrow.feather as feather
 
@@ -290,7 +304,7 @@ def detect(recording: Path, lidar: Path, model: PointPillars, min_score: float):
         points = np.concatenate([np.column_stack([
             to_detector(recent[t][:, :3], *pose[t], *pose[now]), recent[t][:, 3] * INTENSITY_SCALE,
             np.full(len(recent[t]), (now - t) * 1e-9)]) for t in sorted(recent, reverse=True)])
-        detections[now] = [(CLASSES[name], to_world(box[:3], *pose[now]), round(score, 4))
+        detections[now] = [(CLASSES[name], to_world(box[:3], *pose[now]), round(score, 4), box_record(box, pose[now][0]))
                            for name, score, box in model(points, min_score) if name in CLASSES]
     return [detections[t] for t in times], times, ego, objects
 

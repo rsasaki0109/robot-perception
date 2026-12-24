@@ -163,7 +163,8 @@ def load(recording: Path):
 
 
 def write_recording(out: Path, times, ego, detections, labels) -> None:
-    """`detections`: per scan [(class, position, score)]."""
+    """`detections`: per scan [(class, position, score)], or with more fields of
+    the engine's input as a fourth item."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "setup.json").write_text(json.dumps(SETUP))
     with (out / "inputs.jsonl").open("w") as f:
@@ -172,8 +173,8 @@ def write_recording(out: Path, times, ego, detections, labels) -> None:
                 "type": "lidar_batch", "schema_version": SCHEMA_VERSION, "sensor_id": LIDAR_SENSOR, "sequence": i,
                 "event_time_ns": t, "arrival_time_ns": t, "frame_id": SETUP["lidar_frame"],
                 "detections": [{"position": [round(float(x), 3) for x in position], "class": label, "score": score,
-                                "covariance": [0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01]}
-                               for label, position, score in detections[i]]}) + "\n")
+                                "covariance": [0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01], **(more[0] if more else {})}
+                               for label, position, score, *more in detections[i]]}) + "\n")
     (out / "labels.json").write_text(json.dumps(
         {"times_ns": times, "ego": [e[:2].round(3).tolist() for e in ego], "objects": labels}))
 
