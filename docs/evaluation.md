@@ -1179,7 +1179,7 @@ that is 0.5 s later, and how many false boxes it adds. At 15 to 30 m:
 
 | | car | truck | bus | trailer | motorcycle | bicycle | pedestrian |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| found | 93 % | 81 % | 92 % | 77 % | 73 % | 53 % | 85 % |
+| found | 93 % | 81 % | 92 % | 76 % | 72 % | 52 % | 84 % |
 | std along / across (m) | 0.28 / 0.16 | 0.46 / 0.16 | 0.54 / 0.14 | 0.79 / 0.29 | 0.28 / 0.19 | 0.20 / 0.11 | 0.16 / 0.14 |
 
 How the errors change within 0.5 s cannot be seen at 2 Hz, so there are two
@@ -1193,24 +1193,27 @@ Held-out half, vehicles (car, truck, bus, trailer); velocity error is the RMSE:
 
 | | rough: MOTA / switches / velocity | smooth: MOTA / switches / velocity |
 | --- | --- | --- |
-| pedestrian settings for all | 0.662 / 5162 | 0.603 / 3670 |
-| vehicle settings (as before), std 0.15 m | 0.844 / 562 / 1.2 m/s | 0.748 / 360 / 1.0 m/s |
-| the same, std 0.3 m (default now) | **0.856 / 207** / 0.8 m/s | **0.749 / 311** / 0.8 m/s |
+| pedestrian settings for all | 0.659 / 5110 / 2.1 m/s | 0.589 / 3685 / 1.9 m/s |
+| vehicle settings, std 0.15 m | 0.842 / 559 / 1.2 m/s | 0.735 / 332 / 1.0 m/s |
+| the same, std 0.3 m (default) | **0.854 / 201** / 0.8 m/s | **0.736 / 295** / 0.8 m/s |
+
+With two other seeds for the simulated errors the rough version gives 525 and
+534 switches at 0.15 m, and 226 and 215 at 0.3 m.
 
 - The scaled settings hold: vehicles faster than 10 m/s are found in 90 % of
-  the scans or more, against 3 to 25 % (rough) with the pedestrian settings.
+  the scans, against 2 to 24 % (rough) with the pedestrian settings.
 - What was wrong is the position error the node assumes when the detector gives
   none: 0.15 m, right for people. Most of the switches were of parked cars. It
   is now 0.3 m for vehicles and bicycles. 0.5 m gives a few switches less on
-  the tune half (232 against 262, 344 against 373) but larger velocity errors
-  above 15 m/s (1.4 against 1.1 m/s, 1.1 against 0.9).
-- Accelerations of 3 or 5 instead of 10 m^2/s^3 change little on the tune half
-  (238 and 245 against 262 switches, 339 and 348 against 373), and the
-  velocity error while braking or accelerating is within 0.03 m/s; 10 stays.
-- Association within 1.5 m loses vehicles above 15 m/s (found 0.72 against
-  0.87). 3 m gives fewer switches in the smooth version (310 against 373), as
-  many in the rough one, and more false tracks there (0.065 against 0.055 per
-  object). 2 m stays.
+  the tune half (262 against 300, 312 against 341) but larger velocity errors
+  above 15 m/s (1.3 against 1.0 m/s, 1.2 against 1.0).
+- Accelerations of 3 or 5 instead of 10 m^2/s^3 give about a tenth fewer
+  switches on the tune half (271 and 277 against 300, 303 and 311 against 341)
+  and the same MOTA within 0.002; 10 stays.
+- Association within 1.5 m loses vehicles above 15 m/s (found 0.74 against
+  0.90, 0.61 against 0.90). 3 m gives fewer switches (255 against 300, 296
+  against 341) but more false tracks (0.072 against 0.061 per object, 0.137
+  against 0.134) and no better MOTA. 2 m stays.
 
 With the **real detections** of nuScenes (2 Hz, no velocities, association
 within 6 m as above, a box per class, people at 0.15 m), 0.3 instead of 0.15 m
@@ -1220,8 +1223,25 @@ scans outweighs the position error.
 
 Not shown: real detections at 10 Hz, and roads faster than about 15 m/s (few
 in this data). A new vehicle must be found again within 2 m, that is up to
-20 m/s at 10 Hz; raise the distance for faster ones. The simulation scripts are
-not in the repository.
+20 m/s at 10 Hz; raise the distance for faster ones.
+
+To reproduce it (about 100 MB of labels; needs numpy, scipy and pyarrow, a
+minute or two in all):
+
+```sh
+cargo build --release -p robot-perception
+python3 scripts/argoverse2/fetch_labels.py av2-labels
+python3 scripts/argoverse2/simulate_detections.py av2-labels av2-rough --errors rough
+python3 scripts/argoverse2/measure_tracking.py score av2-rough --half test
+python3 scripts/argoverse2/measure_tracking.py score av2-rough --half test --position-std all=0.15
+```
+
+The settings are read from the ROS 2 node; `--position-std`, `--replay-args` and
+`--pedestrian-settings` change them, `--errors smooth` and `--seed` the errors.
+The detector's statistics are in `scripts/argoverse2/detector_model.json`;
+`measure_detector.py` made them from the nuScenes labels and the MEGVII
+detections. The numbers above are from these scripts. They replace those of a
+first version of the simulation, which led to the same conclusions.
 
 ## Reproducing
 
