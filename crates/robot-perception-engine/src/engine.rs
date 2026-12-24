@@ -27,7 +27,7 @@ use robot_perception_core::math::validate_covariance;
 use robot_perception_core::{
     BBox2D, BatchReport3D, Cartesian3DTracker, Cartesian3DTrackerConfig, ClassLabel, ClassPrior,
     FrameId, ObservationAssociation, ObservationBatch3D, ObservationOutcome, Position3DObservation,
-    Timestamp, TrackId, TrackLifecycleState,
+    Timestamp, Track3DSnapshot, TrackId, TrackLifecycleState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +46,12 @@ use crate::health::{
 use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
 use crate::pose_jump::{shift_output, PoseMonitor};
+use crate::refusals::{needed_std_m, ClassAssociations};
 use crate::reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig};
+
+/// How close to a track a refused detection must be to count as the track's,
+/// when the tracker has no `max_association_distance_m` (m).
+const DEFAULT_REFUSAL_DISTANCE_M: f64 = 1.0;
 
 /// How much camera information is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1113,7 +1118,9 @@ impl CameraAssistedLidarEngine {
                 min_score.is_none_or(|min| batch.detections[a.observation_index].score >= min)
             })
             .collect();
+        let associations = self.class_associations(&core_batch, &snapshots, &report, &strong);
         let health = self.health.frame(ScanFacts {
+            associations,
             event_ns: batch.event_time.as_nanos(),
             latency_ns: (arrival_time.as_nanos() != i64::MAX).then(|| {
                 arrival_time
@@ -1444,7 +1451,83 @@ impl CameraAssistedLidarEngine {
         }
     }
 
-    fn prune_track_state(&mut self, snapshots: &[robot_perception_core::Track3DSnapshot]) {
+    /// What the association did with the detections of each class: how many
+    /// it gave to a track, and which strong ones it refused although a track
+    /// of their class right next to them got nothing.
+    fn class_associations(
+        &self,
+        batch: &ObservationBatch3D,
+        snapshots: &[Track3DSnapshot],
+        report: &BatchReport3D,
+        strong: &[&ObservationAssociation],
+    ) -> BTreeMap<Option<u32>, ClassAssociations> {
+        let mut classes: BTreeMap<Option<u32>, ClassAssociations> = BTreeMap::new();
+        let mut free: Vec<&Track3DSnapshot> = Vec::new();
+        for snapshot in snapshots {
+            let recent = snapshot.last_observation_timestamp.is_some_and(|last| {
+                snapshot.state_timestamp.as_nanos() - last.as_nanos() <= RECENT_TRACK_NS
+            });
+            if snapshot.updated_in_last_batch {
+                // New tracks are updated by the detection they start with.
+                let taken = report.associations.iter().any(|a| {
+                    a.track_id == Some(snapshot.track_id)
+                        && a.outcome == ObservationOutcome::Updated
+                });
+                let class = snapshot.class_label.map(ClassLabel::value);
+                classes.entry(class).or_default().taken += usize::from(taken);
+            } else if recent && snapshot.lifecycle == TrackLifecycleState::Confirmed {
+                free.push(snapshot);
+            }
+        }
+        if free.is_empty() {
+            return classes;
+        }
+        let gate = self.config.tracker.gate_squared_mahalanobis;
+        let refused = strong.iter().filter(|a| {
+            matches!(
+                a.outcome,
+                ObservationOutcome::Spawned | ObservationOutcome::Unmatched
+            )
+        });
+        for association in refused {
+            let observation = &batch.observations[association.observation_index];
+            let offset = |s: &Track3DSnapshot| observation.position - s.position;
+            let nearest = free
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.class_label == observation.class_label)
+                .map(|(i, s)| (i, offset(s).xy().norm()))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((i, distance)) = nearest else {
+                continue;
+            };
+            let limit = self
+                .config
+                .tracker
+                .motion_of(observation.class_label)
+                .max_association_distance_m
+                .unwrap_or(DEFAULT_REFUSAL_DISTANCE_M);
+            if distance > limit {
+                continue;
+            }
+            let track = free[i];
+            let predicted: Matrix3<f64> = track.covariance.fixed_view::<3, 3>(0, 0).into();
+            let refused_by_gate = (predicted + observation.covariance)
+                .cholesky()
+                .is_some_and(|c| offset(track).dot(&c.solve(&offset(track))) > gate);
+            if refused_by_gate {
+                free.swap_remove(i);
+                classes
+                    .entry(observation.class_label.map(ClassLabel::value))
+                    .or_default()
+                    .refused
+                    .push(needed_std_m(&offset(track), &predicted, gate));
+            }
+        }
+        classes
+    }
+
+    fn prune_track_state(&mut self, snapshots: &[Track3DSnapshot]) {
         let live: std::collections::HashSet<TrackId> =
             snapshots.iter().map(|snapshot| snapshot.track_id).collect();
         self.shapes.retain(|id, _| live.contains(id));
@@ -1453,10 +1536,7 @@ impl CameraAssistedLidarEngine {
         self.confidence.retain(|id, _| live.contains(id));
     }
 
-    fn track_outputs(
-        &self,
-        snapshots: &[robot_perception_core::Track3DSnapshot],
-    ) -> Vec<TrackOutput> {
+    fn track_outputs(&self, snapshots: &[Track3DSnapshot]) -> Vec<TrackOutput> {
         snapshots
             .iter()
             .map(|snapshot| {

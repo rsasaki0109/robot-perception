@@ -1229,3 +1229,71 @@ mod operations {
         assert!(track.nis_average.is_some());
     }
 }
+
+/// Ten parked cars whose boxes are now and then 1 m off.
+fn understated(std_m: f64, max_refused_share: f64) -> robot_perception_engine::FrameHealth {
+    let mut config = EngineConfig {
+        mode: TrackingMode::LidarOnly,
+        ..EngineConfig::default()
+    };
+    config.health.max_refused_share = max_refused_share;
+    let mut engine =
+        robot_perception_engine::CameraAssistedLidarEngine::new(config, test_calibration(), None)
+            .unwrap();
+    for k in 0..200_u64 {
+        let t = Timestamp::from_nanos(k as i64 * 100_000_000);
+        let detections = (0..10)
+            .map(|car| {
+                let off = if k > 10 && (k + 7 * car) % 50 == 0 {
+                    0.9
+                } else {
+                    0.0
+                };
+                let position = Vector3::new(10.0 * car as f64, off, 0.0);
+                LidarDetection {
+                    covariance: Matrix3::identity() * std_m * std_m,
+                    ..lidar_detection(position, Some(1))
+                }
+            })
+            .collect();
+        let batch = robot_perception_engine::LidarBatch {
+            sensor_id: robot_perception_core::SensorId::new(1),
+            sequence: k,
+            event_time: t,
+            frame_id: "velodyne".into(),
+            detections,
+            landmarks: Vec::new(),
+            sensor_pose: None,
+        };
+        engine.ingest(robot_perception_engine::EngineBatch::Lidar(batch), t);
+    }
+    engine.flush().unwrap();
+    engine
+        .lidar_frames()
+        .last()
+        .unwrap()
+        .health
+        .clone()
+        .unwrap()
+}
+
+#[test]
+fn a_position_std_that_is_too_small_is_reported_with_the_one_needed() {
+    let fault = "position_std_too_small".to_string();
+    let health = understated(0.05, 0.002);
+    assert!(health.faults.contains(&fault));
+    let [class] = &health.understated_position_std[..] else {
+        panic!("{:?}", health.understated_position_std);
+    };
+    assert_eq!(class.class_label, Some(1));
+    assert!((0.01..0.03).contains(&class.refused_share), "{class:?}");
+    assert!((0.1..0.35).contains(&class.suggested_std_m), "{class:?}");
+    // What it asks for is enough.
+    for health in [
+        understated(class.suggested_std_m, 0.002),
+        understated(0.05, 1.0),
+    ] {
+        assert!(!health.faults.contains(&fault));
+        assert!(health.understated_position_std.is_empty());
+    }
+}

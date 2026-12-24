@@ -43,6 +43,7 @@ pub mod landmarks;
 pub mod noise_calibration;
 mod pose_delay;
 pub mod pose_jump;
+mod refusals;
 pub mod reorder;
 pub mod replay;
 pub mod setup;
@@ -77,6 +78,7 @@ pub use noise_calibration::{
     NoiseCalibration,
 };
 pub use pose_jump::ContinuousMap;
+pub use refusals::UnderstatedPositionStd;
 pub use reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig, ReorderCounters};
 pub use setup::EngineSetup;
 pub use smoother::FixedLagSmoother;

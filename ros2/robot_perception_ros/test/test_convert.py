@@ -286,6 +286,16 @@ def test_a_late_pose_is_reported_with_its_delay():
     assert ("pose_delay_ms", "99") in values and ("pose_delay_std_ms", "4") in values
 
 
+def test_a_class_whose_position_std_is_too_small_is_named():
+    summary = convert.HealthSummary()
+    summary.add({"status": "degraded", "faults": ["position_std_too_small"], "understated_position_std": [
+        {"class_label": 1, "refused_share": 0.0162, "suggested_std_m": 0.221}]})
+    summary.add({"status": "ok", "faults": []})
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "position_std_too_small"
+    assert ("position_std class 1", "needs 0.22 m (1.6 % refused)") in values
+
+
 def test_a_blind_direction_is_reported_with_the_fault():
     summary = convert.HealthSummary()
     summary.add({"status": "degraded", "faults": ["blind_sector"], "blind_direction_deg": 90.0})
