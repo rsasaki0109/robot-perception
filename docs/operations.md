@@ -55,6 +55,7 @@ Each `lidar_frame` record has a `health` object:
 | `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure; the tracks [follow it](#ego-pose-jumps) |
 | `pose_frozen` | degraded | The ego pose is exactly the same for 3 scans although the robot moved at 0.5 m/s or more just before | Localization or odometry stopped updating |
 | `heading_error` | degraded | The ego heading was off, and the tracks were turned with it, at least 3 times within the last minute; see [small heading errors](#small-heading-errors) | Localization that is slow or late, poses interpolated between sparse ones, wrong time stamps |
+| `pose_delay` | degraded | The ego poses are more than 50 ms later or earlier than the scans, beyond twice the uncertainty of the estimate; `pose_delay_ms` tells how much. See [late poses](#late-poses) | Wrong time stamps, clocks that are not synchronised, latency of the localization that is not in its stamps |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
@@ -70,7 +71,8 @@ happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
 `--health-min-hit-rate`, `--health-max-unmatched-share`,
-`--health-blind-sector-tracks` and `--health-heading-errors`.
+`--health-blind-sector-tracks`, `--health-heading-errors` and
+`--health-max-pose-delay-ms`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
@@ -199,11 +201,10 @@ labels, so this says nothing about tracking accuracy.
   Registering the point clouds shows a real error at all 18 (1.2 to 4.5 degrees
   within 0.3 s). In 60 random pieces of 10 s it is above 1.5 degrees in 0.04 %
   of the pairs of scans.
-- **Late poses are found much less often than on CODa.** Poses delayed on
-  purpose in 14 recordings (30 min): `heading_error` is raised in 0 % of the
-  time at 50 ms, 5 % at 100 ms and 54 % at 200 ms (CODa: 72, 93 and 96 %).
-  `pose_delay_ms` is hardly shown at 100 ms and too low at 200 ms (median 130).
-  No `heading_error` does not mean that the poses are on time.
+- **Late poses** made the tracks turn less often than on CODa: with poses
+  delayed on purpose by 100 ms `heading_error` was raised in 5 % of the time
+  (CODa: 93 %). They are now judged by all tracks together, see
+  [late poses](#late-poses).
 - **Faults injected** with `scripts/eval/fault_injection.py` into 12 random
   pieces of 15 s, for 2 s: 20 of the 21 kinds are found in all 12, a frozen
   pose in 11.
@@ -748,35 +749,74 @@ correct ids.
   `--no-follow-heading-errors` (`EngineConfig::follow_heading_errors`) turns it
   off; `heading_shifts` in the diagnostics counts the scans.
 
-**Is the localization late?** The tracks survive these errors, but everything
-placed in the map with the same pose is off, so the health reports them:
-`heading_error_deg` (the turn at this scan), `heading_errors` (how often within
-the last minute) and, from 3 on, the fault `heading_error`
-(`--health-heading-errors`). A pose that is late is off in proportion to how
-much the turn rate changed; if at least 5 errors of the last 5 minutes agree,
-`pose_delay_ms` estimates how late the poses are against the scans (negative:
-early). The ROS 2 node adds the values to `/diagnostics`.
+The tracks survive these errors, but everything placed in the map with the same
+pose is off, so the health reports them: `heading_error_deg` (the turn at this
+scan), `heading_errors` (how often within the last minute) and, from 3 on, the
+fault `heading_error` (`--health-heading-errors`). Frozen detections, a frozen
+pose and strong pose noise can raise it as well. It counts a minute, so it stays
+for up to that long after such a fault.
 
-The 26 CODa recordings joined to 9.6 minutes, with the heading corrected from
-the point clouds or as it is, and the poses delayed on purpose:
+### Late poses
 
-| delay added | corrected: time with the fault | estimate (median, 10-90 %) | as recorded: time with the fault | estimate |
-| --- | --- | --- | --- | --- |
-| 0 | 0 % | - | 53 % | hardly ever shown |
-| 50 ms | 72 % | 46 (40-51) | 72 % | 82 (58-89) |
-| 100 ms | 93 % | 107 (91-125) | 87 % | 140 (85-145) |
-| 200 ms | 96 % | 195 (165-215) | 96 % | 231 (188-257) |
-| -50 ms | 66 % | -39 (-49 to -37) | 74 % | -37 (-74 to -3) |
+If the ego pose used for a scan is really that of 100 ms earlier, everything
+around the robot is off by the way it moved and turned within 100 ms. While the
+robot drives evenly nobody can tell, but when it turns or changes its speed, all
+tracks swerve with it. For each second the engine places the detections of the
+tracks with poses of -300 to 400 ms, and the delay that lets the tracks move
+most evenly wins. The newest seconds that are certain enough together (at least
+20, standard deviation below 8 ms, at most the last 180) give
 
-- The first report came after 25-46 s. It needs a robot that turns and at least
-  4 people; without them a late pose goes unnoticed.
-- Other heading errors on top (as recorded) make the estimate less exact. Take
-  it as a hint where to look (time synchronisation, localization latency), not
-  as a value to correct with.
-- Frozen detections, a frozen pose and strong pose noise can raise it as well.
-  It counts a minute, so it stays for up to that long after such a fault.
-- The limits were chosen on the same recordings. On [another robot](#checked-on-another-robot-crowdbot)
-  late poses were found much less often.
+- `pose_delay_ms`: how much later than the scans the poses are (negative:
+  earlier), and `pose_delay_std_ms`, its standard deviation. Both are missing
+  until there is enough to go by. The ROS 2 node adds them to `/diagnostics`.
+- the fault `pose_delay`: more than 50 ms off, beyond two standard deviations
+  (`--health-max-pose-delay-ms`, 0 disables).
+
+It replaces an estimate from single heading errors that needed 4 people and
+an error of 1.5 degrees; one person is enough now. Poses delayed on purpose,
+"found" is the share of the time with the fault:
+
+| delay added | CrowdBot, 21 recordings: found | first after (median) | estimate (median, 10-90 %) | CODa, 26 recordings joined: found | estimate |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0 % | - | 10 (-7 to 24) | 0 % | -1 (-8 to 4) |
+| 50 ms | 45 % | 35 s | 63 (50-75) | 9 % | 48 (40-55) |
+| 100 ms | 75 % | 21 s | 112 (100-124) | 96 % | 98 (92-104) |
+| 200 ms | 75 % | 21 s | 213 (198-225) | 96 % | 198 (191-204) |
+| -100 ms | 72 % | 21 s | -84 (-98 to -70) | | |
+
+At 100 ms and more every recording was found. CODa has the heading corrected
+from the point clouds here; with the heading errors as recorded 100 ms are found
+in 86 % of the time and estimated as 110. The row without delay is from the 84
+CrowdBot recordings not used to choose the limits, the others from 21 of them.
+
+- **False alarms**: none in the 98 CrowdBot recordings (216 min) and the 9.6 min of
+  CODa. The limits were chosen on 14 of them. The first version raised two in
+  the other 84, for 8 s in total; a change made for noisy poses (see below)
+  removed them, so these 84 are no longer entirely unseen.
+- As recorded, the poses of CrowdBot seem to be about 10 ms late, which adds to
+  the delay in the table.
+- An independent check: CODa's poses are about 65 ms early, as found before by
+  how sharp the point clouds become (`convert_coda.py --pose-offset-ms`). For the
+  eight windows with their poses as given, a prototype of this estimate says
+  42 to 69 ms early. (The joined recordings in the table have that offset removed.)
+- Other faults (seven CrowdBot recordings, 1 s in every 20 s or all the time):
+  frozen poses or detections, pose jumps, drift, a third of the detections or
+  every second scan missing never raise it. Pose noise does for a short time:
+  1.6 % of the time with 1 degree of heading noise at every scan, 0.1 % with
+  5 cm of position noise.
+
+What it needs, and what it does not tell:
+
+- The robot must turn or change its speed near tracked objects. Without that
+  `pose_delay_ms` stays empty, or keeps its last value, and a late pose goes
+  unnoticed.
+- Scans at least every 300 ms, and the sensor's pose (`sensor_pose`, or the
+  setup's `poses`; the ROS 2 node sends it unless the detections already are in
+  the tracking frame).
+- It compares poses and detections. A detector that stamps its output wrongly
+  looks the same as a late pose. A delay beyond 300 to 400 ms is not found.
+- Take it as a hint where to look, or as a first value for a fixed offset; the
+  engine does not correct the poses with it.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.

@@ -1149,6 +1149,17 @@ impl CameraAssistedLidarEngine {
                 .collect(),
             positions: batch.detections.iter().map(|d| d.position).collect(),
             pose: raw_pose,
+            tracked: {
+                let to_sensor = lidar_pose.rotation().transpose();
+                let position = |a: &ObservationAssociation| {
+                    let seen = core_batch.observations[a.observation_index].position;
+                    to_sensor * (seen - lidar_pose.translation())
+                };
+                let tracked = report.associations.iter();
+                tracked
+                    .filter_map(|a| Some((a.track_id?.value(), position(a))))
+                    .collect()
+            },
             heading_shift_deg: heading_shift
                 .as_ref()
                 .map(|shift: &Vec<f64>| shift[4].atan2(shift[0]).to_degrees()),

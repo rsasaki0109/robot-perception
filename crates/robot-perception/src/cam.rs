@@ -139,6 +139,8 @@ pub struct TrackerOverrides {
     pub health_blind_sector_tracks: Option<usize>,
     /// Health: `heading_error` from this many within a minute; 0 disables.
     pub health_heading_errors: Option<usize>,
+    /// Health: `pose_delay` above this many ms; 0 disables.
+    pub health_max_pose_delay_ms: Option<f64>,
     /// Health: `unmatched_detections` above this share; 1 disables.
     pub health_max_unmatched_share: Option<f64>,
     /// Health: filter inconsistent above this NIS average.
@@ -449,6 +451,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_heading_errors {
         config.health.heading_errors_per_minute = value;
+    }
+    if let Some(value) = overrides.health_max_pose_delay_ms {
+        config.health.max_pose_delay_ms = value;
     }
     if let Some(value) = overrides.health_max_unmatched_share {
         config.health.max_unmatched_share = value;
