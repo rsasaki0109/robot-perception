@@ -841,12 +841,12 @@ deviation for everything; "raised" is the share of the time with the fault:
 
 | data | std claimed | raised | first after (median) | suggested (median) |
 | --- | --- | --- | --- | --- |
-| Argoverse 2, rough detector, 21 min | 0.05 m | 99.8 % | cars 0 s | cars 0.21, buses 0.30 m |
-| | 0.1 m | 99 % | cars 2 s | cars 0.22, buses 0.31 m |
-| | 0.15 m | 84 % | cars 26 s, buses 105 s | cars 0.28, buses 0.31 m |
-| | 0.2 m | 42 %, only buses and trailers | 222 s | buses 0.35 m |
+| Argoverse 2, rough detector, 21 min | 0.05 m | 99.8 % | cars 0 s | cars 0.21, buses 0.28 m |
+| | 0.1 m | 99 % | cars 1 s | cars 0.22, buses 0.28 m |
+| | 0.15 m | 93 % | cars 6 s, buses 83 s | cars 0.30, buses 0.29 m |
+| | 0.2 m | 39 %, only buses and trailers | 188 s | buses 0.29 m |
 | | 0.3 m | 0 % | | |
-| Argoverse 2, smooth detector, 21 min | 0.1 m | 47 %, only buses and trailers | 196 s | buses 0.19 m |
+| Argoverse 2, smooth detector, 21 min | 0.1 m | 49 %, mostly buses and trailers | 193 s | buses 0.20 m |
 | | 0.15 m and more | 0 % | | |
 | CrowdBot, people, 14 recordings, 29 min | 0.05 m | 99 % | 1 s | 0.18 m |
 | | 0.1 m | 96 % | 3 s | 0.21 m |
@@ -856,13 +856,14 @@ deviation for everything; "raised" is the share of the time with the fault:
 | | 0.2 m | 0 % | | |
 
 The Argoverse 2 detections are simulated from its labels
-([evaluation.md](evaluation.md#vehicles-at-10-hz)); 0.2 % was chosen on
-recordings other than those in the table.
+([evaluation.md](evaluation.md#vehicles-at-10-hz)), and the rows come from
+`scripts/argoverse2/measure_tracking.py health <simulated> --half test
+--position-std all=0.1`; 0.2 % was chosen on recordings of the other half.
 
 - It costs ids: on CODa a claimed 0.05 m gives 1637 ID switches, 0.1 m 1082,
   0.2 m 907 and 0.3 m 881. On the rough Argoverse 2 detections (the 75
-  recordings that the table is taken from) 0.1 m gives 2578, the suggested
-  values 432, and 0.3 m for every vehicle and bicycle 373.
+  recordings of the test half) 0.1 m for vehicles and bicycles
+  gives 2492, the suggested values 427, and 0.3 m 404.
 - Frozen or late poses, pose jumps, noise, drift, and detections that are frozen
   or missing do not raise it (seven CrowdBot recordings with 0.2 m).
 - It only finds errors that are too small, not too large, and only while tracks
@@ -984,7 +985,7 @@ detector, 0.5 to 0.7 m for trucks and buses. If the input claims 0.15 m, a
 detection that is off by more is taken for another object, and even parked cars
 change their ids. If the detector gives no covariance, use a standard deviation
 of 0.3 m for vehicles and bicycles; the ROS 2 node does (`class_position_std`).
-That cut the ID switches of vehicles from 562 to 207 in simulated detections at
+That cut the ID switches of vehicles from 559 to 201 in simulated detections at
 10 Hz ([evaluation.md](evaluation.md#vehicles-at-10-hz)).
 
 On nuScenes, without measured velocities, the four options cut the ID switches of all
