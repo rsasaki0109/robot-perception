@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Breaks a recording on purpose and measures detection and recovery.
 
-usage: fault_injection.py --binary target/release/factor-tracker <window-dir>...
+usage: fault_injection.py --binary target/release/robot-perception <window-dir>...
            [--start 80] [--scans 20] [--faults a,b] [--jobs 4] [--json out.json]
            [-- <replay flags>]
   window-dir  setup.json, inputs.jsonl and truth.jsonl (e.g. from

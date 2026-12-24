@@ -4,13 +4,13 @@
 ![Rust 1.89+](https://img.shields.io/badge/Rust-1.89%2B-orange)
 [![MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Multi-object tracking for robots, in Rust.** Feed `factor-tracker` timestamped detections from a LiDAR or camera detector. Get track IDs, positions, velocities, and covariance in a common frame for 3D LiDAR tracking, or tracked image boxes in 2D. Camera detections can associate with 3D LiDAR tracks and supply class evidence.
+**Multi-object tracking for robots, in Rust.** Feed `robot-perception` timestamped detections from a LiDAR or camera detector. Get track IDs, positions, velocities, and covariance in a common frame for 3D LiDAR tracking, or tracked image boxes in 2D. Camera detections can associate with 3D LiDAR tracks and supply class evidence.
 
-[Try the camera demo](https://rsasaki0109.github.io/robot-perception/) · [CLI and Rust API](docs/usage.md) · [ROS 2](ros2/factor_tracker_ros) · [Benchmark reproduction](docs/evaluation.md)
+[Try the camera demo](https://rsasaki0109.github.io/robot-perception/) · [CLI and Rust API](docs/usage.md) · [ROS 2](ros2/robot_perception_ros) · [Benchmark reproduction](docs/evaluation.md)
 
 ![Bird’s-eye comparison of two trackers on the same 16 seconds of CODa sequence 20. Red rings mark ID switches and arrows show estimated velocity.](assets/compare_ab3dmot.gif)
 
-On this CODa clip, the AB3DMOT-style baseline made 25 ID switches with a median velocity error of 0.17 m/s. `factor-tracker` with 0.5 s smoothing made 6 switches with 0.13 m/s error. Both use CODa PV-RCNN detections, with their detection settings selected on development data. See [Results](#results) for the full evaluation and its limits.
+On this CODa clip, the AB3DMOT-style baseline made 25 ID switches with a median velocity error of 0.17 m/s. `robot-perception` with 0.5 s smoothing made 6 switches with 0.13 m/s error. Both use CODa PV-RCNN detections, with their detection settings selected on development data. See [Results](#results) for the full evaluation and its limits.
 
 ## Quick start
 
@@ -19,19 +19,19 @@ Clone the repository with Rust 1.89 or newer. The synthetic examples run on CPU.
 ```sh
 git clone https://github.com/rsasaki0109/robot-perception.git
 cd robot-perception
-cargo run --release -p factor-tracker -- cam-demo --out-dir cam-demo-out
+cargo run --release -p robot-perception -- cam-demo --out-dir cam-demo-out
 ```
 
 Open `cam-demo-out/report.html` to compare LiDAR-only, camera-associated, and camera-assisted tracking. The run also generates a calibration file and a JSONL recording you can feed through the live interface.
 
 ```sh
-cargo run --release -p factor-tracker -- stream --setup cam-demo-out/setup.json \
+cargo run --release -p robot-perception -- stream --setup cam-demo-out/setup.json \
   < cam-demo-out/inputs.jsonl > cam-demo-out/live-tracks.jsonl
 ```
 
 Use the same stdin/stdout interface from a simulator or a detector process. Robot Native Engine's Go2 people example uses it in a closed-loop simulation. See the [stream schema and camera modes](docs/camera-lidar.md) and the [Go2 integration](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md).
 
-For standalone 2D and 3D tracking examples, run `cargo run -p factor-tracker -- demo --out-dir demo-out` and open the generated HTML views.
+For standalone 2D and 3D tracking examples, run `cargo run -p robot-perception -- demo --out-dir demo-out` and open the generated HTML views.
 
 ## Ways to integrate
 
@@ -39,7 +39,7 @@ For standalone 2D and 3D tracking examples, run `cargo run -p factor-tracker -- 
 | --- | --- |
 | [CLI](docs/usage.md) | Live JSONL tracking, deterministic replay, evaluation, and HTML reports |
 | [Rust crates](docs/architecture.md) | Embed the CPU-only tracker in a Rust application. The core depends on `nalgebra` and `thiserror`. |
-| [ROS 2 node](ros2/factor_tracker_ros) | Consume detections with TF and publish live tracks and optional delayed smoothed tracks |
+| [ROS 2 node](ros2/robot_perception_ros) | Consume detections with TF and publish live tracks and optional delayed smoothed tracks |
 | [Browser demo](https://rsasaki0109.github.io/robot-perception/) | Track people in image coordinates with the WebAssembly 2D tracker |
 
 ## Tracking options
@@ -52,7 +52,7 @@ For standalone 2D and 3D tracking examples, run `cargo run -p factor-tracker -- 
 
 ## Operating it on a robot
 
-Every output frame carries a health status (`ok` / `degraded` / `failed`, with fault codes such as `scan_gap`, `tracks_missed` and `pose_jump`; checked by breaking recordings on purpose). Every track carries its 6x6 covariance, per-axis standard deviations, a 95 % position ellipse, and a NIS consistency check. An invalid batch, a broken track or a log replayed from the start no longer stops tracking, and a jump of the ego pose, a single wrong time stamp or an outage of a few seconds no longer costs most track ids. `stream --input-timeout-ms` reports a silent detector. The ROS 2 node publishes `/diagnostics` and restarts a crashed engine. `factor-tracker calibrate` scales the reported covariance to labelled data, so the 95 % ellipse holds 95 % of the true positions, without changing the tracking. Each track reports how likely it moved to another person within the last second (`id_change_probability`). Optional settings re-acquire lost tracks with their ids and reset implausible velocities. See [`docs/operations.md`](docs/operations.md).
+Every output frame carries a health status (`ok` / `degraded` / `failed`, with fault codes such as `scan_gap`, `tracks_missed` and `pose_jump`; checked by breaking recordings on purpose). Every track carries its 6x6 covariance, per-axis standard deviations, a 95 % position ellipse, and a NIS consistency check. An invalid batch, a broken track or a log replayed from the start no longer stops tracking, and a jump of the ego pose, a single wrong time stamp or an outage of a few seconds no longer costs most track ids. `stream --input-timeout-ms` reports a silent detector. The ROS 2 node publishes `/diagnostics` and restarts a crashed engine. `robot-perception calibrate` scales the reported covariance to labelled data, so the 95 % ellipse holds 95 % of the true positions, without changing the tracking. Each track reports how likely it moved to another person within the last second (`id_change_probability`). Optional settings re-acquire lost tracks with their ids and reset implausible velocities. See [`docs/operations.md`](docs/operations.md).
 
 ## Results
 
@@ -60,14 +60,14 @@ Every output frame carries a health status (`ok` / `degraded` / `failed`, with f
 
 Pedestrians on the nuScenes validation split with the MEGVII detections
 (nuScenes' official tracking baseline input), scored by the official devkit.
-factor-tracker's settings were chosen on half of the scenes and the other
+robot-perception's settings were chosen on half of the scenes and the other
 half scored once; Chiu et al. ran with their published setting.
 
 | tracker | held-out half AMOTA | AMOTP (m) | recall | MOTA | ID switches | whole split AMOTA |
 | --- | --- | --- | --- | --- | --- | --- |
 | AB3DMOT (official baseline results) | 0.109 | 1.738 | 0.242 | 0.135 | 448 | 0.094 |
 | Chiu et al. (challenge winner, NeurIPS 2019) | 0.721 | 0.570 | 0.780 | 0.622 | 143 | 0.754 |
-| **factor-tracker** | **0.768** | **0.417** | **0.804** | **0.643** | **124** | **0.798** |
+| **robot-perception** | **0.768** | **0.417** | **0.804** | **0.643** | **124** | **0.798** |
 
 The detections' velocities are used as measurements (`--velocity-std`).
 Reproduction and the tuning steps: [`docs/evaluation.md`](docs/evaluation.md).
@@ -82,11 +82,11 @@ labels.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Kalman + Mahalanobis gate | 0.1, >= 0.4 | 0.600 | 0.722 | 1151 | 0.224 | 0.745 | 0.888 | 22 | 0.129 |
 | AB3DMOT-style | 0.1, >= 0.4 | 0.618 | 0.746 | 987 | 0.227 | 0.764 | 0.882 | 28 | 0.133 |
-| factor-tracker | 0.3, >= 0.5 | 0.628 | 0.772 | 773 | 0.218 | 0.777 | 0.902 | **18** | 0.129 |
+| robot-perception | 0.3, >= 0.5 | 0.628 | 0.772 | 773 | 0.218 | 0.777 | 0.902 | **18** | 0.129 |
 | + 0.5 s smoothing | 0.3, >= 0.5 | 0.638 | 0.773 | 767 | 0.155 | **0.782** | 0.905 | **18** | **0.099** |
 | **+ 0.5 s smoothing + pose correction** | 0.3, >= 0.5 | **0.640** | **0.793** | **562** | **0.153** | 0.774 | **0.908** | **18** | 0.102 |
 
-factor-tracker runs with distance association and no new track within 0.8 m
+robot-perception runs with distance association and no new track within 0.8 m
 of a confirmed one, which absorbs the duplicate boxes of the looser NMS.
 Each tracker uses the detection setting that is best for it on dev (5
 windows); held-out (3 windows) was scored once per setting. Pose correction
@@ -127,12 +127,12 @@ flowchart TD
 ## Demos
 
 <p align="center">
-  <img src="assets/hero.gif" alt="factor-tracker on a Clearpath Husky robot driving through a campus crowd (CODa sequence 20): camera frames with projected 3D track boxes (left), Ouster OS1-128 scan with pedestrian tracks in a bird's-eye view (right)" width="100%">
+  <img src="assets/hero.gif" alt="robot-perception on a Clearpath Husky robot driving through a campus crowd (CODa sequence 20): camera frames with projected 3D track boxes (left), Ouster OS1-128 scan with pedestrian tracks in a bird's-eye view (right)" width="100%">
 </p>
 <p align="center"><em>Camera + LiDAR on a wheeled robot (CODa seq 20, Ouster OS1-128).</em></p>
 
 <p align="center">
-  <img src="assets/hero_mid360.gif" alt="factor-tracker on GrandTour ETH-2: ANYmal quadruped with a Livox Mid-360 and a front camera among people in the ETH main hall" width="100%">
+  <img src="assets/hero_mid360.gif" alt="robot-perception on GrandTour ETH-2: ANYmal quadruped with a Livox Mid-360 and a front camera among people in the ETH main hall" width="100%">
 </p>
 <p align="center"><em>Livox Mid-360 + camera on a quadruped (GrandTour ETH-2); see <a href="docs/mid360.md"><code>docs/mid360.md</code></a>.</em></p>
 

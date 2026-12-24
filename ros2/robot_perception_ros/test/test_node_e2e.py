@@ -1,0 +1,232 @@
+"""End-to-end: a moving robot sees one standing and one walking person.
+
+Detections are published in the robot frame (`base_link`) while `base_link`
+moves through `odom` at 0.5 m/s, and `odom` is placed in `map` by a
+localization that may jump. The tracks must come out in the tracking frame
+with the standing person at rest and the walker at 1 m/s, which only holds if
+the node applies TF at each detection's stamp. The other tests break the
+scene (localization jump, no detections, engine crash) and check that the
+tracks go on and `/diagnostics` tells.
+
+Needs ROS 2 and a built robot-perception (ROBOT_PERCEPTION, default: the
+workspace's target/release binary). Without them the tests are skipped, or
+fail if REQUIRE_ROS_E2E is set (CI).
+"""
+
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+REQUIRED = bool(os.environ.get("REQUIRE_ROS_E2E"))
+if REQUIRED:
+    import rclpy
+else:
+    rclpy = pytest.importorskip("rclpy")
+
+from derived_object_msgs.msg import ObjectWithCovarianceArray  # noqa: E402
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus  # noqa: E402
+from geometry_msgs.msg import TransformStamped  # noqa: E402
+from rclpy.executors import SingleThreadedExecutor  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.parameter import Parameter  # noqa: E402
+from tf2_ros import TransformBroadcaster  # noqa: E402
+from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose  # noqa: E402
+from visualization_msgs.msg import MarkerArray  # noqa: E402
+
+from robot_perception_ros.tracker_node import TrackerNode  # noqa: E402
+
+CLI = os.environ.get(
+    "ROBOT_PERCEPTION", str(Path(__file__).resolve().parents[3] / "target" / "release" / "robot-perception"))
+ROBOT_SPEED = 0.5
+JUMP_M = 3.0
+STANDING, WALKING = (5.0, 1.0), (3.0, -2.0)
+
+
+def people_at(t):
+    """Positions in `odom` at time t (s): a standing and a walking person."""
+    return [(*STANDING, 0.9), (WALKING[0], WALKING[1] + 1.0 * t, 0.9)]
+
+
+class Scene(Node):
+    def __init__(self):
+        super().__init__("scene")
+        self.tf = TransformBroadcaster(self)
+        self.pub = self.create_publisher(Detection3DArray, "detections", 10)
+        self.tracks, self.smoothed, self.jumps, self.diagnostics, self.markers = [], [], [], [], []
+        self.create_subscription(ObjectWithCovarianceArray, "tracks", self.tracks.append, 10)
+        self.create_subscription(ObjectWithCovarianceArray, "tracks/smoothed", self.smoothed.append, 10)
+        self.create_subscription(TransformStamped, "tracks/pose_jump", self.jumps.append, 10)
+        self.create_subscription(DiagnosticArray, "/diagnostics", self.diagnostics.append, 10)
+        self.create_subscription(MarkerArray, "tracks/markers", self.markers.append, 10)
+        self.t0 = self.get_clock().now()
+
+    def step(self, publish_detections, map_x=0.0):
+        now = self.get_clock().now()
+        t = (now - self.t0).nanoseconds * 1e-9
+        robot_x = ROBOT_SPEED * t
+        transforms = []
+        for parent, child, x in (("map", "odom", map_x), ("odom", "base_link", robot_x)):
+            tf = TransformStamped()
+            tf.header.stamp = now.to_msg()
+            tf.header.frame_id = parent
+            tf.child_frame_id = child
+            tf.transform.translation.x = x
+            tf.transform.rotation.w = 1.0
+            transforms.append(tf)
+        self.tf.sendTransform(transforms)
+        if not publish_detections:
+            return
+        msg = Detection3DArray()
+        msg.header.stamp = now.to_msg()
+        msg.header.frame_id = "base_link"
+        for x, y, z in people_at(t):
+            detection = Detection3D()
+            detection.bbox.center.position.x = x - robot_x
+            detection.bbox.center.position.y = y
+            detection.bbox.center.position.z = z
+            hypothesis = ObjectHypothesisWithPose()
+            hypothesis.hypothesis.class_id = "person"
+            hypothesis.hypothesis.score = 0.9
+            detection.results.append(hypothesis)
+            msg.detections.append(detection)
+        self.pub.publish(msg)
+
+    def messages(self):
+        """Every distinct text in /diagnostics, with its level."""
+        return {(s.level, s.message) for a in self.diagnostics for s in a.status}
+
+
+def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None,
+              frozen=None):
+    """Runs the node for `scans` scans (10 Hz) and returns the scene with the
+    messages it received. From scan `jump_at` on the localization is off by
+    `JUMP_M`; the scans in `silent` are not published; at scan `crash_at` the
+    engine process is killed; it is stopped during the scans `frozen`."""
+    if not Path(CLI).exists():
+        if REQUIRED:
+            pytest.fail(f"robot-perception not built at {CLI}")
+        pytest.skip(f"robot-perception not built at {CLI}")
+    rclpy.init()
+    try:
+        tracker = TrackerNode(parameter_overrides=[
+            Parameter("engine_executable", value=CLI),
+            Parameter("tracking_frame", value=frame),
+            *parameters,
+        ])
+        scene = Scene()
+        executors = []
+        for node in (tracker, scene):
+            executor = SingleThreadedExecutor()
+            executor.add_node(node)
+            threading.Thread(target=executor.spin, daemon=True).start()
+            executors.append(executor)
+        # TF at 50 Hz; detections at 10 Hz, stamped after the latest TF (as on
+        # a real robot, where odometry lags the sensor slightly).
+        start = time.monotonic()
+        for tick in range(5 * scans):
+            time.sleep(max(start + 0.02 * tick - time.monotonic(), 0.0))
+            scan, phase = divmod(tick, 5)
+            map_x = JUMP_M if jump_at is not None and scan >= jump_at else 0.0
+            scene.step(phase == 4 and scan not in silent, map_x)
+            if scan == crash_at and phase == 0:
+                tracker.engine.kill()
+            if frozen and phase == 0 and scan in (frozen.start, frozen.stop):
+                tracker.engine.send_signal(signal.SIGSTOP if scan == frozen.start else signal.SIGCONT)
+        time.sleep(1.2)  # the last scans and one more /diagnostics
+        for executor in executors:
+            executor.shutdown()
+        tracker.destroy_node()
+        scene.destroy_node()
+        return scene
+    finally:
+        rclpy.shutdown()
+
+
+def ids(message):
+    return {o.id for o in message.objects}
+
+
+def test_tracks_are_in_odom_with_velocity():
+    scene = run_scene()
+    assert len(scene.tracks) > 30, f"only {len(scene.tracks)} track messages"
+    last = scene.tracks[-1]
+    assert last.header.frame_id == "odom"
+    assert len(last.objects) == 2, [o.id for o in last.objects]
+    standing = min(last.objects, key=lambda o: abs(o.pose.pose.position.x - STANDING[0]))
+    walking = min(last.objects, key=lambda o: abs(o.pose.pose.position.x - WALKING[0]))
+    assert abs(standing.pose.pose.position.y - STANDING[1]) < 0.2
+    assert abs(standing.twist.twist.linear.x) < 0.15 and abs(standing.twist.twist.linear.y) < 0.15
+    assert abs(walking.twist.twist.linear.y - 1.0) < 0.15
+    assert abs(walking.twist.twist.linear.x) < 0.15
+    assert standing.classification == standing.CLASSIFICATION_PEDESTRIAN
+    # Identities stay the same over the run.
+    seen = set().union(*(ids(m) for m in scene.tracks[len(scene.tracks) // 2:]))
+    assert len(seen) == 2, seen
+    assert not scene.jumps
+    assert len(scene.markers) > 30
+
+
+def test_smoothed_tracks_are_published_late_with_the_same_ids():
+    scene = run_scene(Parameter("smooth_lag", value=5))
+    assert len(scene.tracks) > 30 and len(scene.smoothed) > 25, (len(scene.tracks), len(scene.smoothed))
+    # Real-time messages keep coming; smoothed ones trail by five scans.
+    stamps = [(m.header.stamp.sec, m.header.stamp.nanosec) for m in scene.tracks]
+    last_smoothed = max((m.header.stamp.sec, m.header.stamp.nanosec) for m in scene.smoothed)
+    assert 4 <= len(stamps) - 1 - stamps.index(last_smoothed) <= 6
+    by_stamp = {(m.header.stamp.sec, m.header.stamp.nanosec): m for m in scene.tracks}
+    compared = 0
+    for message in scene.smoothed:
+        realtime = by_stamp.get((message.header.stamp.sec, message.header.stamp.nanosec))
+        if realtime is not None:
+            assert ids(message) == ids(realtime)
+            compared += 1
+    assert compared > 10
+    walking = min(scene.smoothed[-1].objects, key=lambda o: abs(o.pose.pose.position.x - WALKING[0]))
+    assert abs(walking.twist.twist.linear.y - 1.0) < 0.15
+
+
+def test_a_localization_jump_moves_the_tracks_and_keeps_the_ids():
+    # At scan 23 so that the fault lies between two diagnostics.
+    scene = run_scene(frame="map", jump_at=23)
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    standing = min(scene.tracks[-1].objects, key=lambda o: abs(o.pose.pose.position.y - STANDING[1]))
+    assert abs(standing.pose.pose.position.x - STANDING[0] - JUMP_M) < 0.2
+    assert abs(standing.twist.twist.linear.x) < 0.3
+    # TF interpolates, so a scan stamped within the jump may get a part of it.
+    assert 1 <= len(scene.jumps) <= 2
+    assert abs(sum(j.transform.translation.x for j in scene.jumps) - JUMP_M) < 0.1
+    assert all(j.header.frame_id == "map" for j in scene.jumps)
+    warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
+    assert any("pose_jump" in m for m in warnings), scene.messages()
+
+
+def test_ids_survive_two_seconds_without_detections():
+    scene = run_scene(scans=55, silent=range(20, 40))
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
+    assert any("no detections" in m for m in errors), scene.messages()
+
+
+def test_a_crashed_engine_is_restarted_with_new_ids():
+    scene = run_scene(scans=45, crash_at=20)
+    before, after = ids(scene.tracks[15]), ids(scene.tracks[-1])
+    assert len(after) == 2 and not before & after, (before, after)
+    errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
+    assert any("engine" in m for m in errors), scene.messages()
+
+
+def test_a_slow_engine_costs_scans_but_the_tracks_catch_up():
+    # Stopped for 0.8 s: at most 2 scans wait in the engine and 1 in the node.
+    scene = run_scene(frozen=range(21, 29))
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    assert 32 <= len(scene.tracks) <= 37, len(scene.tracks)
+    stamps = [m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec for m in scene.tracks]
+    assert stamps == sorted(stamps)
+    last_scan = scene.t0.nanoseconds * 1e-9 + 3.98
+    assert abs(stamps[-1] - last_scan) < 0.15
+    warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
+    assert any("scans skipped" in m for m in warnings) and any("late" in m for m in warnings), scene.messages()
