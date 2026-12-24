@@ -41,6 +41,16 @@ def test_every_vehicle_class_has_motion_settings_and_a_ros_classification():
         assert classes <= set(convert.CLASSIFICATION)
 
 
+def test_class_values_and_the_default_std_of_vehicles():
+    assert convert.parse_class_values(["1=0.3", "", "3=0.25"]) == {1: 0.3, 3: 0.25}
+    assert convert.parse_class_values([""]) == {}
+    for bad in ("car=0.3", "1", "1=0", "1=nan"):
+        with pytest.raises(ValueError):
+            convert.parse_class_values([bad])
+    defaults = convert.parse_class_values(convert.CLASS_POSITION_STD)
+    assert defaults[1] == 0.3 and 2 not in defaults
+
+
 def test_box_shape_turns_the_corners_and_needs_a_size():
     turned = convert.quaternion_to_matrix(0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4))
     shape = convert.box_shape((4.0, 2.0, 1.5), turned)

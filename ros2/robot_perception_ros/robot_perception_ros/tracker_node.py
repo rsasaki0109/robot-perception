@@ -105,6 +105,8 @@ class TrackerNode(Node):
         self.include_duplicates = p("publish_duplicates", False).value
         self.min_score = p("min_score", 0.0).value
         self.default_std = p("default_position_std", 0.15).value
+        self.class_std = convert.parse_class_values(
+            p("class_position_std", convert.CLASS_POSITION_STD).value)
         self.include_tentative = p("publish_tentative", False).value
         self.tf_timeout = Duration(seconds=p("tf_timeout", 0.1).value)
         self.input_timeout = Duration(seconds=p("input_timeout", 1.0).value)
@@ -238,7 +240,8 @@ class TrackerNode(Node):
                 continue
             center = detection.bbox.center.position
             covariance = convert.position_covariance(
-                best.pose.covariance if best is not None else [0.0] * 36, self.default_std)
+                best.pose.covariance if best is not None else [0.0] * 36,
+                self.class_std.get(label, self.default_std))
             detections.append({
                 "position": convert.transform_point(rotation, translation, [center.x, center.y, center.z]),
                 "covariance": convert.rotate_covariance(rotation, covariance),

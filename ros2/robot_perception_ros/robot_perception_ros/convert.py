@@ -30,6 +30,11 @@ CLASS_MOTION = {
     )
 }
 
+# Position std (m) assumed for a detection without a covariance: the centre of
+# a long box is less certain than a person's (docs/evaluation.md, "Vehicles at
+# 10 Hz").
+CLASS_POSITION_STD = [f"{c}=0.3" for c in (*_VEHICLES, 3)]
+
 
 def quaternion_to_matrix(x, y, z, w):
     """Rotation matrix (3x3 nested list) of a unit quaternion."""
@@ -68,6 +73,20 @@ def position_covariance(pose_covariance_36, default_std):
         return block
     variance = default_std * default_std
     return [[variance if i == j else 0.0 for j in range(3)] for i in range(3)]
+
+
+def parse_class_values(entries):
+    """`["1=0.3", "3=0.3"]` -> `{1: 0.3, 3: 0.3}`; empty entries are skipped."""
+    out = {}
+    for entry in filter(None, entries):
+        name, _, value = entry.partition("=")
+        try:
+            out[int(name)] = float(value)
+        except ValueError:
+            raise ValueError(f"entry '{entry}' is not 'class id=value'") from None
+        if not (math.isfinite(out[int(name)]) and out[int(name)] > 0.0):
+            raise ValueError(f"entry '{entry}': the value must be positive")
+    return out
 
 
 def parse_class_map(entries):
