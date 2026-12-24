@@ -498,7 +498,7 @@ impl RateMonitor {
         let factor = (self.window.len() as f64 / scans as f64).max(1.0);
         let total = |k: usize| self.window.iter().map(|(_, scan)| scan[k]).sum::<usize>() as f64;
         let share = |part: f64, whole: f64| {
-            (whole >= factor * c.rate_min_samples as f64).then(|| part / whole)
+            (whole >= factor * c.rate_min_samples as f64).then_some(part / whole)
         };
         let hit = share(total(1), total(0));
         let unmatched = share(total(3), total(2));
@@ -699,7 +699,7 @@ impl PeriodMonitor {
         usual.sort_unstable();
         let usual = usual[older / 2];
         let recent = self.gaps.iter().skip(older).sum::<i64>() as f64 / Self::RECENT as f64;
-        (usual > 0).then(|| recent / usual as f64)
+        (usual > 0).then_some(recent / usual as f64)
     }
 }
 
