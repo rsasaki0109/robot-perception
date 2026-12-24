@@ -32,6 +32,13 @@ def test_class_map():
     assert convert.parse_class_map(["person:2", "a:b:3"]) == {"person": 2, "a:b": 3}
 
 
+def test_every_vehicle_class_has_motion_settings_and_a_ros_classification():
+    for name, entries in convert.CLASS_MOTION.items():
+        classes = {int(e.partition("=")[0]) for e in entries}
+        assert classes == {1, 3, 4, 5, 7, 10, 11, 12}, name
+        assert classes <= set(convert.CLASSIFICATION)
+
+
 def test_lidar_batch_record_uses_engine_field_names():
     line = convert.lidar_batch_record(
         [{"position": [1, 2, 3], "covariance": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "class_label": 2, "score": 0.9},

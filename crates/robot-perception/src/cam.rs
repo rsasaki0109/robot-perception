@@ -3,6 +3,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use robot_perception_core::{ClassLabel, ClassMotion};
 use robot_perception_engine::engine::{EngineConfig, TrackingMode};
 use robot_perception_engine::eval::{
     evaluate_mode, CameraAssociationTruth, ComparisonReport, EvalConfig, GroundTruthFrame,
@@ -44,12 +45,18 @@ impl Default for ReplayOptions {
 }
 
 /// Optional overrides of [`robot_perception_core::Cartesian3DTrackerConfig`] fields.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TrackerOverrides {
     /// Initial velocity variance (m^2/s^2).
     pub initial_velocity_variance: Option<f64>,
     /// Acceleration spectral density (m^2/s^3).
     pub accel_spectral_density: Option<f64>,
+    /// Acceleration spectral density (m^2/s^3) of single classes.
+    pub class_accel_spectral_density: Vec<(u32, f64)>,
+    /// Initial velocity variance (m^2/s^2) of single classes.
+    pub class_initial_velocity_variance: Vec<(u32, f64)>,
+    /// Horizontal-distance association gate (m) of single classes.
+    pub class_max_association_distance_m: Vec<(u32, f64)>,
     /// Squared-Mahalanobis association gate.
     pub gate_squared_mahalanobis: Option<f64>,
     /// Horizontal-distance association gate (m); 0 disables.
@@ -110,6 +117,8 @@ pub struct TrackerOverrides {
     pub reacquire_max_distance_m: Option<f64>,
     /// Upper bound on a track's horizontal speed (m/s).
     pub max_speed_mps: Option<f64>,
+    /// Speed bound (m/s) of single classes; 0 for none.
+    pub class_max_speed_mps: Vec<(u32, f64)>,
     /// Backward time jump (ms) that restarts tracking; 0 never restarts.
     pub reset_on_time_jump_ms: Option<i64>,
     /// Do not move the tracks with a jump of the ego pose.
@@ -177,10 +186,10 @@ impl TrackerOverrides {
         if self.fgo_lag > 0 {
             return Err("--smooth-lag and --fgo-lag cannot be combined (the refiner re-estimates the states)".into());
         }
-        Ok(Some(FixedLagSmoother::new(
-            self.smooth_lag,
-            config.tracker.accel_spectral_density,
-        )))
+        Ok(Some(
+            FixedLagSmoother::new(self.smooth_lag, config.tracker.accel_spectral_density)
+                .with_class_motion(config.tracker.class_motion.clone()),
+        ))
     }
 
     /// The refiner, when `fgo_lag` > 0.
@@ -324,6 +333,24 @@ fn engine_config(
     if let Some(value) = overrides.accel_spectral_density {
         config.tracker.accel_spectral_density = value;
     }
+    let motions = &mut config.tracker.class_motion;
+    let mut set = |values: &[(u32, f64)], apply: fn(&mut ClassMotion, f64)| {
+        for &(class, value) in values {
+            apply(motions.entry(ClassLabel::new(class)).or_default(), value);
+        }
+    };
+    set(&overrides.class_accel_spectral_density, |m, v| {
+        m.accel_spectral_density = Some(v)
+    });
+    set(&overrides.class_initial_velocity_variance, |m, v| {
+        m.initial_velocity_variance = Some(v)
+    });
+    set(&overrides.class_max_association_distance_m, |m, v| {
+        m.max_association_distance_m = Some(v)
+    });
+    set(&overrides.class_max_speed_mps, |m, v| {
+        m.max_speed_mps = Some(if v == 0.0 { f64::INFINITY } else { v })
+    });
     if let Some(value) = overrides.gate_squared_mahalanobis {
         config.tracker.gate_squared_mahalanobis = value;
     }
@@ -445,12 +472,12 @@ pub fn replay_setup(
     let (calibration, poses) = load_setup(setup_path)?;
     let inputs = read_inputs(inputs_path)?;
     let injected = inject::apply(&inputs, &options.injection);
-    let config = engine_config(options.mode, &calibration, options.tracker);
+    let config = engine_config(options.mode, &calibration, options.tracker.clone());
     let mut post = PostProcess::new(
         options.tracker.smoother(&config)?,
         TrackerOverrides {
             smooth_realtime: false,
-            ..options.tracker
+            ..options.tracker.clone()
         },
     );
     let engine = replay::run(calibration, poses, config, &injected)?;
@@ -509,7 +536,7 @@ pub fn run_stream<R: BufRead + Send + 'static>(
     mut output: impl Write,
 ) -> CliResult<()> {
     let (calibration, poses) = load_setup(setup)?;
-    let mut config = engine_config(parse_mode(mode)?, &calibration, tracker);
+    let mut config = engine_config(parse_mode(mode)?, &calibration, tracker.clone());
     config.reorder.window_ns = options.reorder_window_ns;
     let mut post = PostProcess::new(tracker.smoother(&config)?, tracker);
     let mut engine = CameraAssistedLidarEngine::new(config, calibration, poses)?;
@@ -729,7 +756,7 @@ pub fn run_calibrate(
 ) -> CliResult<()> {
     let base = TrackerOverrides {
         noise_calibration: None,
-        ..tracker
+        ..tracker.clone()
     };
     let run = |tracker: TrackerOverrides| {
         replay_setup(
@@ -742,7 +769,7 @@ pub fn run_calibrate(
             },
         )
     };
-    let before = run(base)?;
+    let before = run(base.clone())?;
     let reorder = &before.counters.reorder;
     let rejected = before.counters.engine.rejected_invalid
         + reorder.duplicate
@@ -774,7 +801,7 @@ pub fn run_calibrate(
         .ok_or("too few detections matched to the same label --persistence-lag scans apart (need 20 pairs)")?;
         let scaled = TrackerOverrides {
             noise_calibration: Some(report.calibration),
-            ..base
+            ..base.clone()
         };
         let mut frames = run(scaled)?.lidar_frames;
         let scale = robot_perception_engine::coverage_scale(&frames, truth, match_distance_m, 0.95)
@@ -868,7 +895,7 @@ pub fn run_refine(input: &Path, output: &Path, mut tracker: TrackerOverrides) ->
     if tracker.fgo_lag == 0 {
         tracker.fgo_lag = 10;
     }
-    let mut post = PostProcess::new(None, tracker);
+    let mut post = PostProcess::new(None, tracker.clone());
     let (lidar, camera) = read_output_frames(input)?;
     let mut refined = post.run(lidar);
     tracker.filter_reported(&mut refined);

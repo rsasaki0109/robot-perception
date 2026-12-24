@@ -47,6 +47,20 @@ struct TrackerArgs {
     /// Override the tracker's acceleration spectral density (m^2/s^3).
     #[arg(long)]
     accel_spectral_density: Option<f64>,
+    /// Acceleration spectral density (m^2/s^3) of single classes, as
+    /// `class=value,...`; other classes use --accel-spectral-density.
+    /// Vehicles need more than people: about 10 against 0.5.
+    #[arg(long, value_delimiter = ',', value_parser = parse_class_value)]
+    class_accel_spectral_density: Vec<(u32, f64)>,
+    /// Initial velocity variance (m^2/s^2) of single classes, as
+    /// `class=value,...`; other classes use --initial-velocity-variance.
+    #[arg(long, value_delimiter = ',', value_parser = parse_class_value)]
+    class_initial_velocity_variance: Vec<(u32, f64)>,
+    /// Association distance (m) of single classes, as `class=value,...`;
+    /// other classes use --max-association-distance-m. Without measured
+    /// velocities it must exceed the way an object moves between two scans.
+    #[arg(long, value_delimiter = ',', value_parser = parse_class_value)]
+    class_max_association_distance_m: Vec<(u32, f64)>,
     /// Override the tracker's squared-Mahalanobis gate.
     #[arg(long)]
     gate_squared_mahalanobis: Option<f64>,
@@ -163,6 +177,10 @@ struct TrackerArgs {
     /// uncertainty reset. Default: no bound.
     #[arg(long)]
     max_speed_mps: Option<f64>,
+    /// Speed bound (m/s) of single classes, as `class=value,...` (0: none);
+    /// other classes use --max-speed-mps.
+    #[arg(long, value_delimiter = ',', value_parser = parse_class_value)]
+    class_max_speed_mps: Vec<(u32, f64)>,
     /// A batch this much (ms) older than the last processed one restarts
     /// tracking (log replayed from the start, simulator reset, clock jump);
     /// smaller jumps are dropped as late. 0 never restarts. Default 2000.
@@ -229,6 +247,22 @@ struct TrackerArgs {
     noise_calibration: Option<PathBuf>,
 }
 
+/// Parses `class=value`.
+fn parse_class_value(text: &str) -> Result<(u32, f64), String> {
+    let (class, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("expected class=value, got '{text}'"))?;
+    let class = class
+        .trim()
+        .parse()
+        .map_err(|e| format!("class '{class}': {e}"))?;
+    let value = value
+        .trim()
+        .parse()
+        .map_err(|e| format!("value '{value}': {e}"))?;
+    Ok((class, value))
+}
+
 impl TrackerArgs {
     fn overrides(&self) -> CliResult<cam::TrackerOverrides> {
         let noise_calibration = match &self.noise_calibration {
@@ -238,6 +272,9 @@ impl TrackerArgs {
         Ok(cam::TrackerOverrides {
             initial_velocity_variance: self.initial_velocity_variance,
             accel_spectral_density: self.accel_spectral_density,
+            class_accel_spectral_density: self.class_accel_spectral_density.clone(),
+            class_initial_velocity_variance: self.class_initial_velocity_variance.clone(),
+            class_max_association_distance_m: self.class_max_association_distance_m.clone(),
             gate_squared_mahalanobis: self.gate_squared_mahalanobis,
             max_association_distance_m: self.max_association_distance_m,
             recent_track_window_ns: self.recent_track_window_ns,
@@ -268,6 +305,7 @@ impl TrackerArgs {
             reacquire_growth_mps: self.reacquire_growth_mps,
             reacquire_max_distance_m: self.reacquire_max_distance_m,
             max_speed_mps: self.max_speed_mps,
+            class_max_speed_mps: self.class_max_speed_mps.clone(),
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
             no_follow_pose_jumps: self.no_follow_pose_jumps,
             no_follow_heading_errors: self.no_follow_heading_errors,

@@ -16,10 +16,11 @@
 //! pedestrians a 0.5 s lag cuts the median velocity error by 23-29 % and
 //! raises HOTA by 0.005-0.010 (docs/evaluation.md).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use nalgebra::{SMatrix, SVector};
 use robot_perception_core::math::{cv_f6, cv_q6};
+use robot_perception_core::{ClassLabel, ClassMotion};
 
 use crate::engine::{LidarFrameOutput, TrackOutput};
 
@@ -30,6 +31,7 @@ type Covariance = SMatrix<f64, 6, 6>;
 pub struct FixedLagSmoother {
     lag_frames: usize,
     accel_spectral_density: f64,
+    class_motion: BTreeMap<ClassLabel, ClassMotion>,
     frames: VecDeque<LidarFrameOutput>,
 }
 
@@ -48,8 +50,16 @@ impl FixedLagSmoother {
         FixedLagSmoother {
             lag_frames,
             accel_spectral_density,
+            class_motion: BTreeMap::new(),
             frames: VecDeque::new(),
         }
+    }
+
+    /// Uses the acceleration densities of these classes, as the tracker with
+    /// the same `class_motion`.
+    pub fn with_class_motion(mut self, class_motion: BTreeMap<ClassLabel, ClassMotion>) -> Self {
+        self.class_motion = class_motion;
+        self
     }
 
     /// Adds the engine's next LiDAR frame; returns the frames that left the
@@ -93,7 +103,12 @@ impl FixedLagSmoother {
         let mut frame = self.frames.pop_front().expect("window is not empty");
         frame.smoothed = self.lag_frames > 0;
         for track in &mut frame.tracks {
-            let Some(smoothed) = self.smooth(track.track_id, &window, &times) else {
+            let q = track
+                .class_label
+                .and_then(|class| self.class_motion.get(&ClassLabel::new(class)))
+                .and_then(|motion| motion.accel_spectral_density)
+                .unwrap_or(self.accel_spectral_density);
+            let Some(smoothed) = self.smooth(track.track_id, q, &window, &times) else {
                 continue;
             };
             let (x, p) = smoothed;
@@ -110,6 +125,7 @@ impl FixedLagSmoother {
     fn smooth(
         &self,
         id: u64,
+        accel_spectral_density: f64,
         window: &[HashMap<u64, (State, Covariance)>],
         times: &[f64],
     ) -> Option<(State, Covariance)> {
@@ -126,7 +142,7 @@ impl FixedLagSmoother {
             }
             let f = cv_f6(dt);
             let x_pred = f * x;
-            let p_pred = f * p * f.transpose() + cv_q6(dt, self.accel_spectral_density);
+            let p_pred = f * p * f.transpose() + cv_q6(dt, accel_spectral_density);
             let gain = p * f.transpose() * p_pred.cholesky()?.inverse();
             xs = x + gain * (xs - x_pred);
             ps = p + gain * (ps - p_pred) * gain.transpose();
@@ -208,6 +224,33 @@ mod tests {
             })
             .collect();
         errors.iter().sum::<f64>() / errors.len() as f64
+    }
+
+    #[test]
+    fn a_class_is_smoothed_with_its_own_motion_noise() {
+        let mut frames = walker();
+        for track in frames.iter_mut().flat_map(|f| &mut f.tracks) {
+            track.class_label = Some(1);
+        }
+        let run = |mut smoother: FixedLagSmoother| -> Vec<Vec<f64>> {
+            let mut out: Vec<_> = frames
+                .iter()
+                .cloned()
+                .flat_map(|f| smoother.push(f))
+                .collect();
+            out.extend(smoother.finish());
+            out.iter().map(|f| f.tracks[0].velocity.clone()).collect()
+        };
+        let motion = ClassMotion {
+            accel_spectral_density: Some(10.0),
+            ..ClassMotion::default()
+        };
+        let q = |class| BTreeMap::from([(ClassLabel::new(class), motion)]);
+        let own = run(FixedLagSmoother::new(5, 0.5).with_class_motion(q(1)));
+        let other = run(FixedLagSmoother::new(5, 0.5).with_class_motion(q(2)));
+        assert_eq!(own, run(FixedLagSmoother::new(5, 10.0)));
+        assert_eq!(other, run(FixedLagSmoother::new(5, 0.5)));
+        assert_ne!(own, other);
     }
 
     #[test]

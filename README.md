@@ -70,6 +70,9 @@ half scored once; Chiu et al. ran with their published setting.
 | **robot-perception** | **0.768** | **0.417** | **0.804** | **0.643** | **124** | **0.798** |
 
 The detections' velocities are used as measurements (`--velocity-std`).
+Vehicles, bicycles and pedestrians tracked together in one run: mean AMOTA
+0.601 over the seven classes on the held-out half (0.573 without measured
+velocities), with motion settings per class.
 Reproduction and the tuning steps: [`docs/evaluation.md`](docs/evaluation.md).
 
 ### CODa (robot)

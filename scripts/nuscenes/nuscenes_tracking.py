@@ -4,13 +4,14 @@
 -> engine inputs, and engine outputs -> the nuScenes tracking result format
 for the official evaluation (nuscenes-devkit, AMOTA).
 
-  inputs <dataroot> <detections.json> <out> [--category pedestrian]
+  inputs <dataroot> <detections.json> <out> [--category pedestrian|car|...|all]
       One directory per validation scene: setup.json (tracking in the global
       frame, where the detections already are; no ego poses needed),
       inputs.jsonl (one lidar_batch per sample, at the sample's timestamp)
       and boxes.jsonl (each detection's size, rotation, velocity and score,
       in the same order, for `results`). Only the metadata tables of
-      v1.0-trainval are read (scene.json, sample.json).
+      v1.0-trainval are read (scene.json, sample.json). `all` puts the seven
+      tracking classes into one input, each with its class id.
 
   results <scenes> <engine-output-name> <out.json> [--coast-scans N]
       Engine outputs <scenes>/<scene>/<engine-output-name> -> one result
@@ -32,7 +33,8 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 LIDAR_SENSOR = 1
-PEDESTRIAN = 2  # engine class id, as in the KITTI and CODa adapters
+# Engine class ids; 1, 2, 3 and 5 as in the KITTI and CODa adapters.
+CLASSES = {"car": 1, "pedestrian": 2, "bicycle": 3, "truck": 5, "bus": 10, "trailer": 11, "motorcycle": 12}
 IDENTITY = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 SETUP = {
     "tracking_frame": "global",
@@ -69,6 +71,7 @@ def inputs(a: argparse.Namespace) -> None:
     detections = json.loads(a.detections.read_text())["results"]
     by_scene = scene_samples(a.dataroot)
     variance = a.position_std**2
+    categories = set(CLASSES) if a.category == "all" else {a.category}
     for name in val_scenes():
         d = a.out / name
         d.mkdir(parents=True, exist_ok=True)
@@ -77,17 +80,17 @@ def inputs(a: argparse.Namespace) -> None:
         for k, sample in enumerate(by_scene[name]):
             t = sample["timestamp"] * 1000
             dets = [b for b in detections.get(sample["token"], [])
-                    if b["detection_name"] == a.category and b["detection_score"] >= a.score_threshold]
+                    if b["detection_name"] in categories and b["detection_score"] >= a.score_threshold]
             lines.append(json.dumps({
                 "type": "lidar_batch", "schema_version": SCHEMA_VERSION, "sensor_id": LIDAR_SENSOR,
                 "sequence": k, "event_time_ns": t, "arrival_time_ns": t, "frame_id": "global",
                 "detections": [{"position": b["translation"],
                                 "covariance": [variance, 0, 0, 0, variance, 0, 0, 0, variance],
-                                "class": PEDESTRIAN, "score": b["detection_score"],
+                                "class": CLASSES[b["detection_name"]], "score": b["detection_score"],
                                 **({"velocity": b["velocity"][:2]} if all(math.isfinite(v) for v in b["velocity"][:2]) else {})}
                                for b in dets]}))
             boxes.append(json.dumps({"sample_token": sample["token"], "timestamp_ns": t,
-                                     "boxes": [{k2: b[k2] for k2 in ("size", "rotation", "velocity", "detection_score")}
+                                     "boxes": [{k2: b[k2] for k2 in ("size", "rotation", "velocity", "detection_score", "detection_name")}
                                                for b in dets]}))
         (d / "inputs.jsonl").write_text("\n".join(lines) + "\n")
         (d / "boxes.jsonl").write_text("\n".join(boxes) + "\n")
@@ -129,7 +132,7 @@ def results(a: argparse.Namespace) -> None:
                     "rotation": b["rotation"],
                     "velocity": t["velocity"][:2],
                     "tracking_id": f"{d.name}_{t['track_id']}",
-                    "tracking_name": a.category,
+                    "tracking_name": b.get("detection_name", a.category),
                     "tracking_score": score,
                 })
     meta = {"use_camera": False, "use_lidar": True, "use_radar": False, "use_map": False, "use_external": False}
@@ -152,14 +155,14 @@ def main() -> None:
     i.add_argument("dataroot", type=Path)
     i.add_argument("detections", type=Path)
     i.add_argument("out", type=Path)
-    i.add_argument("--category", default="pedestrian")
+    i.add_argument("--category", default="pedestrian", choices=[*CLASSES, "all"])
     i.add_argument("--score-threshold", type=float, default=0.0)
     i.add_argument("--position-std", type=float, default=0.1, help="detection position standard deviation (m)")
     r = sub.add_parser("results")
     r.add_argument("scenes", type=Path)
     r.add_argument("engine_output")
     r.add_argument("out", type=Path)
-    r.add_argument("--category", default="pedestrian")
+    r.add_argument("--category", default="pedestrian", help="class of boxes written without one")
     r.add_argument("--coast-scans", type=int, default=0, help="also write tracks that missed up to this many samples")
     r.add_argument("--score", choices=["confidence", "detection"], default="confidence")
     s = sub.add_parser("splits")

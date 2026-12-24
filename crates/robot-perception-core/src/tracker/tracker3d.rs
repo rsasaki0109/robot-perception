@@ -50,6 +50,35 @@ use crate::types::{
 /// freedom (the measurement dimension).
 pub const DEFAULT_GATE_SQUARED_MAHALANOBIS: f64 = 16.266;
 
+/// Motion settings of one class
+/// ([`Cartesian3DTrackerConfig::class_motion`]); `None` keeps the common value.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClassMotion {
+    /// In place of [`Cartesian3DTrackerConfig::accel_spectral_density`].
+    pub accel_spectral_density: Option<f64>,
+    /// In place of [`Cartesian3DTrackerConfig::initial_velocity_variance`].
+    pub initial_velocity_variance: Option<f64>,
+    /// In place of [`Cartesian3DTrackerConfig::max_association_distance_m`].
+    pub max_association_distance_m: Option<f64>,
+    /// In place of [`Cartesian3DTrackerConfig::max_speed_mps`]; infinity for
+    /// no bound.
+    pub max_speed_mps: Option<f64>,
+}
+
+/// The motion settings that apply to a track
+/// ([`Cartesian3DTrackerConfig::motion_of`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    /// Acceleration spectral density, `meters^2 / s^3`.
+    pub accel_spectral_density: f64,
+    /// Initial velocity variance, `meters^2 / s^2`.
+    pub initial_velocity_variance: f64,
+    /// Horizontal association gate, metres.
+    pub max_association_distance_m: Option<f64>,
+    /// Bound on the horizontal speed, m/s.
+    pub max_speed_mps: Option<f64>,
+}
+
 /// Configuration for [`Cartesian3DTracker`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cartesian3DTrackerConfig {
@@ -60,6 +89,10 @@ pub struct Cartesian3DTrackerConfig {
     /// Acceleration spectral density for the continuous-time white-acceleration
     /// model, in `meters^2 / s^3`.
     pub accel_spectral_density: f64,
+    /// Motion settings of single classes, in place of the common ones:
+    /// vehicles accelerate harder and drive faster than people walk. A track
+    /// of unknown class uses the common values.
+    pub class_motion: BTreeMap<ClassLabel, ClassMotion>,
     /// Initial velocity variance in `meters^2 / s^2`.
     pub initial_velocity_variance: f64,
     /// Gating threshold on the **squared** Mahalanobis distance of a 3D
@@ -106,9 +139,10 @@ pub struct Cartesian3DTrackerConfig {
     /// never associated (only when both embeddings exist).
     pub appearance_max_distance: Option<f64>,
     /// When set, an unassociated observation closer than this (metres, 3D)
-    /// to a confirmed track does not start a new track. Detectors often
-    /// report a second box next to a person; such boxes otherwise become
-    /// tracks that later take the person's own detections. `None` disables it.
+    /// to a confirmed track of the same (or unknown) class does not start a
+    /// new track. Detectors often report a second box next to a person; such
+    /// boxes otherwise become tracks that later take the person's own
+    /// detections. `None` disables it.
     pub min_birth_distance_m: Option<f64>,
     /// With `min_birth_distance_m`: a suppressed observation that keeps
     /// reappearing at the same place is a real neighbour rather than a second
@@ -329,6 +363,7 @@ impl Default for Cartesian3DTrackerConfig {
             common: TrackerConfig::default(),
             frame_id: FrameId::new("world"),
             accel_spectral_density: 1.0,
+            class_motion: BTreeMap::new(),
             initial_velocity_variance: 4.0,
             gate_squared_mahalanobis: DEFAULT_GATE_SQUARED_MAHALANOBIS,
             max_association_distance_m: None,
@@ -352,6 +387,27 @@ impl Default for Cartesian3DTrackerConfig {
 }
 
 impl Cartesian3DTrackerConfig {
+    /// The motion settings for a track of this class: its own where set, the
+    /// common ones otherwise.
+    pub fn motion_of(&self, class: Option<ClassLabel>) -> Motion {
+        let own = class
+            .and_then(|class| self.class_motion.get(&class))
+            .copied()
+            .unwrap_or_default();
+        Motion {
+            accel_spectral_density: own
+                .accel_spectral_density
+                .unwrap_or(self.accel_spectral_density),
+            initial_velocity_variance: own
+                .initial_velocity_variance
+                .unwrap_or(self.initial_velocity_variance),
+            max_association_distance_m: own
+                .max_association_distance_m
+                .or(self.max_association_distance_m),
+            max_speed_mps: own.max_speed_mps.or(self.max_speed_mps),
+        }
+    }
+
     /// Validates the configuration.
     pub fn validate(&self) -> Result<(), InputError> {
         self.common.validate()?;
@@ -359,6 +415,20 @@ impl Cartesian3DTrackerConfig {
             return Err(InputError::InvalidConfig {
                 reason: "accel_spectral_density must be finite and >= 0",
             });
+        }
+        for own in self.class_motion.values() {
+            let positive = |v: Option<f64>| !matches!(v, Some(v) if v.is_nan() || v <= 0.0);
+            if matches!(own.accel_spectral_density, Some(q) if !q.is_finite() || q < 0.0)
+                || !positive(own.initial_velocity_variance)
+                || matches!(own.initial_velocity_variance, Some(v) if v.is_infinite())
+                || !positive(own.max_association_distance_m)
+                || matches!(own.max_association_distance_m, Some(d) if d.is_infinite())
+                || !positive(own.max_speed_mps)
+            {
+                return Err(InputError::InvalidConfig {
+                    reason: "class_motion values must be > 0 (accel_spectral_density >= 0)",
+                });
+            }
         }
         if !self.initial_velocity_variance.is_finite() || self.initial_velocity_variance <= 0.0 {
             return Err(InputError::InvalidConfig {
@@ -622,10 +692,24 @@ struct Track3D {
     blind_at_observation: i64,
 }
 
+/// Whether a track of the observation's class (or one of unknown class) is
+/// closer to it than `distance` (m, 3D).
+fn near_same_class(
+    tracks: &[(Vector3<f64>, Option<ClassLabel>)],
+    observation: &Position3DObservation,
+    distance: f64,
+) -> bool {
+    tracks.iter().any(|(position, class)| {
+        classes_compatible(*class, observation.class_label)
+            && (position - observation.position).norm() < distance
+    })
+}
+
 /// A suppressed birth that may turn out to be a real neighbour.
 #[derive(Debug, Clone)]
 struct BirthCandidate {
     position: Vector3<f64>,
+    class_label: Option<ClassLabel>,
     last_seen: Timestamp,
     sightings: u32,
 }
@@ -1042,6 +1126,10 @@ impl Cartesian3DTracker {
         let mut costs = vec![vec![f64::INFINITY; n_observations]; n_tracks];
         let mut nis = vec![vec![f64::NAN; n_observations]; n_tracks];
         for (i, track) in self.tracks.iter().enumerate() {
+            let max_distance = self
+                .config
+                .motion_of(track.class_label)
+                .max_association_distance_m;
             for (j, observation) in batch.observations.iter().enumerate() {
                 if !classes_compatible(track.class_label, observation.class_label) {
                     continue;
@@ -1080,7 +1168,7 @@ impl Cartesian3DTracker {
                     squared_distance,
                     self.config.gate_squared_mahalanobis,
                 )
-                .and_then(|cost| match self.config.max_association_distance_m {
+                .and_then(|cost| match max_distance {
                     None => Some(cost),
                     Some(max) => {
                         let predicted = track.filter.state();
@@ -1112,12 +1200,28 @@ impl Cartesian3DTracker {
             }
         }
 
-        let unmatched_cost = self
-            .config
-            .max_association_distance_m
-            .unwrap_or(self.config.gate_squared_mahalanobis);
+        // Leaving a track unmatched costs as much as its own gate. The
+        // assignment takes one such cost, so rows with a smaller gate are
+        // shifted by the difference to the largest; without per-class gates
+        // nothing is shifted.
+        let gates: Vec<f64> = self
+            .tracks
+            .iter()
+            .map(|track| {
+                self.config
+                    .motion_of(track.class_label)
+                    .max_association_distance_m
+                    .unwrap_or(self.config.gate_squared_mahalanobis)
+            })
+            .collect();
+        let unmatched_cost = gates.iter().copied().fold(0.0, f64::max);
+        let assignment_costs: Vec<Vec<f64>> = costs
+            .iter()
+            .zip(&gates)
+            .map(|(row, gate)| row.iter().map(|c| c + (unmatched_cost - gate)).collect())
+            .collect();
         let assignment = match self.config.recent_track_window_ns {
-            None => linear_assignment(&costs, n_observations, unmatched_cost, 0.0)?,
+            None => linear_assignment(&assignment_costs, n_observations, unmatched_cost, 0.0)?,
             Some(window) => {
                 let recent: Vec<bool> = self
                     .tracks
@@ -1131,7 +1235,7 @@ impl Cartesian3DTracker {
                             })
                     })
                     .collect();
-                cascade_assignment(&costs, n_observations, &recent, unmatched_cost)?
+                cascade_assignment(&assignment_costs, n_observations, &recent, unmatched_cost)?
             }
         };
 
@@ -1207,7 +1311,7 @@ impl Cartesian3DTracker {
         }
         leftover_observations.sort_unstable();
 
-        let updated_confirmed: Vec<Vector3<f64>> = self
+        let updated_confirmed: Vec<(Vector3<f64>, Option<ClassLabel>)> = self
             .tracks
             .iter()
             .enumerate()
@@ -1216,7 +1320,12 @@ impl Cartesian3DTracker {
                     && track.updated_this_batch
                     && track.lifecycle.state() == TrackLifecycleState::Confirmed
             })
-            .map(|(_, track)| track.filter.state().fixed_rows::<3>(0).into_owned())
+            .map(|(_, track)| {
+                (
+                    track.filter.state().fixed_rows::<3>(0).into_owned(),
+                    track.class_label,
+                )
+            })
             .collect();
         if let Some(reacquisition) = self.config.reacquisition.clone() {
             unmatched_rows.retain(|&i| !failed[i]);
@@ -1250,18 +1359,24 @@ impl Cartesian3DTracker {
             }
         }
 
-        let confirmed_positions: Vec<Vector3<f64>> = match self.config.min_birth_distance_m {
-            Some(_) => self
-                .tracks
-                .iter()
-                .enumerate()
-                .filter(|(i, track)| {
-                    !failed[*i] && track.lifecycle.state() == TrackLifecycleState::Confirmed
-                })
-                .map(|(_, track)| track.filter.state().fixed_rows::<3>(0).into_owned())
-                .collect(),
-            None => Vec::new(),
-        };
+        let confirmed: Vec<(Vector3<f64>, Option<ClassLabel>)> =
+            match self.config.min_birth_distance_m {
+                Some(_) => self
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, track)| {
+                        !failed[*i] && track.lifecycle.state() == TrackLifecycleState::Confirmed
+                    })
+                    .map(|(_, track)| {
+                        (
+                            track.filter.state().fixed_rows::<3>(0).into_owned(),
+                            track.class_label,
+                        )
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
         let now = batch.timestamp.as_nanos();
         let timeout = self.config.birth_candidate_timeout_ns;
         self.birth_candidates
@@ -1273,11 +1388,12 @@ impl Cartesian3DTracker {
             }
             let mut sightings = 1;
             if let Some(min_distance) = self.config.min_birth_distance_m {
-                if confirmed_positions
-                    .iter()
-                    .any(|p| (p - observation.position).norm() < min_distance)
-                {
-                    match self.persistent_birth(observation.position, batch.timestamp) {
+                if near_same_class(&confirmed, observation, min_distance) {
+                    match self.persistent_birth(
+                        observation.position,
+                        observation.class_label,
+                        batch.timestamp,
+                    ) {
                         Some(count) => sightings = count,
                         None => continue,
                     }
@@ -1456,10 +1572,11 @@ impl Cartesian3DTracker {
     /// resets its velocity covariance when it is above. Returns whether it
     /// was.
     fn clamp_speed(&mut self, i: usize) -> Result<bool, TrackerError> {
-        let Some(max_speed) = self.config.max_speed_mps else {
+        let track = &mut self.tracks[i];
+        let motion = self.config.motion_of(track.class_label);
+        let Some(max_speed) = motion.max_speed_mps else {
             return Ok(false);
         };
-        let track = &mut self.tracks[i];
         let mut state = *track.filter.state();
         let speed = state[3].hypot(state[4]);
         if speed <= max_speed {
@@ -1476,7 +1593,7 @@ impl Cartesian3DTracker {
             }
         }
         for k in 3..6 {
-            covariance[(k, k)] = covariance[(k, k)].max(self.config.initial_velocity_variance);
+            covariance[(k, k)] = covariance[(k, k)].max(motion.initial_velocity_variance);
         }
         track.filter.set_estimate(state, covariance)?;
         Ok(true)
@@ -1492,7 +1609,7 @@ impl Cartesian3DTracker {
         batch: &ObservationBatch3D,
         rows: &[usize],
         columns: &[usize],
-        updated_confirmed: &[Vector3<f64>],
+        updated_confirmed: &[(Vector3<f64>, Option<ClassLabel>)],
     ) -> Result<Vec<(usize, usize, f64)>, TrackerError> {
         let now = batch.timestamp.as_nanos();
         let eligible_rows: Vec<(usize, f64)> = rows
@@ -1515,9 +1632,7 @@ impl Cartesian3DTracker {
             .filter(|&j| {
                 let observation = &batch.observations[j];
                 self.may_start_track(observation)
-                    && !updated_confirmed
-                        .iter()
-                        .any(|p| (p - observation.position).norm() < suppress)
+                    && !near_same_class(updated_confirmed, observation, suppress)
             })
             .collect();
         if eligible_rows.is_empty() || eligible_columns.is_empty() {
@@ -1582,7 +1697,10 @@ impl Cartesian3DTracker {
         observation: &Position3DObservation,
         timestamp: Timestamp,
     ) -> Result<(), TrackerError> {
-        let initial_velocity_variance = self.config.initial_velocity_variance;
+        let initial_velocity_variance = self
+            .config
+            .motion_of(self.tracks[i].class_label)
+            .initial_velocity_variance;
         let measured_velocity = self
             .config
             .velocity_measurement_std
@@ -1628,14 +1746,21 @@ impl Cartesian3DTracker {
     /// Records a suppressed birth; returns its number of sightings once it has
     /// been seen often enough to start a track. A candidate is continued at most once
     /// per batch, so two boxes in one batch never count as two sightings.
-    fn persistent_birth(&mut self, position: Vector3<f64>, timestamp: Timestamp) -> Option<u32> {
+    fn persistent_birth(
+        &mut self,
+        position: Vector3<f64>,
+        class_label: Option<ClassLabel>,
+        timestamp: Timestamp,
+    ) -> Option<u32> {
         let required = self.config.birth_persistence?;
         let radius = self.config.birth_candidate_radius_m;
         let nearest = self
             .birth_candidates
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.last_seen != timestamp)
+            .filter(|(_, c)| {
+                c.last_seen != timestamp && classes_compatible(c.class_label, class_label)
+            })
             .map(|(k, c)| (k, (c.position - position).norm()))
             .filter(|&(_, d)| d < radius)
             .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -1653,6 +1778,7 @@ impl Cartesian3DTracker {
             None => {
                 self.birth_candidates.push(BirthCandidate {
                     position,
+                    class_label,
                     last_seen: timestamp,
                     sightings: 1,
                 });
@@ -1692,6 +1818,10 @@ impl Cartesian3DTracker {
         timestamp: Timestamp,
         sensor: SensorId,
     ) -> Result<TrackId, TrackerError> {
+        let initial_velocity_variance = self
+            .config
+            .motion_of(observation.class_label)
+            .initial_velocity_variance;
         let mut state = SVector::<f64, 6>::zeros();
         state[0] = observation.position.x;
         state[1] = observation.position.y;
@@ -1703,9 +1833,9 @@ impl Cartesian3DTracker {
                 covariance[(r, c)] = observation.covariance[(r, c)];
             }
         }
-        covariance[(3, 3)] = self.config.initial_velocity_variance;
-        covariance[(4, 4)] = self.config.initial_velocity_variance;
-        covariance[(5, 5)] = self.config.initial_velocity_variance;
+        covariance[(3, 3)] = initial_velocity_variance;
+        covariance[(4, 4)] = initial_velocity_variance;
+        covariance[(5, 5)] = initial_velocity_variance;
         if let (Some(std), Some(velocity)) =
             (self.config.velocity_measurement_std, observation.velocity)
         {
@@ -1778,7 +1908,6 @@ impl Cartesian3DTracker {
             !track.lifecycle.advance_blind(timestamp, blind, &common)
         });
 
-        let q = self.config.accel_spectral_density;
         let mut failed = Vec::new();
         for track in &mut self.tracks {
             let dt_ns = timestamp.checked_duration_since(track.state_timestamp)?;
@@ -1786,6 +1915,10 @@ impl Cartesian3DTracker {
                 continue;
             }
             let dt = dt_ns as f64 / 1.0e9;
+            let q = self
+                .config
+                .motion_of(track.class_label)
+                .accel_spectral_density;
             // A filter that fails here has broken on its own state (the
             // inputs are validated): drop that track, keep the others.
             if track.filter.predict(&cv_f6(dt), &cv_q6(dt, q)).is_err() {
@@ -1977,6 +2110,176 @@ mod tests {
                 ObservationOutcome::Spawned
             ]
         );
+    }
+
+    #[test]
+    fn a_confirmed_track_does_not_block_a_neighbour_of_another_class() {
+        for persistence in [None, Some(3)] {
+            let mut config = config();
+            config.min_birth_distance_m = Some(1.0);
+            config.birth_persistence = persistence;
+            let mut tracker = Cartesian3DTracker::new(config).unwrap();
+            let of_class = |x: f64, class: Option<u32>| {
+                let mut o = observation(x, 0.0, 0.0);
+                o.class_label = class.map(ClassLabel::new);
+                o
+            };
+            tracker
+                .process_batch(&batch(1, 0, 0, vec![of_class(0.0, Some(3))]))
+                .unwrap();
+            let (_, report) = tracker
+                .process_batch_reported(&batch(
+                    1,
+                    1,
+                    100_000_000,
+                    vec![
+                        of_class(0.0, Some(3)), // a bicycle
+                        of_class(0.5, Some(3)), // a second box on it
+                        of_class(-0.5, None),   // unknown: may be a second box
+                        of_class(0.4, Some(2)), // the person pushing it
+                    ],
+                ))
+                .unwrap();
+            let outcomes: Vec<ObservationOutcome> =
+                report.associations.iter().map(|a| a.outcome).collect();
+            assert_eq!(
+                outcomes,
+                vec![
+                    ObservationOutcome::Updated,
+                    ObservationOutcome::Unmatched,
+                    ObservationOutcome::Unmatched,
+                    ObservationOutcome::Spawned
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_fast_class_is_associated_farther_away() {
+        let mut config = config();
+        config.initial_velocity_variance = 1.0;
+        config.max_association_distance_m = Some(1.0);
+        config.class_motion.insert(
+            ClassLabel::new(1),
+            ClassMotion {
+                initial_velocity_variance: Some(100.0),
+                max_association_distance_m: Some(2.0),
+                ..ClassMotion::default()
+            },
+        );
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
+        // 15 m/s at 10 Hz without measured velocities: 1.5 m per scan.
+        let mut started = [0, 0];
+        for k in 0..10i64 {
+            let detections = [1, 2]
+                .iter()
+                .map(|&class| {
+                    let mut o = observation(1.5 * k as f64, 20.0 * class as f64, 0.0);
+                    o.class_label = Some(ClassLabel::new(class));
+                    o
+                })
+                .collect();
+            let (_, report) = tracker
+                .process_batch_reported(&batch(1, k as u64, k * 100_000_000, detections))
+                .unwrap();
+            for (count, a) in started.iter_mut().zip(&report.associations) {
+                *count += u32::from(a.outcome == ObservationOutcome::Spawned);
+            }
+        }
+        assert_eq!(started, [1, 10]);
+    }
+
+    #[test]
+    fn each_class_has_its_own_speed_bound() {
+        let mut config = config();
+        config.velocity_measurement_std = Some(0.1);
+        config.max_speed_mps = Some(4.0);
+        for (class, bound) in [(1, 40.0), (3, f64::INFINITY)] {
+            let motion = ClassMotion {
+                max_speed_mps: Some(bound),
+                ..ClassMotion::default()
+            };
+            config.class_motion.insert(ClassLabel::new(class), motion);
+        }
+        let mut tracker = Cartesian3DTracker::new(config.clone()).unwrap();
+        let mut speeds = Vec::new();
+        for k in 0..5i64 {
+            let detections = [Some(1), Some(3), Some(2), None]
+                .iter()
+                .enumerate()
+                .map(|(row, class)| {
+                    let mut o = observation(k as f64, 20.0 * row as f64, 0.0);
+                    o.class_label = class.map(ClassLabel::new);
+                    o.velocity = Some(nalgebra::Vector2::new(10.0, 0.0));
+                    o
+                })
+                .collect();
+            speeds = tracker
+                .process_batch(&batch(1, k as u64, k * 100_000_000, detections))
+                .unwrap()
+                .iter()
+                .map(|t| t.velocity.x)
+                .collect();
+        }
+        assert!(speeds[0] > 9.0 && speeds[1] > 9.0, "{speeds:?}");
+        assert!(
+            speeds[2] <= 4.0 + 1e-9 && speeds[3] <= 4.0 + 1e-9,
+            "{speeds:?}"
+        );
+
+        let motion = ClassMotion {
+            max_speed_mps: Some(0.0),
+            ..ClassMotion::default()
+        };
+        config.class_motion.insert(ClassLabel::new(1), motion);
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn each_class_has_its_own_motion_noise() {
+        let mut config = config();
+        config.accel_spectral_density = 0.5;
+        let motion = |q| ClassMotion {
+            accel_spectral_density: Some(q),
+            ..ClassMotion::default()
+        };
+        config.class_motion.insert(ClassLabel::new(1), motion(10.0));
+        let mut tracker = Cartesian3DTracker::new(config.clone()).unwrap();
+        let of_class = |y: f64, class: Option<u32>| {
+            let mut o = observation(0.0, y, 0.0);
+            o.class_label = class.map(ClassLabel::new);
+            o
+        };
+        tracker
+            .process_batch(&batch(
+                1,
+                0,
+                0,
+                vec![
+                    of_class(0.0, Some(1)),
+                    of_class(20.0, Some(2)),
+                    of_class(40.0, None),
+                ],
+            ))
+            .unwrap();
+        let before: Vec<f64> = tracker
+            .snapshots()
+            .iter()
+            .map(|t| t.covariance[(3, 3)])
+            .collect();
+        let after: Vec<f64> = tracker
+            .process_batch(&batch(1, 1, 500_000_000, vec![]))
+            .unwrap()
+            .iter()
+            .map(|t| t.covariance[(3, 3)])
+            .collect();
+        // The velocity variance grows by q * dt.
+        for (k, q) in [10.0, 0.5, 0.5].into_iter().enumerate() {
+            assert!((after[k] - before[k] - q * 0.5).abs() < 1e-9, "{k}");
+        }
+
+        config.class_motion.insert(ClassLabel::new(1), motion(-1.0));
+        assert!(config.validate().is_err());
     }
 
     #[test]
