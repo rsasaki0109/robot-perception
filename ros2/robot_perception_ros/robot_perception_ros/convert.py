@@ -42,7 +42,7 @@ def quaternion_to_matrix(x, y, z, w):
     ]
 
 
-def _matmul(a, b):
+def matmul(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
 
@@ -57,7 +57,7 @@ def transform_point(rotation, translation, point):
 
 def rotate_covariance(rotation, covariance):
     """`R C R^T` for a 3x3 covariance."""
-    return _matmul(_matmul(rotation, covariance), _transpose(rotation))
+    return matmul(matmul(rotation, covariance), _transpose(rotation))
 
 
 def position_covariance(pose_covariance_36, default_std):
@@ -81,12 +81,26 @@ def parse_class_map(entries):
     return out
 
 
+def box_shape(size, rotation):
+    """Engine shape of a box: `size` (length, width, height) along its own axes
+    and `rotation` (3x3) of the box in the tracking frame. None without a
+    usable size (detectors that report positions only)."""
+    if not all(math.isfinite(v) and v > 0.0 for v in size):
+        return None
+    length, width, height = size
+    corners = [sum(rotation[row][k] * v for k, v in enumerate((x, y, z)))
+               for x in (-length / 2, length / 2) for y in (-width / 2, width / 2)
+               for z in (-height / 2, height / 2) for row in range(3)]
+    return {"height": height, "width": width, "length": length, "rotation_y": 0.0, "corners": corners}
+
+
 def lidar_batch_record(detections, frame_id, sequence, event_time_ns, arrival_time_ns, landmarks=(),
                        sensor_pose=None):
     """One `lidar_batch` input line.
 
     `detections` holds dicts with `position` (3 floats, already in
-    `frame_id`), `covariance` (3x3), `class_label` (int or None) and `score`.
+    `frame_id`), `covariance` (3x3), `class_label` (int or None), `score` and optionally
+    `shape` (`box_shape`).
     `landmarks` are positions of static objects in `frame_id`, for the
     engine's --pose-correction.
     """
@@ -99,6 +113,8 @@ def lidar_batch_record(detections, frame_id, sequence, event_time_ns, arrival_ti
         }
         if d["class_label"] is not None:
             record["class"] = d["class_label"]
+        if d.get("shape") is not None:
+            record["shape"] = d["shape"]
         records.append(record)
     batch = {
         "type": "lidar_batch",
@@ -154,7 +170,7 @@ def tracks_from_output(line, include_tentative=False):
     return None if record is None else tracks_from_record(record, include_tentative)
 
 
-def tracks_from_record(record, include_tentative=False):
+def tracks_from_record(record, include_tentative=False, include_duplicates=False):
     """Tracks of one `lidar_frame` record, or None for other records.
 
     Each track: `id`, `timestamp_ns`, `position`, `velocity`,
@@ -167,13 +183,18 @@ def tracks_from_record(record, include_tentative=False):
     many scans late; `health` is the frame's pipeline health (or None).
     `pose_jump_shift` is the row-major 4x4 transform the tracks were moved by
     because the ego pose jumped at this scan (or None).
+
+    A track that duplicates another one listed here (one object that the
+    detector reported as two classes) is left out unless `include_duplicates`.
     """
     if record.get("type") != "lidar_frame":
         return None
     keep = {"confirmed", "tentative"} if include_tentative else {"confirmed"}
+    kept = [t for t in record["tracks"] if t["lifecycle"] in keep]
+    listed = {t["track_id"] for t in kept}
     tracks = []
-    for track in record["tracks"]:
-        if track["lifecycle"] not in keep:
+    for track in kept:
+        if not include_duplicates and track.get("duplicate_of") in listed:
             continue
         c = track["covariance"]
         ellipse = (track.get("uncertainty") or {}).get("position_ellipse_95")

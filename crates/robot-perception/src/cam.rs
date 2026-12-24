@@ -1,5 +1,6 @@
 //! Camera + LiDAR commands: fixture, prepare, replay, evaluate, report, demo.
 
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -119,6 +120,8 @@ pub struct TrackerOverrides {
     pub max_speed_mps: Option<f64>,
     /// Speed bound (m/s) of single classes; 0 for none.
     pub class_max_speed_mps: Vec<(u32, f64)>,
+    /// Overlap from which tracks of different classes are one object; 0 disables.
+    pub duplicate_iou: Option<f64>,
     /// Backward time jump (ms) that restarts tracking; 0 never restarts.
     pub reset_on_time_jump_ms: Option<i64>,
     /// Do not move the tracks with a jump of the ego pose.
@@ -174,6 +177,13 @@ impl TrackerOverrides {
                 frame
                     .tracks
                     .retain(|t| t.confidence.is_none_or(|c| c >= min));
+            }
+        }
+        // A duplicate stands for itself once the other track is not reported.
+        for frame in frames.iter_mut() {
+            let reported: HashSet<u64> = frame.tracks.iter().map(|t| t.track_id).collect();
+            for track in &mut frame.tracks {
+                track.duplicate_of = track.duplicate_of.filter(|id| reported.contains(id));
             }
         }
     }
@@ -332,6 +342,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.accel_spectral_density {
         config.tracker.accel_spectral_density = value;
+    }
+    if let Some(value) = overrides.duplicate_iou {
+        config.duplicate_iou = (value != 0.0).then_some(value);
     }
     let motions = &mut config.tracker.class_motion;
     let mut set = |values: &[(u32, f64)], apply: fn(&mut ClassMotion, f64)| {

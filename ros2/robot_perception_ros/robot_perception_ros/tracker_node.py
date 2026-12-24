@@ -101,6 +101,8 @@ class TrackerNode(Node):
         self.class_map = convert.parse_class_map(
             p("class_map", ["person:2", "pedestrian:2", "Pedestrian:2"]).value)
         self.keep_unmapped = p("keep_unmapped_classes", False).value
+        # One object that the detector reports as two classes: publish it once.
+        self.include_duplicates = p("publish_duplicates", False).value
         self.min_score = p("min_score", 0.0).value
         self.default_std = p("default_position_std", 0.15).value
         self.include_tentative = p("publish_tentative", False).value
@@ -242,6 +244,7 @@ class TrackerNode(Node):
                 "covariance": convert.rotate_covariance(rotation, covariance),
                 "class_label": label,
                 "score": score,
+                "shape": self.box_shape(detection.bbox, rotation),
             })
 
         self.sequence += 1
@@ -260,6 +263,14 @@ class TrackerNode(Node):
             self.get_logger().error("engine process is not running; detections dropped",
                                     throttle_duration_sec=2.0)
 
+    @staticmethod
+    def box_shape(bbox, rotation):
+        q, size = bbox.center.orientation, bbox.size
+        if q.x == q.y == q.z == q.w == 0.0:
+            return None  # an orientation never set
+        return convert.box_shape((size.x, size.y, size.z), convert.matmul(
+            rotation, convert.quaternion_to_matrix(q.x, q.y, q.z, q.w)))
+
     def handle_output(self, line):
         record = convert.parse_output(line)
         if record is None:
@@ -267,7 +278,7 @@ class TrackerNode(Node):
         if record.get("type") == "health":
             self.health.add(record)
             return
-        frame = convert.tracks_from_record(record, self.include_tentative)
+        frame = convert.tracks_from_record(record, self.include_tentative, self.include_duplicates)
         if frame is None:
             return
         for track in frame["tracks"]:

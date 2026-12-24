@@ -89,15 +89,17 @@ class Scene(Node):
         msg = Detection3DArray()
         msg.header.stamp = now.to_msg()
         msg.header.frame_id = "base_link"
-        objects = [("person", *p) for p in people_at(t)] + ([("car", *car_at(t))] if self.car else [])
+        objects = [("person", *p) for p in people_at(t)] + ([("car", *car_at(t)), ("truck", *car_at(t))] if self.car else [])
         for name, x, y, z in objects:
             detection = Detection3D()
             detection.bbox.center.position.x = x - robot_x
             detection.bbox.center.position.y = y
             detection.bbox.center.position.z = z
+            size = detection.bbox.size
+            size.x, size.y, size.z = (0.6, 0.6, 1.7) if name == "person" else (4.5, 1.9, 1.6)
             hypothesis = ObjectHypothesisWithPose()
             hypothesis.hypothesis.class_id = name
-            hypothesis.hypothesis.score = 0.9
+            hypothesis.hypothesis.score = 0.6 if name == "truck" else 0.9
             detection.results.append(hypothesis)
             msg.detections.append(detection)
         self.pub.publish(msg)
@@ -178,7 +180,8 @@ def test_tracks_are_in_odom_with_velocity():
 
 
 def test_a_car_is_tracked_next_to_people():
-    scene = run_scene(Parameter("class_map", value=["person:2", "car:1"]), car=True)
+    """The detector reports the car as a truck too: it is published once."""
+    scene = run_scene(Parameter("class_map", value=["person:2", "car:1", "truck:5"]), car=True)
     cars = [o for m in scene.tracks[len(scene.tracks) // 2:] for o in m.objects
             if o.classification == o.CLASSIFICATION_CAR]
     assert len(cars) > 10 and len({o.id for o in cars}) == 1, [o.id for o in cars]

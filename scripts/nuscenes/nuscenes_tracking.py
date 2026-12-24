@@ -67,6 +67,17 @@ def scene_samples(dataroot: Path) -> dict[str, list[dict]]:
     return out
 
 
+def shape(box: dict) -> dict:
+    """Engine shape of a nuScenes box: corner offsets turned by its yaw."""
+    width, length, height = box["size"]
+    w, x, y, z = box["rotation"]
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    c, s = math.cos(yaw), math.sin(yaw)
+    corners = [round(v, 3) for u in (-length / 2, length / 2) for v2 in (-width / 2, width / 2)
+               for h in (-height / 2, height / 2) for v in (c * u - s * v2, s * u + c * v2, h)]
+    return {"height": height, "width": width, "length": length, "rotation_y": 0.0, "corners": corners}
+
+
 def inputs(a: argparse.Namespace) -> None:
     detections = json.loads(a.detections.read_text())["results"]
     by_scene = scene_samples(a.dataroot)
@@ -86,7 +97,7 @@ def inputs(a: argparse.Namespace) -> None:
                 "sequence": k, "event_time_ns": t, "arrival_time_ns": t, "frame_id": "global",
                 "detections": [{"position": b["translation"],
                                 "covariance": [variance, 0, 0, 0, variance, 0, 0, 0, variance],
-                                "class": CLASSES[b["detection_name"]], "score": b["detection_score"],
+                                "class": CLASSES[b["detection_name"]], "score": b["detection_score"], "shape": shape(b),
                                 **({"velocity": b["velocity"][:2]} if all(math.isfinite(v) for v in b["velocity"][:2]) else {})}
                                for b in dets]}))
             boxes.append(json.dumps({"sample_token": sample["token"], "timestamp_ns": t,
@@ -120,6 +131,8 @@ def results(a: argparse.Namespace) -> None:
                     updated.add(x["track_id"])
             for t in r["tracks"]:
                 if t["lifecycle"] not in lifecycles or t["track_id"] not in last_box:
+                    continue
+                if a.hide_duplicates and t.get("duplicate_of") is not None:
                     continue
                 if t["track_id"] not in updated and t["age_since_spatial_update_ns"] > a.coast_scans * 500_000_000 + 1_000_000:
                     continue
@@ -165,6 +178,8 @@ def main() -> None:
     r.add_argument("--category", default="pedestrian", help="class of boxes written without one")
     r.add_argument("--coast-scans", type=int, default=0, help="also write tracks that missed up to this many samples")
     r.add_argument("--score", choices=["confidence", "detection"], default="confidence")
+    r.add_argument("--hide-duplicates", action="store_true",
+                   help="leave out tracks marked as another class's duplicate")
     s = sub.add_parser("splits")
     s.add_argument("scenes", type=Path)
     s.add_argument("out", type=Path)
