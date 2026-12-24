@@ -47,7 +47,7 @@ Each `lidar_frame` record has a `health` object:
 | `scan_gap` | degraded, or failed above 2 s | The event time since the previous scan exceeds 500 ms | The LiDAR or detector stalled, or scans were dropped |
 | `high_latency` | degraded | Arrival time minus event time exceeds 500 ms | The detector is too slow, so the output is stale |
 | `all_tracks_missed` | degraded | For 3 scans in a row, none of 2 or more established tracks got a detection | Detector dropout, or an ego-pose jump that moved every detection |
-| `tracks_missed` | degraded | Over 5 scans, the tracks seen within the last 0.5 s got a detection less than half of the time, for 3 scans in a row | Part of the detections missing, noisy positions, an ego-pose jump |
+| `tracks_missed` | degraded | Over 5 scans, the tracks seen within the last 0.5 s got a detection less than half of the time (or, with a detector that often misses people, less than 0.7 times as often as usual, but at least 0.4), for 3 scans in a row | Part of the detections missing, noisy positions, an ego-pose jump |
 | `unmatched_detections` | degraded | Over 5 scans, more than 15 % of the detections and 2 more belong to no established track, for 7 scans in a row (people who walk into view are new too, but not for long) | False detections, noisy positions, an ego-pose jump |
 | `blind_sector` | degraded | In 90 degrees around the LiDAR nothing was detected for 0.5 s, although at least 3 people were tracked there within the last second and detected in 80 % of the scans before; `blind_direction_deg` is the direction (0 ahead along the sensor's x axis, 90 left) | Part of the LiDAR's view is covered, dirty or lost |
 | `repeated_detections` | degraded | 3 scans in a row carry exactly the same detections (at least 2) | The detector repeats its last output |
@@ -169,22 +169,32 @@ and from the detector's training scans (18 segments of 25 s, sequences 3, 4, 9,
 The limits above were chosen on CODa. CrowdBot_v2 is another robot (Qolo, two
 VLP-16) with another detector in the crowds of a street market: 98 recordings,
 216 min, 253,332 scans at 20 Hz, about 27 detections per scan. All of them ran
-once with the settings used for CODa, nothing was tuned. There are no manual
+once with the settings used for CODa; then two rules were changed. There are no manual
 labels, so this says nothing about tracking accuracy.
 
-| fault | reports per hour | share of the scans |
-| --- | --- | --- |
-| `tracks_missed` | **201** | 2.5 % |
-| `unmatched_detections` | 10 | 0.1 % |
-| `blind_sector`, `pose_jump`, `heading_error` | below 1 each (2, 1 and 1 in total) | 0.04 % |
+| reports per hour | 98 recordings, CODa's rules | 65 of them, before | the 65, now |
+| --- | --- | --- | --- |
+| `tracks_missed` | 201 | 198 | 28 |
+| `unmatched_detections` | 10 | 10 | 4 |
+| `blind_sector`, `pose_jump`, `heading_error` | 2, 1 and 1 in total | 1, 1 and 0 in total | the same |
+| frames not `ok` | 2.6 % | 2.4 % | 0.3 % |
 
-- **`tracks_missed` and `unmatched_detections` depend on the scan rate.** They
-  count scans, not time. With every second scan left out (10 Hz, 33 of the
-  recordings) `tracks_missed` falls from 207 to 36 per hour and
-  `unmatched_detections` rises from 12 to 63. The detector does lose people
-  then (18 % fewer detections than the second before, median), but mostly for
-  a quarter of a second. At 20 Hz, expect too many `tracks_missed` reports, and
-  act only on those that last.
+- **Why `tracks_missed` was reported so often**, and what changed. The rules
+  counted scans, so at 20 Hz a quarter of a second was enough. And this
+  detector often misses people: a track usually gets a detection in 65 % of the
+  scans (CODa 75 to 96 %), close to the limit of 50 %. Now a LiDAR faster than
+  10 Hz needs as much time as one at 10 Hz, and `tracks_missed` compares with
+  the usual rate. The first change alone gave 132 instead of 207 per hour, both
+  36, on the 33 recordings used to choose them; the other 65 were evaluated
+  once.
+- With every second scan left out (10 Hz, the 33 recordings) `tracks_missed` is
+  reported 21 times per hour (36 before) and `unmatched_detections` 63 times as
+  before: with 0.1 s between scans more people get new tracks.
+- **The price** at 20 Hz, for the faults injected below: half of the detections
+  missing is reported after 0.45 s instead of 0.2 s, false detections after
+  0.6 s instead of 0.3 s. A detector that slowly gets worse is noticed at a hit
+  rate of 40 % and not 50 %. On CODa nothing changes: same reports, same faults
+  found, same delays.
 - **Heading errors** are rare here: 18 occasions in 216 min were followed.
   Registering the point clouds shows a real error at all 18 (1.2 to 4.5 degrees
   within 0.3 s). In 60 random pieces of 10 s it is above 1.5 degrees in 0.04 %
