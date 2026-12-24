@@ -8,6 +8,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import detect_lidar_cpu as lidar  # noqa: E402
 import measure_tracking  # noqa: E402
 import simulate_detections as sim  # noqa: E402
 
@@ -70,6 +71,47 @@ class SimulationTest(unittest.TestCase):
         for scan in labels:
             self.assertAlmostEqual(scan[0][4], 15.0, places=2)
             self.assertEqual([o[1] for o in scan], [1, 0])
+
+
+class DetectorTest(unittest.TestCase):
+    """The parts around the network; the network itself needs torch and the weights."""
+
+    def test_points_are_grouped_by_cell_and_the_newest_are_kept(self):
+        many = np.tile([10.05, -20.05, 0.0, 7.0, 0.0], (lidar.POINTS_PER_PILLAR + 5, 1))
+        many[:, 4] = np.arange(len(many)) * 0.01
+        points = np.vstack([many, [[-30.0, 5.0, 1.0, 1.0, 0.0], [60.0, 0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 9.0, 1.0, 0.0]]])
+        cells, count, pillar, features = lidar.group_pillars(points)
+        x, y = int((10.05 + 51.2) / 0.2), int((-20.05 + 51.2) / 0.2)
+        self.assertEqual(sorted(count), [1, lidar.POINTS_PER_PILLAR])
+        full = int(np.argmax(count))
+        self.assertEqual(cells[full], y * lidar.GRID + x)
+        self.assertAlmostEqual(features[pillar == full][:, 4].max(), (lidar.POINTS_PER_PILLAR - 1) * 0.01, places=5)
+        np.testing.assert_allclose(features[pillar == full][:, 5:8], 0, atol=1e-5)  # offset from the mean
+        self.assertLess(np.abs(features[:, 8:10]).max(), lidar.PILLAR_M / 2 + 1e-5)  # offset from the cell's centre
+
+    def test_a_worse_box_on_the_same_place_is_dropped(self):
+        boxes = np.array([[0, 0, 0, 4.5, 2, 1.5, 0], [0.5, 0, 0, 4.5, 2, 1.5, np.pi], [0, 2.5, 0, 4.5, 2, 1.5, 0]])
+        self.assertEqual(lidar.suppress(boxes), [0, 2])
+
+    def test_common_area_of_turned_boxes(self):
+        square = lidar.corners(np.array([0, 0, 0, 2.0, 2.0, 1, 0]))
+        turned = lidar.corners(np.array([0, 0, 0, 2.0, 2.0, 1, np.pi / 4]))
+        self.assertAlmostEqual(lidar.common_area(square, turned), 8 * (np.sqrt(2) - 1))  # an octagon
+        self.assertEqual(lidar.common_area(square, lidar.corners(np.array([5, 0, 0, 2.0, 2.0, 1, 1.0]))), 0)
+
+    def test_a_standing_point_keeps_its_place_while_the_vehicle_moves(self):
+        place = np.array([12.0, 34.0, 1.0])
+        poses = [(sim.rotation(np.cos(a / 2), 0, 0, np.sin(a / 2)), np.array([x, 2.0, 0.5]))
+                 for a, x in ((0.3, 1.0), (0.5, 3.0))]
+        seen = [(turn.T @ (place - ego))[None] for turn, ego in poses]
+        joined = lidar.to_detector(seen[0], *poses[0], *poses[1])
+        np.testing.assert_allclose(joined, lidar.to_detector(seen[1], *poses[1], *poses[1]), atol=1e-9)
+        np.testing.assert_allclose(lidar.to_world(joined[0], *poses[1]), place, atol=1e-9)
+
+    def test_the_detector_looks_ahead_along_y(self):
+        still = (np.eye(3), np.zeros(3))
+        ahead = lidar.to_detector(np.array([[11.35, 0.0, 1.51]]), *still, *still)
+        np.testing.assert_allclose(ahead, [[0, 10, 0]], atol=1e-9)
 
 
 class SettingsTest(unittest.TestCase):

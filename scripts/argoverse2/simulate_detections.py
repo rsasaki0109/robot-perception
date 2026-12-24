@@ -90,18 +90,12 @@ def false_boxes(rng, model: dict, ego: list[np.ndarray], errors: str):
     return out
 
 
-def simulate(times, ego, objects, model: dict, errors: str, rng):
-    """(detections, labels) per scan. `objects`: [(category, {scan: (position,
-    distance to the ego vehicle, yaw, LiDAR points)})]."""
-    detections, labels = [[] for _ in times], [[] for _ in times]
-    ranges = model["ranges_m"]
+def scan_labels(times, objects) -> list:
+    """Per scan [object, class (0: not scored), x, y, vx, vy] of each label."""
+    labels = [[] for _ in times]
     for number, (category, seen) in enumerate(objects):
         name = CATEGORIES.get(category)
-        if name:
-            of_class = model["classes"][name]
-            score_series, along, across = (error_series(rng, len(times), of_class["similarity_after_0.5_s"][k], errors)
-                                           for k in ("score", "along", "across"))
-        for i, (position, distance, yaw, points) in seen.items():
+        for i, (position, distance, _, points) in seen.items():
             near = [j for j in (i - 3, i + 3) if j in seen] or [i]
             first, last = min(near[0], i), max(near[-1], i)
             velocity = np.zeros(3)
@@ -110,7 +104,23 @@ def simulate(times, ego, objects, model: dict, errors: str, rng):
             scored = name is not None and distance <= SCORED_WITHIN_M and points > 0
             labels[i].append([number, CLASSES[name] if scored else 0,
                               *position[:2].round(3).tolist(), *velocity[:2].round(3).tolist()])
-            if name is None or distance > DETECTED_WITHIN_M or points == 0:
+    return labels
+
+
+def simulate(times, ego, objects, model: dict, errors: str, rng):
+    """(detections, labels) per scan. `objects`: [(category, {scan: (position,
+    distance to the ego vehicle, yaw, LiDAR points)})]."""
+    detections, labels = [[] for _ in times], scan_labels(times, objects)
+    ranges = model["ranges_m"]
+    for category, seen in objects:
+        name = CATEGORIES.get(category)
+        if name is None:
+            continue
+        of_class = model["classes"][name]
+        score_series, along, across = (error_series(rng, len(times), of_class["similarity_after_0.5_s"][k], errors)
+                                       for k in ("score", "along", "across"))
+        for i, (position, distance, yaw, points) in seen.items():
+            if distance > DETECTED_WITHIN_M or points == 0:
                 continue
             r = min(int(np.searchsorted(ranges, distance, "right")) - 1, len(ranges) - 2)
             scores = of_class["score_quantiles"][r]
@@ -152,13 +162,8 @@ def load(recording: Path):
     return times, ego, [(category, seen) for (_, category), seen in sorted(objects.items(), key=lambda o: o[0])]
 
 
-def convert(job) -> int:
-    recording, out, errors, seed = job
-    model = json.loads(Path(__file__).with_name("detector_model.json").read_text())
-    times, ego, objects = load(recording)
-    rng = np.random.default_rng([seed, zlib.crc32(recording.name.encode())])
-    detections, labels = simulate(times, ego, objects, model, errors, rng)
-    out = out / recording.name
+def write_recording(out: Path, times, ego, detections, labels) -> None:
+    """`detections`: per scan [(class, position, score)]."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "setup.json").write_text(json.dumps(SETUP))
     with (out / "inputs.jsonl").open("w") as f:
@@ -169,9 +174,17 @@ def convert(job) -> int:
                 "detections": [{"position": [round(float(x), 3) for x in position], "class": label, "score": score,
                                 "covariance": [0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01]}
                                for label, position, score in detections[i]]}) + "\n")
-    # Per scan [object, class (0: not scored), x, y, vx, vy].
     (out / "labels.json").write_text(json.dumps(
         {"times_ns": times, "ego": [e[:2].round(3).tolist() for e in ego], "objects": labels}))
+
+
+def convert(job) -> int:
+    recording, out, errors, seed = job
+    model = json.loads(Path(__file__).with_name("detector_model.json").read_text())
+    times, ego, objects = load(recording)
+    rng = np.random.default_rng([seed, zlib.crc32(recording.name.encode())])
+    detections, labels = simulate(times, ego, objects, model, errors, rng)
+    write_recording(out / recording.name, times, ego, detections, labels)
     return sum(map(len, detections))
 
 
