@@ -884,7 +884,16 @@ single classes, as `class=value,...`:
   breaks car tracks (770 ID switches against 176, and reported speeds of at
   most 4 m/s).
 
-On nuScenes, without measured velocities, they cut the ID switches of all
+The covariance of the detections matters as much. The centre of a car's box is
+less certain than a person's: 0.2 to 0.4 m along the car with a good LiDAR
+detector, 0.5 to 0.7 m for trucks and buses. If the input claims 0.15 m, a
+detection that is off by more is taken for another object, and even parked cars
+change their ids. If the detector gives no covariance, use a standard deviation
+of 0.3 m for vehicles and bicycles; the ROS 2 node does (`class_position_std`).
+That cut the ID switches of vehicles from 562 to 207 in simulated detections at
+10 Hz ([evaluation.md](evaluation.md#vehicles-at-10-hz)).
+
+On nuScenes, without measured velocities, the four options cut the ID switches of all
 classes together from 3175 to 651 on the held-out half.
 
 The ROS 2 node sets all four for the class ids listed in its README; only

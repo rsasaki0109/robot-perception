@@ -58,6 +58,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `publish_duplicates` | `false` | also publish the weaker of two tracks for one object that the detector reported as two classes (needs `bbox.size`; see `docs/operations.md`) |
 | `min_score` | `0.0` | drop detections below this score |
 | `default_position_std` | `0.15` | position std (m) when the detection carries no covariance |
+| `class_position_std` | 0.3 for vehicles and bicycles | the same per class id, as `["1=0.3", ...]`; `[""]` uses `default_position_std` for all. Too small a value makes ids change, even of parked cars |
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
 | `tf_timeout` | `0.1` | seconds an array may wait for its transform |
 | `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |

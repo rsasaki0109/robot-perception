@@ -1116,8 +1116,7 @@ bound on every class, cars go from 176 to 770 ID switches and from 0.819 to
 0.776 AMOTA on the tune half, trucks from 6 to 26 switches. With 40 m/s
 nothing changes against no bound; `--class-max-speed-mps` sets it per class.
 
-Not shown by this: sensors at 10 Hz (the ROS 2 node's vehicle distance of 2 m
-is these 6 m scaled to the shorter time, with a margin), indoor vehicles such as forklifts and
+Not shown by this: sensors at 10 Hz (the next section), indoor vehicles such as forklifts and
 carts, and the tracker's behaviour with other detectors. CODa has too few
 moving objects other than people in the converted windows (one car, five
 scooters) to measure it on a robot.
@@ -1165,6 +1164,64 @@ AMOTA falls, most for trucks (0.628 to 0.564 on the test half; buses 0.755 to
 with births next to other classes does not come back this way. The
 tables above and the benchmark script count all tracks;
 `nuscenes_tracking.py results --hide-duplicates` leaves the marked ones out.
+
+#### Vehicles at 10 Hz
+
+The ROS 2 node's vehicle settings were only scaled from the 2 Hz above. This
+checks them on the validation split of the Argoverse 2 sensor dataset (150
+recordings of 15 s, labels at 10 Hz; CC BY-NC-SA 4.0, non-commercial).
+
+**The detections are simulated**: no public detections for this split were
+found. The labels go through errors measured on a real detector, MEGVII on nuScenes:
+for each class and distance how often it finds an object with a score of 0.2 or
+more, with which score, how far off along and across the heading, how similar
+that is 0.5 s later, and how many false boxes it adds. At 15 to 30 m:
+
+| | car | truck | bus | trailer | motorcycle | bicycle | pedestrian |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| found | 93 % | 81 % | 92 % | 77 % | 73 % | 53 % | 85 % |
+| std along / across (m) | 0.28 / 0.16 | 0.46 / 0.16 | 0.54 / 0.14 | 0.79 / 0.29 | 0.28 / 0.19 | 0.20 / 0.11 | 0.16 / 0.14 |
+
+How the errors change within 0.5 s cannot be seen at 2 Hz, so there are two
+versions that both agree with the measurement: *rough* (a constant part and
+noise that is new at every scan) and *smooth* (errors that drift). A real
+detector lies in between. Positions only, no velocities, no double classes.
+Scored are the confirmed tracks within 50 m, matched within 2 m (1 m for people
+and two-wheelers), recordings halved alternately in name order.
+
+Held-out half, vehicles (car, truck, bus, trailer); velocity error is the RMSE:
+
+| | rough: MOTA / switches / velocity | smooth: MOTA / switches / velocity |
+| --- | --- | --- |
+| pedestrian settings for all | 0.662 / 5162 | 0.603 / 3670 |
+| vehicle settings (as before), std 0.15 m | 0.844 / 562 / 1.2 m/s | 0.748 / 360 / 1.0 m/s |
+| the same, std 0.3 m (default now) | **0.856 / 207** / 0.8 m/s | **0.749 / 311** / 0.8 m/s |
+
+- The scaled settings hold: vehicles faster than 10 m/s are found in 90 % of
+  the scans or more, against 3 to 25 % (rough) with the pedestrian settings.
+- What was wrong is the position error the node assumes when the detector gives
+  none: 0.15 m, right for people. Most of the switches were of parked cars. It
+  is now 0.3 m for vehicles and bicycles. 0.5 m gives a few switches less on
+  the tune half (232 against 262, 344 against 373) but larger velocity errors
+  above 15 m/s (1.4 against 1.1 m/s, 1.1 against 0.9).
+- Accelerations of 3 or 5 instead of 10 m^2/s^3 change little on the tune half
+  (238 and 245 against 262 switches, 339 and 348 against 373), and the
+  velocity error while braking or accelerating is within 0.03 m/s; 10 stays.
+- Association within 1.5 m loses vehicles above 15 m/s (found 0.72 against
+  0.87). 3 m gives fewer switches in the smooth version (310 against 373), as
+  many in the rough one, and more false tracks there (0.065 against 0.055 per
+  object). 2 m stays.
+
+With the **real detections** of nuScenes (2 Hz, no velocities, association
+within 6 m as above, a box per class, people at 0.15 m), 0.3 instead of 0.15 m
+helps on the tune half (734 to 519 switches, mean AMOTA 0.586 to 0.592) and
+hardly on the test half (679 to 660, 0.570 both). At 2 Hz the motion between two
+scans outweighs the position error.
+
+Not shown: real detections at 10 Hz, and roads faster than about 15 m/s (few
+in this data). A new vehicle must be found again within 2 m, that is up to
+20 m/s at 10 Hz; raise the distance for faster ones. The simulation scripts are
+not in the repository.
 
 ## Reproducing
 

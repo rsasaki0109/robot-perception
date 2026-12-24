@@ -187,6 +187,9 @@ def test_a_car_is_tracked_next_to_people():
     assert len(cars) > 10 and len({o.id for o in cars}) == 1, [o.id for o in cars]
     assert abs(cars[-1].twist.twist.linear.x - CAR_SPEED) < 0.5
     assert len(scene.tracks[-1].objects) == 3
+    # The detections carry no covariance: a car's centre is taken as less certain.
+    last = {o.classification: o.pose.covariance[0] for o in scene.tracks[-1].objects}
+    assert last[cars[-1].CLASSIFICATION_CAR] > 1.5 * last[cars[-1].CLASSIFICATION_PEDESTRIAN]
 
 
 def test_smoothed_tracks_are_published_late_with_the_same_ids():
