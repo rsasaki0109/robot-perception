@@ -141,6 +141,8 @@ pub struct TrackerOverrides {
     pub health_heading_errors: Option<usize>,
     /// Health: `pose_delay` above this many ms; 0 disables.
     pub health_max_pose_delay_ms: Option<f64>,
+    /// Health: `position_std_too_small` above this share; 1 disables.
+    pub health_max_refused_share: Option<f64>,
     /// Health: `unmatched_detections` above this share; 1 disables.
     pub health_max_unmatched_share: Option<f64>,
     /// Health: filter inconsistent above this NIS average.
@@ -454,6 +456,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_max_pose_delay_ms {
         config.health.max_pose_delay_ms = value;
+    }
+    if let Some(value) = overrides.health_max_refused_share {
+        config.health.max_refused_share = value;
     }
     if let Some(value) = overrides.health_max_unmatched_share {
         config.health.max_unmatched_share = value;

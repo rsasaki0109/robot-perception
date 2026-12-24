@@ -56,6 +56,7 @@ Each `lidar_frame` record has a `health` object:
 | `pose_frozen` | degraded | The ego pose is exactly the same for 3 scans although the robot moved at 0.5 m/s or more just before | Localization or odometry stopped updating |
 | `heading_error` | degraded | The ego heading was off, and the tracks were turned with it, at least 3 times within the last minute; see [small heading errors](#small-heading-errors) | Localization that is slow or late, poses interpolated between sparse ones, wrong time stamps |
 | `pose_delay` | degraded | The ego poses are more than 50 ms later or earlier than the scans, beyond twice the uncertainty of the estimate; `pose_delay_ms` tells how much. See [late poses](#late-poses) | Wrong time stamps, clocks that are not synchronised, latency of the localization that is not in its stamps |
+| `position_std_too_small` | degraded | For a class, more than 0.2 % of the detections of the last 5 minutes, and at least 5, were refused by the association gate although a track of the class right next to them got nothing; `understated_position_std` names the class and the standard deviation it needs. See [too small position errors](#too-small-position-errors) | The detector's covariance, or `class_position_std`, is smaller than its real errors |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
@@ -71,8 +72,8 @@ happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
 `--health-min-hit-rate`, `--health-max-unmatched-share`,
-`--health-blind-sector-tracks`, `--health-heading-errors` and
-`--health-max-pose-delay-ms`.
+`--health-blind-sector-tracks`, `--health-heading-errors`,
+`--health-max-pose-delay-ms` and `--health-max-refused-share`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
@@ -817,6 +818,59 @@ What it needs, and what it does not tell:
   looks the same as a late pose. A delay beyond 300 to 400 ms is not found.
 - Take it as a hint where to look, or as a first value for a fixed offset; the
   engine does not correct the poses with it.
+
+### Too small position errors
+
+A detection that is further from its track than its covariance allows is taken
+for another object: the track is lost and the object gets a new id. The engine
+counts, per class, the detections that the association gate refused although a
+confirmed track of their class, seen within the last 0.5 s and within
+`--max-association-distance-m` (1 m without one), got nothing at that scan. When
+they are more than 0.2 % of the class' detections within 5 minutes, and at least
+5, the fault `position_std_too_small` is raised
+(`--health-max-refused-share`, 1 disables), and `understated_position_std` holds
+for each such class
+
+- `class_label` and `refused_share`,
+- `suggested_std_m`: the position standard deviation per axis with which 90 % of
+  the refused detections would have been taken.
+
+Put that value into the detector's covariance, or into `class_position_std` of
+the ROS 2 node if the detector gives none. Detections with the same standard
+deviation for everything; "raised" is the share of the time with the fault:
+
+| data | std claimed | raised | first after (median) | suggested (median) |
+| --- | --- | --- | --- | --- |
+| Argoverse 2, rough detector, 21 min | 0.05 m | 99.8 % | cars 0 s | cars 0.21, buses 0.30 m |
+| | 0.1 m | 99 % | cars 2 s | cars 0.22, buses 0.31 m |
+| | 0.15 m | 84 % | cars 26 s, buses 105 s | cars 0.28, buses 0.31 m |
+| | 0.2 m | 42 %, only buses and trailers | 222 s | buses 0.35 m |
+| | 0.3 m | 0 % | | |
+| Argoverse 2, smooth detector, 21 min | 0.1 m | 47 %, only buses and trailers | 196 s | buses 0.19 m |
+| | 0.15 m and more | 0 % | | |
+| CrowdBot, people, 14 recordings, 29 min | 0.05 m | 99 % | 1 s | 0.18 m |
+| | 0.1 m | 96 % | 3 s | 0.21 m |
+| CrowdBot, all 98, 216 min | 0.2 m | 0 % | | |
+| CODa, people, 26 recordings, 10 min | 0.05 m | 84 % | 2 s | 0.16 m |
+| | 0.1 m | 39 % | 7 s | 0.18 m |
+| | 0.2 m | 0 % | | |
+
+The Argoverse 2 detections are simulated from its labels
+([evaluation.md](evaluation.md#vehicles-at-10-hz)); 0.2 % was chosen on
+recordings other than those in the table.
+
+- It costs ids: on CODa a claimed 0.05 m gives 1637 ID switches, 0.1 m 1082,
+  0.2 m 907 and 0.3 m 881. On the rough Argoverse 2 detections (the 75
+  recordings that the table is taken from) 0.1 m gives 2578, the suggested
+  values 432, and 0.3 m for every vehicle and bicycle 373.
+- Frozen or late poses, pose jumps, noise, drift, and detections that are frozen
+  or missing do not raise it (seven CrowdBot recordings with 0.2 m).
+- It only finds errors that are too small, not too large, and only while tracks
+  are established: a class that never gets a confirmed track goes unnoticed.
+- A detection refused because a second object of the class took the place of the
+  first counts as well. That was 1 % of the refusals on the rough detections at
+  0.05 to 0.15 m; a quarter to a third belonged to false detections.
+- It stays for up to 5 minutes after the cause is gone.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.
