@@ -860,6 +860,44 @@ is dropped, so the next detections pull the track back. The fault list does not 
 is counted in `events.speed_clamped_tracks`. The ROS 2 node sets 4 m/s by
 default. On GrandTour ETH-2 it never triggers, even at 3 m/s.
 
+The bound is for people. A car driving faster than 4 m/s would be reset at
+every detection, so vehicles need their own (next section).
+
+### Objects other than people
+
+The common settings of the ROS 2 node were chosen for pedestrians. To track
+vehicles and bicycles too, give each detector class an engine class id
+(`class_map`, or `class` in the JSON input). Four options set the motion of
+single classes, as `class=value,...`:
+
+- `--class-accel-spectral-density 1=10,3=10`: vehicles brake and accelerate
+  harder than people walk. On nuScenes 10 m²/s³ instead of 0.5 cuts the ID
+  switches of trucks and buses from 92 to 15 on the tuning half; for
+  pedestrians 0.5 stays best.
+- `--class-max-association-distance-m 1=2,3=1.5` and
+  `--class-initial-velocity-variance 1=100,3=25`: if the detector measures no
+  velocities, a new track finds its second detection only within this
+  distance. With the 1 m for people, a car faster than 10 m/s at 10 Hz starts
+  a new track at every scan. Use at least the way driven between two scans,
+  and less than the gap between two vehicles.
+- `--class-max-speed-mps 1=40,3=15`: the 4 m/s bound for people otherwise
+  breaks car tracks (770 ID switches against 176, and reported speeds of at
+  most 4 m/s).
+
+On nuScenes, without measured velocities, they cut the ID switches of all
+classes together from 3175 to 651 on the held-out half.
+
+The ROS 2 node sets all four for the class ids listed in its README; only
+people are in its default `class_map`. A class not listed, or a detection
+without a class, keeps the common values. `--fgo-lag` uses its own motion
+model and ignores them when it re-decides associations.
+
+Classes never mix: a track takes detections of its own class only, and
+`--min-birth-distance-m` suppresses a second box of the same class but not a
+person next to a car. A detector that reports one object as two classes
+therefore gives two tracks. The numbers, and what they do not cover, are in
+[evaluation.md](evaluation.md#nuscenes-tracking-all-seven-classes).
+
 ### Engine process supervision (ROS 2)
 
 The node runs `robot-perception stream` as a child process. If the process

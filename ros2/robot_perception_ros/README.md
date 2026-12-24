@@ -53,7 +53,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `smooth_lag` | `0` | also publish `tracks/smoothed`: positions and velocities re-estimated with the next N scans (fixed-lag smoothing; 5 = 0.5 s at 10 Hz); `tracks` stays real-time. Not with `fgo_lag` |
 | `pose_correction` | `false` | correct each scan's pose with the static objects in `landmark_classes` (jittery odometry) |
 | `landmark_classes` | none | detector `class_id`s of static objects (poles, trees, ...): sent as landmarks for `pose_correction`, never tracked |
-| `class_map` | `person:2`, `pedestrian:2`, `Pedestrian:2` | detector `class_id` to engine class |
+| `class_map` | `person:2`, `pedestrian:2`, `Pedestrian:2` | detector `class_id` to engine class. The class settings below know 1 car, 2 pedestrian, 3 bicycle, 4 van, 5 truck, 7 tram, 10 bus, 11 trailer, 12 motorcycle; e.g. add `car:1` |
 | `keep_unmapped_classes` | `false` | track detections whose class is not in `class_map` |
 | `min_score` | `0.0` | drop detections below this score |
 | `default_position_std` | `0.15` | position std (m) when the detection carries no covariance |
@@ -63,6 +63,10 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time) |
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
+| `class_accel_spectral_density` | 10 for vehicles and bicycles | motion noise (m²/s³) of single engine classes, as `class=value`; other classes use the value in `engine_args`. `[""]`: none (also for the next three) |
+| `class_initial_velocity_variance` | 100 for vehicles, 25 for bicycles | the same for the velocity variance (m²/s²) of a new track |
+| `class_max_association_distance_m` | 2 for vehicles, 1.5 for bicycles | the same for the association distance (m); must exceed the way driven between two scans: raise it below 10 Hz |
+| `class_max_speed_mps` | 40 for vehicles, 15 for bicycles | the same for `max_speed_mps` (0: no bound) |
 | `reacquire` | `false` | re-acquire lost tracks with their id within a growing radius (opt-in; `docs/operations.md`) |
 | `noise_calibration` | `""` | calibration JSON from `robot-perception calibrate` (scales the reported covariance to labelled data, and widens a detection covariance declared too small; `docs/operations.md`) |
 | `adaptive_noise` | `false` | inflate the detection covariance when the NIS shows it is too small (opt-in; `docs/operations.md`) |

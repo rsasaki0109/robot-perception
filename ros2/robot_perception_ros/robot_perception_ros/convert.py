@@ -14,8 +14,21 @@ LIDAR_SENSOR_ID = 1
 
 # Engine class ids (see scripts/grandtour/grandtour.py) -> derived_object_msgs
 # Object.CLASSIFICATION_* values.
-CLASSIFICATION = {1: 6, 2: 4, 3: 5, 4: 6, 5: 7, 6: 4}
+CLASSIFICATION = {1: 6, 2: 4, 3: 5, 4: 6, 5: 7, 6: 4, 7: 9, 10: 9, 11: 9, 12: 8}
 CLASSIFICATION_UNKNOWN = 0
+# Motion settings of the engine classes that are not people, `class=value`: car,
+# bicycle, van, truck, tram, bus, trailer, motorcycle. The association distance
+# is for detections at 10 Hz (20 m/s).
+_VEHICLES = (1, 4, 5, 7, 10, 11, 12)
+CLASS_MOTION = {
+    name: [f"{c}={vehicle}" for c in _VEHICLES] + [f"3={bicycle}"]
+    for name, vehicle, bicycle in (
+        ("class_accel_spectral_density", 10, 10),
+        ("class_initial_velocity_variance", 100, 25),
+        ("class_max_association_distance_m", 2.0, 1.5),
+        ("class_max_speed_mps", 40, 15),
+    )
+}
 
 
 def quaternion_to_matrix(x, y, z, w):

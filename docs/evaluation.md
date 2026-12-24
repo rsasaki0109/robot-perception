@@ -1037,6 +1037,94 @@ The results file holds pedestrians only, so read the pedestrian row. For a
 half, keep the results of its scenes (`split/tune.txt`, `split/test.txt`)
 and restrict the devkit's `create_splits_scenes()["val"]` to them.
 
+### nuScenes tracking, all seven classes
+
+The settings above were chosen for pedestrians. The same detections, scenes
+and evaluation for all seven classes, tracked together in one run, as on a
+robot. Each cell is AMOTA / ID switches; settings chosen on the tune half,
+the test half scored once:
+
+| class | labels (test) | AB3DMOT, test | pedestrian settings, test | with class settings, test | tune before / after |
+| --- | --- | --- | --- | --- | --- |
+| car | 28536 | 0.361 / 2498 | 0.803 / 337 | **0.824 / 156** | 0.807 / 0.819 |
+| truck | 5024 | 0.286 / 147 | 0.567 / 37 | **0.628 / 6** | 0.569 / 0.621 |
+| bus | 1046 | 0.493 / 32 | 0.676 / 24 | **0.755 / 2** | 0.652 / 0.730 |
+| trailer | 1336 | 0.118 / 25 | 0.329 / 17 | **0.417 / 4** | 0.255 / 0.280 |
+| motorcycle | 679 | 0.130 / 15 | 0.606 / 8 | **0.645 / 2** | 0.613 / 0.591 |
+| bicycle | 957 | 0.000 / 6 | 0.155 / 3 | **0.167 / 2** | 0.374 / 0.374 |
+| pedestrian | 12428 | 0.109 / 448 | **0.772 / 69** | 0.771 / 81 | 0.829 / 0.830 |
+| mean AMOTA, sum of switches | | | 0.559 / 495 | **0.601 / 253** | 0.586 / 0.606 |
+
+"Pedestrian settings" are those of the ROS 2 node at this benchmark's rate:
+`--accel-spectral-density 0.5 --max-association-distance-m 3
+--min-birth-distance-m 0.8 --velocity-std 0.5`, before the two changes here.
+Motorcycles and bicycles have few labels, and motorcycles got worse on the
+tune half: no clear change for either.
+
+**Motion noise per class** (`--class-accel-spectral-density
+1=10,3=10,5=10,10=10,11=10,12=10`). Vehicles brake and accelerate harder than
+people walk. On the tune half, AMOTA / ID switches (cars: a third of the
+scenes, here with one value for every class):
+
+| m^2/s^3 | truck | bus | trailer | motorcycle | bicycle | car | pedestrian |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.5 | 0.568 / 41 | 0.658 / 51 | 0.251 / 11 | 0.591 / 7 | 0.364 / 3 | 0.783 / 109 | **0.829 / 37** |
+| 2 | 0.604 / 21 | 0.706 / 18 | 0.259 / 8 | 0.580 / 7 | 0.371 / 3 | 0.793 / 66 | 0.818 / 44 |
+| 10 | 0.621 / 6 | 0.730 / 9 | 0.280 / 2 | 0.591 / 4 | 0.370 / 3 | 0.792 / 82 | 0.812 / 49 |
+| 50 | 0.617 / 7 | 0.747 / 7 | 0.281 / 2 | 0.616 / 5 | 0.377 / 2 | | |
+
+With measured velocities the association distance matters little (AMOTA
+within 0.02 from 1.5 to 4 m for every class).
+
+**Detections without velocities.** Many detectors, and ROS 2's `Detection3D`,
+give none. A new track then does not know where its object is heading, and at
+2 Hz a car leaves the 3 m around its first detection at 6 m/s. Vehicles need a
+larger association distance and a larger initial velocity variance; people do
+not (they get worse). `--velocity-std` off, and for every class but
+pedestrians 10 m^2/s^3, 100 m^2/s^2 and the distance below:
+
+| | car | truck | bus | trailer | motorcycle | bicycle | pedestrian | mean / switches |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| tune, pedestrian settings | 0.681 / 2751 | 0.509 / 170 | 0.525 / 160 | 0.226 / 17 | 0.512 / 72 | 0.349 / 21 | 0.829 / 77 | 0.519 / 3268 |
+| tune, 10 m^2/s^3 only | 0.713 / 2022 | 0.565 / 107 | 0.672 / 63 | 0.249 / 6 | 0.543 / 34 | 0.343 / 13 | 0.831 / 79 | 0.559 / 2324 |
+| tune, within 4 m | 0.744 / 1135 | 0.591 / 40 | 0.729 / 19 | 0.250 / 3 | 0.567 / 17 | 0.376 / 1 | 0.831 / 79 | 0.584 / 1294 |
+| tune, within 5 m | 0.748 / 798 | 0.596 / 20 | 0.745 / 10 | 0.253 / 5 | 0.578 / 15 | 0.354 / 1 | 0.831 / 79 | 0.586 / 928 |
+| tune, within 6 m | 0.748 / 569 | 0.590 / 14 | 0.749 / 6 | 0.258 / 3 | 0.595 / 11 | 0.350 / 1 | 0.831 / 79 | **0.589 / 683** |
+| test, pedestrian settings | 0.671 / 2662 | 0.502 / 195 | 0.599 / 87 | 0.318 / 60 | 0.470 / 59 | 0.123 / 27 | 0.774 / 85 | 0.494 / 3175 |
+| test, within 6 m | 0.745 / 522 | 0.581 / 20 | 0.739 / 3 | 0.370 / 5 | 0.618 / 17 | 0.186 / 2 | 0.773 / 82 | **0.573 / 651** |
+
+With measured velocities these wider settings do not help (tune mean 0.601
+against 0.606).
+
+**Births next to another class.** `--min-birth-distance-m` used to suppress a
+new track next to any confirmed track, also one of another class. It now
+looks at tracks of the same or an unknown class only. On the tune half the
+mean AMOTA is 0.606 against 0.612 with the old rule: the detector often
+reports one bus as a truck too, and the old rule absorbed that second box
+(bus 0.730 against 0.776). In return people next to a car are tracked: 9 of
+the 10 labelled within 1 m of a car's centre, against 5. There are few such
+cases in this data, but missing a person is the worse error.
+
+On the whole validation split the mean AMOTA is 0.604 (bicycle 0.282, bus
+0.745, car 0.822, motorcycle 0.603, pedestrian 0.801, trailer 0.355, truck
+0.620). Chiu et al. publish 0.561 on the same detections (0.272, 0.741, 0.735,
+0.506, 0.755, 0.337, 0.580; Table 1 of their paper). Half of these scenes
+were used to choose the settings here.
+
+**Speed bound.** The ROS 2 node bounds a track's speed at 4 m/s. With that
+bound on every class, cars go from 176 to 770 ID switches and from 0.819 to
+0.776 AMOTA on the tune half, trucks from 6 to 26 switches. With 40 m/s
+nothing changes against no bound; `--class-max-speed-mps` sets it per class.
+
+Not shown by this: sensors at 10 Hz (the ROS 2 node's vehicle distance of 2 m
+is these 6 m scaled to the shorter time, with a margin), indoor vehicles such as forklifts and
+carts, and the tracker's behaviour with other detectors. CODa has too few
+moving objects other than people in the converted windows (one car, five
+scooters) to measure it on a robot.
+
+To reproduce: `CATEGORY=all scripts/nuscenes/nuscenes_benchmark.sh ...`, then
+the devkit as above, reading every row.
+
 ## Reproducing
 
 ```sh

@@ -62,7 +62,8 @@ block and `Q` is block diagonal.
   pixels²/s³.
 - 3D: three axes with one `q`, in m²/s³.
 
-`q` is the acceleration white-noise spectral density, configurable per tracker.
+`q` is the acceleration white-noise spectral density, configurable per tracker
+and, in the 3D tracker, per class (`class_motion`).
 Prediction propagates `x' = F x` and `P' = F P Fᵀ + Q`, then symmetrizes `P`.
 
 ### Large time gaps

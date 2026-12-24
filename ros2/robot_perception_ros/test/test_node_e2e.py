@@ -44,6 +44,7 @@ CLI = os.environ.get(
 ROBOT_SPEED = 0.5
 JUMP_M = 3.0
 STANDING, WALKING = (5.0, 1.0), (3.0, -2.0)
+CAR, CAR_SPEED = (-20.0, -8.0), 12.0
 
 
 def people_at(t):
@@ -51,9 +52,14 @@ def people_at(t):
     return [(*STANDING, 0.9), (WALKING[0], WALKING[1] + 1.0 * t, 0.9)]
 
 
+def car_at(t):
+    return (CAR[0] + CAR_SPEED * t, CAR[1], 0.8)
+
+
 class Scene(Node):
-    def __init__(self):
+    def __init__(self, car=False):
         super().__init__("scene")
+        self.car = car
         self.tf = TransformBroadcaster(self)
         self.pub = self.create_publisher(Detection3DArray, "detections", 10)
         self.tracks, self.smoothed, self.jumps, self.diagnostics, self.markers = [], [], [], [], []
@@ -83,13 +89,14 @@ class Scene(Node):
         msg = Detection3DArray()
         msg.header.stamp = now.to_msg()
         msg.header.frame_id = "base_link"
-        for x, y, z in people_at(t):
+        objects = [("person", *p) for p in people_at(t)] + ([("car", *car_at(t))] if self.car else [])
+        for name, x, y, z in objects:
             detection = Detection3D()
             detection.bbox.center.position.x = x - robot_x
             detection.bbox.center.position.y = y
             detection.bbox.center.position.z = z
             hypothesis = ObjectHypothesisWithPose()
-            hypothesis.hypothesis.class_id = "person"
+            hypothesis.hypothesis.class_id = name
             hypothesis.hypothesis.score = 0.9
             detection.results.append(hypothesis)
             msg.detections.append(detection)
@@ -101,7 +108,7 @@ class Scene(Node):
 
 
 def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None,
-              frozen=None):
+              frozen=None, car=False):
     """Runs the node for `scans` scans (10 Hz) and returns the scene with the
     messages it received. From scan `jump_at` on the localization is off by
     `JUMP_M`; the scans in `silent` are not published; at scan `crash_at` the
@@ -117,7 +124,7 @@ def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0)
             Parameter("tracking_frame", value=frame),
             *parameters,
         ])
-        scene = Scene()
+        scene = Scene(car)
         executors = []
         for node in (tracker, scene):
             executor = SingleThreadedExecutor()
@@ -168,6 +175,15 @@ def test_tracks_are_in_odom_with_velocity():
     assert len(seen) == 2, seen
     assert not scene.jumps
     assert len(scene.markers) > 30
+
+
+def test_a_car_is_tracked_next_to_people():
+    scene = run_scene(Parameter("class_map", value=["person:2", "car:1"]), car=True)
+    cars = [o for m in scene.tracks[len(scene.tracks) // 2:] for o in m.objects
+            if o.classification == o.CLASSIFICATION_CAR]
+    assert len(cars) > 10 and len({o.id for o in cars}) == 1, [o.id for o in cars]
+    assert abs(cars[-1].twist.twist.linear.x - CAR_SPEED) < 0.5
+    assert len(scene.tracks[-1].objects) == 3
 
 
 def test_smoothed_tracks_are_published_late_with_the_same_ids():

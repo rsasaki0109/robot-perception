@@ -88,6 +88,13 @@ class TrackerNode(Node):
         max_speed = p("max_speed_mps", 4.0).value
         if max_speed > 0.0:
             engine_args += ["--max-speed-mps", str(max_speed)]
+        # Vehicles brake harder and drive faster than people walk: with the
+        # values above, a car faster than 10 m/s never gets a confirmed track
+        # (docs/operations.md, "Objects other than people").
+        for name, defaults in convert.CLASS_MOTION.items():
+            values = ",".join(v for v in p(name, defaults).value if v)
+            if values:
+                engine_args += ["--" + name.replace("_", "-"), values]
         # Detector classes of static objects (poles, trees, ...): sent as
         # landmarks for pose_correction, never tracked.
         self.landmark_classes = set(p("landmark_classes", [""]).value) - {""}
