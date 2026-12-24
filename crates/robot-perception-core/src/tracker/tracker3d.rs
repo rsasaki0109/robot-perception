@@ -1467,7 +1467,7 @@ impl Cartesian3DTracker {
             unmatched_track_ids,
             failed_track_ids,
             speed_clamped_track_ids: speed_clamped,
-            mean_nis: (nis_count > 0).then(|| nis_sum / nis_count as f64),
+            mean_nis: (nis_count > 0).then_some(nis_sum / nis_count as f64),
             noise_scale,
         };
         Ok((self.snapshots(), report))

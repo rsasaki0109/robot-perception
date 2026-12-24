@@ -41,6 +41,7 @@ pub mod io;
 pub mod kitti;
 pub mod landmarks;
 pub mod noise_calibration;
+mod pose_delay;
 pub mod pose_jump;
 pub mod reorder;
 pub mod replay;
