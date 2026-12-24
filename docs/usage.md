@@ -204,4 +204,19 @@ cargo doc --workspace --no-deps
 cargo bench --workspace --no-run
 ```
 
-The same checks run in CI (`.github/workflows/ci.yml`).
+The same checks run in CI (`.github/workflows/ci.yml`), with the demos, the
+script and ROS 2 tests, the oldest supported Rust and the licenses. To run all
+of it before pushing:
+
+```sh
+git commit ...               # uncommitted changes are not tested
+scripts/ci/run_local.py      # --list shows the steps, --job ID runs one job
+```
+
+It reads the steps from `ci.yml`, runs them on a clean checkout of `HEAD`, and
+updates the stable Rust first, because CI always uses the newest. It installs
+nothing else: it needs `rustup`, Python with `numpy` and `pyyaml`, `cargo-deny`
+(`cargo install --locked cargo-deny`) and, for the node, ROS 2 Jazzy with the
+packages listed in `ci.yml`. A job that cannot run is listed as `NOT RUN`, and
+the exit code is then 2 instead of 0. Logs and build results are in
+`target/local-ci` (several GB; safe to delete).
