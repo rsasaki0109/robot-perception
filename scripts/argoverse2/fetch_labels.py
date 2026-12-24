@@ -2,7 +2,7 @@
 """Download the labels and ego poses of the Argoverse 2 validation split.
 
 150 recordings of 15 s with labels at 10 Hz, about 100 MB; no point clouds or
-images. The dataset is under CC BY-NC-SA 4.0 (non-commercial), see
+images (detect_lidar_cpu.py fetches point clouds). The dataset is under CC BY-NC-SA 4.0 (non-commercial), see
 https://www.argoverse.org/about.html#terms-of-use.
 
     python3 scripts/argoverse2/fetch_labels.py <labels>

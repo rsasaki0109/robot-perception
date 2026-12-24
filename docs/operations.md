@@ -848,6 +848,10 @@ deviation for everything; "raised" is the share of the time with the fault:
 | | 0.3 m | 0 % | | |
 | Argoverse 2, smooth detector, 21 min | 0.1 m | 49 %, mostly buses and trailers | 193 s | buses 0.20 m |
 | | 0.15 m and more | 0 % | | |
+| Argoverse 2, real detector, 11 min | 0.1 m | 94 % | cars 21 s, trucks 49 s | cars 0.34, trucks 0.35 m |
+| | 0.15 m | 86 % | cars 99 s, trucks 52 s | cars 0.36, trucks 0.34 m |
+| | 0.2 m | 68 %, only trucks and trailers | 76 s | trucks 0.38, trailers 0.36 m |
+| | 0.3 m | 0 % | | |
 | CrowdBot, people, 14 recordings, 29 min | 0.05 m | 99 % | 1 s | 0.18 m |
 | | 0.1 m | 96 % | 3 s | 0.21 m |
 | CrowdBot, all 98, 216 min | 0.2 m | 0 % | | |
@@ -855,7 +859,8 @@ deviation for everything; "raised" is the share of the time with the fault:
 | | 0.1 m | 39 % | 7 s | 0.18 m |
 | | 0.2 m | 0 % | | |
 
-The Argoverse 2 detections are simulated from its labels
+The rough and smooth Argoverse 2 detections are simulated from its labels, the
+real ones come from PointPillars on its point clouds
 ([evaluation.md](evaluation.md#vehicles-at-10-hz)), and the rows come from
 `scripts/argoverse2/measure_tracking.py health <simulated> --half test
 --position-std all=0.1`; 0.2 % was chosen on recordings of the other half.
@@ -986,7 +991,7 @@ detection that is off by more is taken for another object, and even parked cars
 change their ids. If the detector gives no covariance, use a standard deviation
 of 0.3 m for vehicles and bicycles; the ROS 2 node does (`class_position_std`).
 That cut the ID switches of vehicles from 559 to 201 in simulated detections at
-10 Hz ([evaluation.md](evaluation.md#vehicles-at-10-hz)).
+10 Hz, and from 249 to 144 in those of a real detector ([evaluation.md](evaluation.md#vehicles-at-10-hz)).
 
 On nuScenes, without measured velocities, the four options cut the ID switches of all
 classes together from 3175 to 651 on the held-out half.

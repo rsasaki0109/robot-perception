@@ -1171,8 +1171,9 @@ The ROS 2 node's vehicle settings were only scaled from the 2 Hz above. This
 checks them on the validation split of the Argoverse 2 sensor dataset (150
 recordings of 15 s, labels at 10 Hz; CC BY-NC-SA 4.0, non-commercial).
 
-**The detections are simulated**: no public detections for this split were
-found. The labels go through errors measured on a real detector, MEGVII on nuScenes:
+**The detections here are simulated**, because no public detections for this
+split were found; [below](#a-real-detector-at-10-hz) a real detector confirms
+the main result on 40 of the recordings. The labels go through errors measured on a real detector, MEGVII on nuScenes:
 for each class and distance how often it finds an object with a score of 0.2 or
 more, with which score, how far off along and across the heading, how similar
 that is 0.5 s later, and how many false boxes it adds. At 15 to 30 m:
@@ -1184,8 +1185,7 @@ that is 0.5 s later, and how many false boxes it adds. At 15 to 30 m:
 
 How the errors change within 0.5 s cannot be seen at 2 Hz, so there are two
 versions that both agree with the measurement: *rough* (a constant part and
-noise that is new at every scan) and *smooth* (errors that drift). A real
-detector lies in between. Positions only, no velocities, no double classes.
+noise that is new at every scan) and *smooth* (errors that drift). Positions only, no velocities, no double classes.
 Scored are the confirmed tracks within 50 m, matched within 2 m (1 m for people
 and two-wheelers), recordings halved alternately in name order.
 
@@ -1221,7 +1221,7 @@ helps on the tune half (734 to 519 switches, mean AMOTA 0.586 to 0.592) and
 hardly on the test half (679 to 660, 0.570 both). At 2 Hz the motion between two
 scans outweighs the position error.
 
-Not shown: real detections at 10 Hz, and roads faster than about 15 m/s (few
+Not shown: roads faster than about 15 m/s (few
 in this data). A new vehicle must be found again within 2 m, that is up to
 20 m/s at 10 Hz; raise the distance for faster ones.
 
@@ -1242,6 +1242,58 @@ The detector's statistics are in `scripts/argoverse2/detector_model.json`;
 `measure_detector.py` made them from the nuScenes labels and the MEGVII
 detections. The numbers above are from these scripts. They replace those of a
 first version of the simulation, which led to the same conclusions.
+
+##### A real detector at 10 Hz
+
+`scripts/argoverse2/detect_lidar_cpu.py` runs OpenPCDet's PointPillars, trained
+on nuScenes, on the point clouds of 40 of the 150 recordings (11 minutes,
+evenly over the names), on the CPU. The detector has not seen Argoverse 2, and
+its LiDAR is another one. The intensity is divided by 4; that was chosen on one
+recording, which is not among the 40. Detections with a score of 0.2 or more.
+
+| cars | found < 15 / 15-30 / 30-50 m | error per axis (m) | similar after 0.1 / 0.5 / 1 s | change per scan (m) |
+| --- | --- | --- | --- | --- |
+| real | 94 / 84 / 51 % | 0.21 / 0.28 / 0.32 | 0.88 / 0.76 / 0.66 | 0.13 |
+| simulated, rough | 98 / 93 / 77 % | 0.13 / 0.22 / 0.34 | 0.63 / 0.57 / 0.51 | 0.23 |
+| simulated, smooth | 98 / 93 / 77 % | 0.13 / 0.23 / 0.34 | 0.90 / 0.58 / 0.34 | 0.12 |
+
+From scan to scan the real errors are like the smooth ones, but they last
+longer than in either version.
+
+Tracking of the vehicles in the same 40 recordings, switches / velocity error:
+
+| position std | real | simulated, rough | simulated, smooth |
+| --- | --- | --- | --- |
+| 0.1 m | 371 / 1.01 m/s | 1346 / 1.49 | 269 / 1.11 |
+| 0.15 m | 249 / 0.87 m/s | 326 / 1.16 | 201 / 0.97 |
+| 0.3 m (default) | **144** / 0.74 m/s | 128 / 0.80 | 180 / 0.79 |
+| 0.5 m | 133 / 0.67 m/s | 112 / 0.65 | 164 / 0.70 |
+
+- The default of 0.3 m holds with real detections: 42 % fewer switches than with
+  0.15 m (95 % interval 34 to 50 %, from drawing recordings), fewer in 33
+  recordings, as many in 6 and more in 1. MOTA of cars 0.572 against 0.566.
+- The settings for vehicles hold too: with those for people there are 3269
+  switches, and vehicles faster than 15 m/s are found in 5 % of the scans
+  instead of 83 %.
+- 0.5 m gives slightly fewer switches again (133 against 144). It stays at 0.3 m,
+  as above: these recordings were not used to choose settings.
+- Only cars say something about MOTA here. The detector takes many things for
+  trucks (4.3 false tracks per truck, MOTA below 0) and motorcycles, and finds
+  half of the people.
+
+To reproduce it (6 GB of downloads, deleted as it goes; needs torch as well; an
+hour on 4 cores):
+
+```sh
+curl -L -o pointpillars.safetensors https://huggingface.co/torch-pointcloud/pointpillars-multihead.nuscenes.openpcdet/resolve/main/model.safetensors
+python3 scripts/argoverse2/detect_lidar_cpu.py av2-labels av2-real --weights pointpillars.safetensors \
+    --recordings 40 --without 02a00399-3857-444e-8db3-a8f58489c394 --jobs 4
+python3 scripts/argoverse2/measure_tracking.py score av2-real --half all
+python3 scripts/argoverse2/measure_tracking.py score av2-real --half all --position-std all=0.15
+```
+
+The weights are under Apache-2.0; nuScenes, on which they were trained, is for
+non-commercial use.
 
 ## Reproducing
 
