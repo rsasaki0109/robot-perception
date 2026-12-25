@@ -742,9 +742,42 @@ lost, people in view before and 1 s after; measured without the 5 s limit):
 | 4 s | 51 / 13 % | 74 / 5 % |
 | 4.8 s | 46 / 9 % | 65 / 4 % |
 
-Before, all ids were new from 2 s on. `id_change_probability` reached 0.1
-within the first second for every wrong id after an outage of 2 s or more, but
-also for 56-93 % of the right ones: after an outage it says "check", not
+All ids used to be new from 2 s on.
+
+**Wider association.** The table was measured with the usual
+`--max-association-distance-m`. Now that limit is larger by 0.5 m per second of
+the outage for the first scan after it. All tracks and detections are assigned
+together there, so fewer get mixed up than with a wider limit all the time.
+Same id / someone else's, 1 s after the outage:
+
+| | 1 s | 2 s | 4 s |
+| --- | --- | --- | --- |
+| CODa, people, before | 96 / 5 % | 85 / 9 % | 62 / 11 % |
+| now | 97 / 5 % | 90 / 10 % | 77 / 16 % |
+| Argoverse 2, moving cars, before | 93 / 0 % | 59 / 0 % | 18 / 2 % |
+| now | 95 / 0 % | 75 / 0 % | 36 / 2 % |
+| Argoverse 2, parked cars, before | 96 / 0 % | 83 / 1 % | 56 / 2 % |
+| now | 97 / 0 % | 91 / 1 % | 77 / 4 % |
+| Argoverse 2, people, before | 90 / 5 % | 74 / 8 % | 48 / 6 % |
+| now | 89 / 6 % | 85 / 9 % | 64 / 10 % |
+
+- The first number is relative to the ids kept without an outage, unlike in the
+  table above. CODa: the eight windows with up to nine start times each. The
+  0.5 m/s was chosen on them; 0.25 to 1 m/s keep 88 to 90 % after 2 s. Argoverse 2
+  (40 recordings with a real detector, two start times, the ROS 2 node's settings)
+  was measured once afterwards.
+- It has a price: on CODa one more person has a wrong id for every 1.8 (1 s), 3.1 (2 s)
+  and 1.6 (4 s) more that keep theirs. `--reacquire` instead keeps 88 % after 2 s,
+  with 14 % wrong.
+- `--pose-correction` makes no difference: 85.5 % against 84.7 % without
+  it, before this change (95 % interval of the difference: -1.7 to +4.5 points). The 85 against
+  88 % in the table of [faults](#does-it-notice-real-faults) were chance.
+- Without an outage nothing changes: the output of the eight windows and of 13
+  CrowdBot recordings is identical to the byte.
+
+Before this change `id_change_probability` reached 0.1 within the first second
+for every wrong id after an outage of 2 s or more, but also for 56-93 % of the
+right ones: after an outage it says "check", not
 "wrong". Where a wrong id is worse than a new one, lower `--outage-hold-ms`.
 
 ### Ego-pose jumps
