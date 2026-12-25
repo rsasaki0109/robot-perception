@@ -336,12 +336,14 @@ class Backlog:
         self.scans = deque()
         self.progress = float("-inf")
         self.reading = False
+        self.unanswered_since = None
         self.skipped, self.worst_delay = 0, None
 
     def clear(self):
         """The engine was restarted."""
         with self.lock:
             self.scans.clear()
+            self.unanswered_since = None
 
     def sent(self, stamp_ns, received, now):
         """A scan stamped `stamp_ns`, received at `received`, goes to the engine."""
@@ -349,12 +351,22 @@ class Backlog:
             if not self.scans:
                 self.progress = now
             self.scans.append((stamp_ns, received))
+            if self.unanswered_since is None:
+                self.unanswered_since = now
 
     def output(self, reading, now):
         """The node starts (`reading`) or has finished handling one line of
         engine output; meanwhile a silent engine means nothing."""
         with self.lock:
             self.reading, self.progress = reading, now
+            self.unanswered_since = None
+
+    def unanswered(self):
+        """When the first scan was sent that the engine has not reacted to by
+        any output since, or None. It reacts to every scan, also to one it
+        rejects (--emit-diagnostics)."""
+        with self.lock:
+            return self.unanswered_since
 
     def published(self, stamp_ns, now):
         """The tracks of the scan are out; so are those of all scans before

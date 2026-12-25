@@ -1258,8 +1258,24 @@ The 98 CrowdBot recordings were joined into one stream and sent to a single
 - In the ROS 2 node one array stamped an hour ahead used to block all the ones
   after it. Now it is dropped after `tf_timeout`.
 
-This tests the engine process, faster than real time. The ROS 2 node
-itself has not run for hours.
+The ROS 2 node ran for an hour in each of two ways, fed with the same recordings
+over ROS topics and TF, markers included (4 cores, both at once):
+
+| | 20 scans/s, engine killed every 5 min | 80 scans/s, with the options above |
+| --- | --- | --- |
+| recorded time | 1 h | 4 h |
+| memory of the node, first / last 10 min | 76.9 / 78.1 MB | 78.8 / 79.3 MB |
+| memory of the engine, largest | 6.5 MB | 7.4 MB |
+| detection to track, median / worst | 11 to 18 / 124 ms | 23 to 50 / 201 ms |
+| scans with tracks | 99.8 % | 75 % |
+
+- After each of the 11 kills tracks came again within 0.62 s, and no old id was
+  used again. 49 kills within 150 s do not add to the node's memory.
+- 80 scans/s are more than the node can handle: it uses a whole core and skips
+  every fourth scan, but does not fall behind.
+- A hanging engine used to stop the tracks for good. It is now
+  [restarted](#engine-process-supervision-ros-2): stopped on purpose twice,
+  tracks came again after 5.7 s.
 
 ### Engine process supervision (ROS 2)
 
@@ -1270,3 +1286,10 @@ true). While it is down, `/diagnostics` reports ERROR, and detections are
 dropped. The new process starts with no tracks. Its ids are shifted past
 every id published before, so a downstream consumer never sees an old id
 reused for a new person.
+
+A process that hangs does not exit. The node kills and restarts it once it
+has not reacted to a scan for `engine_timeout` (5 s; 0 disables), and
+`/diagnostics` reports "engine did not answer for 5.0 s" as ERROR. Until then
+the node publishes no tracks. The engine reacts to a scan it rejects, too, so bad
+input does not cause a restart. With `restart_engine` off the hang is only
+reported.
