@@ -489,17 +489,19 @@ of updates above 0.1:
 | vehicles | before | now |
 | --- | --- | --- |
 | real detector, undisturbed | 7.6 / 0.2 %, 11 % | 1.4 / 0.2 %, 0.3 % |
-| after an outage of 1 s | 20 / 0.2 %, 46 % | 2.0 / 0.2 %, 2 % |
-| 2 s | 44 / 2.3 %, 80 % | 6.4 / 2.3 %, 19 % |
-| 4 s | 62 / 13 %, 91 % | 15 / 13 %, 41 % |
+| after an outage of 1 s | 20 / 0.2 %, 46 % | 1.6 / 0.2 %, 1 % |
+| 2 s | 44 / 2.3 %, 80 % | 5.5 / 1.7 %, 16 % |
+| 4 s | 62 / 13 %, 91 % | 15 / 11 %, 42 % |
 | simulated, undisturbed | 13 / 0.1 %, 53 % | 2.1 / 0.1 %, 1.2 % |
-| 1 s | 40 / 1.5 %, 79 % | 4.0 / 1.5 %, 9 % |
-| 2 s | 66 / 9 %, 94 % | 12 / 9 %, 42 % |
-| 4 s | 81 / 34 %, 98 % | 24 / 34 %, 70 % |
+| 1 s | 40 / 1.5 %, 79 % | 3.2 / 0.7 %, 5 % |
+| 2 s | 66 / 9 %, 94 % | 11 / 6 %, 40 % |
+| 4 s | 81 / 34 %, 98 % | 25 / 34 %, 71 % |
 
+- "Now" includes the [longer reach along the course](#outages) after an outage, in
+  which distances count as shorter accordingly.
 - It is no longer absurd, but coarser than for people: still too high while nothing is wrong, too low after 4 s
   in the simulated data.
-- Fewer warnings also catch fewer changes: after 2 s about 60 % instead of nearly all, undisturbed 6 % (real) and
+- Fewer warnings also catch fewer changes: after 2 s 62 % (real) and 47 % (simulated) instead of nearly all, undisturbed 6 % (real) and
   31 % (simulated) of the few there are.
 - The square was chosen with both sets in view (the best exponent was 3.3 on the 40 and
   about 2 on the 110).
@@ -846,6 +848,34 @@ Before this change `id_change_probability` reached 0.1 within the first second
 for every wrong id after an outage of 2 s or more, but also for 56-93 % of the
 right ones: after an outage it says "check", not
 "wrong". Where a wrong id is worse than a new one, lower `--outage-hold-ms`.
+
+**Vehicles brake and accelerate meanwhile.** Moving cars that lost their id were still
+tracked, but 3.7 m from their prediction along the course and 0.4 m across it (medians after 2 s).
+For classes with an association distance of their own and tracks above 1 m/s, the limit
+is therefore longer along the course, by 0.6 times the way the track would
+have gone while nothing was seen (3 s at most). It stays as it was across it, so the next lane is
+not reached. Same id / someone else's, 1 s after:
+
+| Argoverse 2 | 2 s, before | 2 s, now | 4 s, before | 4 s, now |
+| --- | --- | --- | --- | --- |
+| real detector, nothing seen: moving cars | 72 / 0 % | 91 / 0 % | 33 / 5 % | 74 / 6 % |
+| parked or slow cars | 92 / 1 % | 96 / 0 % | 78 / 3 % | 81 / 4 % |
+| half of the view blind: moving cars | 82 / 0 % | 91 / 0 % | 54 / 3 % | 77 / 2 % |
+| parked or slow cars | 94 / 0 % | 96 / 0 % | 84 / 1 % | 86 / 2 % |
+| simulated detections, nothing seen: moving cars | 58 / 2 % | 81 / 2 % | 23 / 6 % | 52 / 13 % |
+| parked or slow cars | 69 / 5 % | 85 / 4 % | 39 / 11 % | 47 / 13 % |
+
+- Moving is faster than 2 m/s before the outage. The start times are others than in the
+  tables above and below, which were measured before this, so their "now" is lower.
+- The 0.6 was chosen on every second of the 40 recordings with the real detector. On the
+  other half moving cars went from 70 to 91 % (2 s) and from 25 to 75 % (4 s). The simulated
+  detections are of the 110 other recordings.
+- After 4 s more cars are kept, but in the simulated data twice as many moving
+  ones have the id of another car. `id_change_probability` marks about 70 % of such changes then.
+- A car that stands and drives off meanwhile has no course and still gets a new id.
+- People do not have a distance of their own in the ROS 2 node's settings and are
+  tracked as before. Without an outage nothing changes: 198 recordings (CODa, Argoverse 2) give
+  the same output to the byte.
 
 ### One side blind
 
