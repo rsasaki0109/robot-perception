@@ -331,6 +331,9 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
   values have the latest latency, scan gap and NIS and the summed event counts.
 - "engine process not running" and, once, "engine exited with code X" → ERROR.
 - "no detections for X s" → ERROR, after `input_timeout`.
+- "no transform to odom: N scans dropped" → ERROR: TF did not know the frame or
+  the time of the detections within `tf_timeout`.
+- "N invalid detections left out" → WARN: they had a NaN or an infinity.
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value
   `processing_delay_ms` is the longest delay since the last message.
@@ -643,8 +646,10 @@ used. A batch that cannot be processed (a wrong frame, only invalid detections,
 a numerical failure) is skipped. The
 tracker state rolls back to what it was before the batch, the event is
 logged, and the batches after it are processed as usual. Earlier versions
-stopped `stream` with an error. Lines that are not valid JSON are skipped
-with a message on stderr.
+stopped `stream` with an error. Lines that are not valid JSON, or not even
+UTF-8, are skipped with a message on stderr. JSON has no NaN, so the ROS 2 node
+leaves out a detection with a NaN or an infinity itself, and `/diagnostics` says
+how many.
 
 ### Track failure isolation
 
@@ -952,6 +957,9 @@ What can go wrong:
 - **Noisy poses without a delay** (1 degree, 2 cm at every scan): the correction
   was active 2 % of the time and did not make the poses worse.
 - **No delay**: it never started in the 98 CrowdBot recordings as recorded (216 min).
+  Together with `--reacquire` it starts in one of them: the poses there are
+  estimated 58 ms early with or without it, just around the limit, and `pose_delay`
+  is reported for 1 s.
 - When the robot starts to turn suddenly, no prediction from the past knows it. At
   200 ms the largest 1 % of the heading errors are still above 3 degrees.
 
@@ -1070,7 +1078,7 @@ deviation for everything:
 - It needs at least 5 detections of an object within about 2 s.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
-after release, so a process can run for days without its memory growing.
+after release; memory in long runs is measured [below](#long-runs).
 
 ### Re-acquiring lost tracks (opt-in)
 
@@ -1224,6 +1232,34 @@ detector at 10 Hz (Argoverse 2) they go from 14.4 to 1.5 % and from 2218 to
 1410. Which class is reported is only as good as the detector's scores: some
 cars are then reported as trucks
 ([evaluation.md](evaluation.md#a-real-detector-at-10-hz)).
+
+### Long runs
+
+The 98 CrowdBot recordings were joined into one stream and sent to a single
+`stream` process seven times over, with the ROS 2 node's settings: 25.6 h,
+1.77 million scans, in 30 min.
+
+| | first round (3.7 h) | last round |
+| --- | --- | --- |
+| memory (RSS), mean / largest | 18.5 / 32.2 MB | 20.1 / 32.4 MB |
+| CPU time per scan | 0.91 ms | 0.96 ms |
+| `tracks_missed`, share of the scans | 0.27 % | 0.28 % |
+| `unmatched_detections` | 0.08 % | 0.08 % |
+
+- The mean rises during the first three rounds and then stays. One recording
+  repeated 120 times shows no growth of the memory that is allocated, also with
+  `--smooth-lag 5 --smooth-realtime --reacquire --adaptive-noise --follow-pose-delay`.
+- **Bad input**: with those options and about 1,000 disturbances at random in the
+  same recordings (truncated lines, bytes that are not UTF-8, numbers out of
+  range, invalid covariances, wrong frames, duplicates, jumps of the pose, gaps,
+  single wrong time stamps, clocks set back by 20 s) the process kept running, and only
+  the 286 scans that were damaged themselves gave no output. Bytes that are not
+  UTF-8 used to end the process.
+- In the ROS 2 node one array stamped an hour ahead used to block all the ones
+  after it. Now it is dropped after `tf_timeout`.
+
+This tests the engine process, faster than real time. The ROS 2 node
+itself has not run for hours.
 
 ### Engine process supervision (ROS 2)
 

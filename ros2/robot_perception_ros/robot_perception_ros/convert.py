@@ -75,6 +75,12 @@ def position_covariance(pose_covariance_36, default_std):
     return [[variance if i == j else 0.0 for j in range(3)] for i in range(3)]
 
 
+def is_finite(position, covariance=(), score=0.0):
+    """Whether every number is finite. The engine reads JSON, which has no NaN:
+    one in a detection would cost the whole scan."""
+    return all(math.isfinite(v) for v in (*position, *(v for row in covariance for v in row), score))
+
+
 def parse_class_values(entries):
     """`["1=0.3", "3=0.3"]` -> `{1: 0.3, 3: 0.3}`; empty entries are skipped."""
     out = {}

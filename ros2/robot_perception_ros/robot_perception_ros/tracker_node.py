@@ -148,6 +148,10 @@ class TrackerNode(Node):
         self.engine_failures = 0
         self.restart_at = None
         self.health = convert.HealthSummary()
+        # Since the last /diagnostics: arrays without a transform, detections
+        # with a NaN or infinity.
+        self.untransformed = 0
+        self.invalid = 0
         self.backlog = convert.Backlog(p("max_backlog", 2).value)
         self.last_message_time = None
         self.start_time = self.get_clock().now()
@@ -205,10 +209,14 @@ class TrackerNode(Node):
                 self.queue[0] = (msg, received)
             transform = self.lookup(msg)
             if transform is None:
-                waited = self.get_clock().now() - Time.from_msg(msg.header.stamp)
-                if waited < self.tf_timeout:
+                age = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds
+                # A stamp far ahead of the clock never gets old: it must not
+                # hold up the arrays behind it.
+                ahead = age < 0 and (time.monotonic() - received) * 1e9 > self.tf_timeout.nanoseconds
+                if age < self.tf_timeout.nanoseconds and not ahead:
                     return
                 self.queue.popleft()
+                self.untransformed += 1
                 self.get_logger().warn(
                     f"detections dropped: no transform {msg.header.frame_id} -> {self.tracking_frame} "
                     f"within {self.tf_timeout.nanoseconds * 1e-9:.2f} s", throttle_duration_sec=2.0)
@@ -234,9 +242,10 @@ class TrackerNode(Node):
         for detection in msg.detections:
             best = max(detection.results, key=lambda r: r.hypothesis.score, default=None)
             if best is not None and best.hypothesis.class_id in self.landmark_classes:
-                if best.hypothesis.score >= self.min_score:
-                    center = detection.bbox.center.position
-                    landmarks.append(convert.transform_point(rotation, translation, [center.x, center.y, center.z]))
+                center = detection.bbox.center.position
+                position = [center.x, center.y, center.z]
+                if best.hypothesis.score >= self.min_score and convert.is_finite(position):
+                    landmarks.append(convert.transform_point(rotation, translation, position))
                 continue
             label, score = None, 1.0
             if best is not None:
@@ -250,8 +259,12 @@ class TrackerNode(Node):
             covariance = convert.position_covariance(
                 best.pose.covariance if best is not None else [0.0] * 36,
                 self.class_std.get(label, self.default_std))
+            position = [center.x, center.y, center.z]
+            if not convert.is_finite(position, covariance, score):
+                self.invalid += 1
+                continue
             detections.append({
-                "position": convert.transform_point(rotation, translation, [center.x, center.y, center.z]),
+                "position": convert.transform_point(rotation, translation, position),
                 "covariance": convert.rotate_covariance(rotation, covariance),
                 "class_label": label,
                 "score": score,
@@ -330,6 +343,12 @@ class TrackerNode(Node):
         health, problems = self.health.take()
         overload, delay_values = self.backlog.take()
         problems.extend(overload)
+        if self.untransformed:
+            problems.append((convert.DIAGNOSTIC_ERROR, f"no transform to {self.tracking_frame}: "
+                             f"{self.untransformed} scans dropped"))
+        if self.invalid:
+            problems.append((convert.DIAGNOSTIC_WARN, f"{self.invalid} invalid detections left out"))
+        self.untransformed = self.invalid = 0
         if not self.engine_running():
             problems.append((convert.DIAGNOSTIC_ERROR, "engine process not running"
                              + (", restarting" if self.restart_engine else "")))

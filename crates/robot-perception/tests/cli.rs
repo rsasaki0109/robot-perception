@@ -234,8 +234,10 @@ fn stream_matches_replay_and_skips_bad_lines() {
 
     // The replay default reorder window, and one malformed line in the middle.
     let inputs = std::fs::read_to_string(dir.join("inputs.jsonl")).unwrap();
-    let mut lines: Vec<&str> = inputs.lines().collect();
-    lines.insert(lines.len() / 2, "{\"type\":\"not_a_batch\"}");
+    let mut lines: Vec<&[u8]> = inputs.lines().map(str::as_bytes).collect();
+    lines.insert(lines.len() / 2, b"{\"type\":\"not_a_batch\"}");
+    // Not even UTF-8.
+    lines.insert(lines.len() / 3, b"\xff\xfe{");
     let mut child = cli()
         .args([
             "stream",
@@ -254,7 +256,7 @@ fn stream_matches_replay_and_skips_bad_lines() {
     {
         use std::io::Write;
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(lines.join("\n").as_bytes()).unwrap();
+        stdin.write_all(&lines.join(&b'\n')).unwrap();
     }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
