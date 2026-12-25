@@ -47,38 +47,40 @@ def quaternion_to_matrix(x, y, z, w):
     ]
 
 
+# Written out, as these run for every detection and are several times as slow
+# with loops.
 def matmul(a, b):
-    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
-
-
-def _transpose(a):
-    return [[a[j][i] for j in range(3)] for i in range(3)]
+    (b00, b01, b02), (b10, b11, b12), (b20, b21, b22) = b
+    return [[x * b00 + y * b10 + z * b20, x * b01 + y * b11 + z * b21, x * b02 + y * b12 + z * b22]
+            for x, y, z in a]
 
 
 def transform_point(rotation, translation, point):
     """`rotation * point + translation`."""
-    return [sum(rotation[i][k] * point[k] for k in range(3)) + translation[i] for i in range(3)]
+    x, y, z = point
+    return [a * x + b * y + c * z + t for (a, b, c), t in zip(rotation, translation)]
 
 
 def rotate_covariance(rotation, covariance):
     """`R C R^T` for a 3x3 covariance."""
-    return matmul(matmul(rotation, covariance), _transpose(rotation))
+    return matmul(matmul(rotation, covariance), list(zip(*rotation)))
 
 
 def position_covariance(pose_covariance_36, default_std):
     """The 3x3 position block of a ROS 6x6 covariance, or `default_std^2 I`
     when the publisher left it empty."""
-    block = [[pose_covariance_36[6 * i + j] for j in range(3)] for i in range(3)]
-    if all(block[i][i] > 0.0 for i in range(3)):
-        return block
+    c = pose_covariance_36
+    if c[0] > 0.0 and c[7] > 0.0 and c[14] > 0.0:
+        return [list(c[0:3]), list(c[6:9]), list(c[12:15])]
     variance = default_std * default_std
-    return [[variance if i == j else 0.0 for j in range(3)] for i in range(3)]
+    return [[variance, 0.0, 0.0], [0.0, variance, 0.0], [0.0, 0.0, variance]]
 
 
 def is_finite(position, covariance=(), score=0.0):
     """Whether every number is finite. The engine reads JSON, which has no NaN:
     one in a detection would cost the whole scan."""
-    return all(math.isfinite(v) for v in (*position, *(v for row in covariance for v in row), score))
+    # A sum is finite only if all its terms are.
+    return math.isfinite(sum(position) + sum(map(sum, covariance)) + score)
 
 
 def parse_class_values(entries):
@@ -113,9 +115,12 @@ def box_shape(size, rotation):
     if not all(math.isfinite(v) and v > 0.0 for v in size):
         return None
     length, width, height = size
-    corners = [sum(rotation[row][k] * v for k, v in enumerate((x, y, z)))
-               for x in (-length / 2, length / 2) for y in (-width / 2, width / 2)
-               for z in (-height / 2, height / 2) for row in range(3)]
+    (a, b, c), (d, e, f), (g, h, i) = rotation
+    corners = []
+    for x in (-length / 2, length / 2):
+        for y in (-width / 2, width / 2):
+            for z in (-height / 2, height / 2):
+                corners += (a * x + b * y + c * z, d * x + e * y + f * z, g * x + h * y + i * z)
     return {"height": height, "width": width, "length": length, "rotation_y": 0.0, "corners": corners}
 
 
@@ -234,8 +239,8 @@ def tracks_from_record(record, include_tentative=False, include_duplicates=False
                 "timestamp_ns": track["state_timestamp_ns"],
                 "position": track["position"],
                 "velocity": track["velocity"],
-                "position_covariance": [[c[6 * i + j] for j in range(3)] for i in range(3)],
-                "velocity_covariance": [[c[6 * (i + 3) + j + 3] for j in range(3)] for i in range(3)],
+                "position_covariance": [c[0:3], c[6:9], c[12:15]],
+                "velocity_covariance": [c[21:24], c[27:30], c[33:36]],
                 "ellipse_95": ((ellipse["semi_major_m"], ellipse["semi_minor_m"], ellipse["yaw_rad"])
                                if ellipse else ellipse_95(c[0], c[1], c[7])),
                 "classification": CLASSIFICATION.get(track["class_label"], CLASSIFICATION_UNKNOWN),
@@ -502,14 +507,7 @@ def restart_delay(failures, base=0.5, maximum=10.0):
     return min(base * 2 ** max(failures - 1, 0), maximum)
 
 
-def covariance_36(block):
-    """A ROS 6x6 covariance with `block` (3x3) in the linear part. The
-    tracker estimates no orientation, so the angular part gets a large
-    variance."""
-    out = [0.0] * 36
-    for i in range(3):
-        for j in range(3):
-            out[6 * i + j] = block[i][j]
-    for i in range(3, 6):
-        out[6 * i + i] = 1e6
-    return out
+# A ROS 6x6 covariance of a position or velocity, whose block goes into the
+# upper left: the tracker estimates no orientation, so the angular part has a
+# large variance.
+COVARIANCE_36 = [1e6 if i in (21, 28, 35) else 0.0 for i in range(36)]

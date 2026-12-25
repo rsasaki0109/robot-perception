@@ -367,6 +367,23 @@ the Python node. `robot-perception stream` itself skips nothing: a program that
 pipes detections into it has to watch its own delay (`latency_ns` compares only
 the two time stamps of the input).
 
+The node was made lighter again later, by using the message objects of the last
+scan again, writing out the matrix products and waking up only while detections
+wait. CPU time of the node's process in % of one core, with crowded CrowdBot
+recordings (about 30 detections and 35 published tracks per scan, 20 scans/s,
+old and new at the same time, two pieces of 50 to 60 s):
+
+| | before | now |
+| --- | --- | --- |
+| with a subscriber to the markers | 35 and 40 | 22 and 25 |
+| without | 23 and 25 | 16 and 18 |
+| no detections arriving | 3.9 | 0.5 |
+| 80 scans/s, markers: CPU / scans with tracks | 96 / 90.5 % | 80 / 97.4 % |
+
+The tracks and markers are the same up to rounding (1e-13). What is left is
+mostly ROS's own conversion of messages and reading the engine's JSON. The table
+above and the [long runs](#long-runs) were measured before this change.
+
 ## Uncertainty output
 
 Each track in a `lidar_frame` carries:
