@@ -25,7 +25,7 @@ own motion does not show up as people moving. The node also tells the engine
 the sensor's pose, so jumps and freezes of the localization are reported and
 the tracks follow a jump (not when the detections already arrive in
 `tracking_frame`: the pose is unknown then). Arrays wait up to `tf_timeout`
-for their transform.
+for their transform; without one they are dropped, and `/diagnostics` reports it.
 
 ## Build and run
 
