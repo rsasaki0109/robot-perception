@@ -283,7 +283,17 @@ of the blind part in 90 % of the frames, and always within 45.
   that detector finds a person in only about half of the scans, so three
   unlucky ones looked like a blind direction. The 80 % rule comes from there, so
   GrandTour is not an independent test of it.
-- That is about 2.5 minutes of recordings. A group of three that walks behind a
+- Longer recordings without a known fault: 2 reports in 216 minutes of CrowdBot, 1 in 10
+  minutes of Argoverse 2 with a real detector, none in 39 minutes with simulated
+  detections that leave out hidden objects. Looked at one by one:
+  - Both CrowdBot reports were right. People who had been followed until then were no longer
+    detected, and 4 of 5 and 8 of 9 of them were detected again more than once, 1 to 4.5 s
+    after they were last seen, within 0.8 m of where they were expected or last seen. Three ids
+    were kept that would have been lost; there are no labels to confirm them.
+  - On Argoverse 2 the car drove past at 5 to 10 m/s, and what stood 23 to 50 m
+    to its side was hidden at once, probably by a building. Nothing is wrong with the sensor then,
+    but nothing can be seen there either. It lasted 0.7 s, and no id went to something else.
+- A group of three that walks behind a
   wall together looks the same as a covered LiDAR; `--health-blind-sector-tracks`
   raises the number of people needed (0 disables). Tracks there are
   [kept longer](#one-side-blind).
