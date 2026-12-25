@@ -40,6 +40,7 @@ pub mod input;
 pub mod io;
 pub mod kitti;
 pub mod landmarks;
+mod late_pose;
 pub mod noise_calibration;
 mod pose_delay;
 pub mod pose_jump;

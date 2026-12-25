@@ -78,6 +78,8 @@ class TrackerNode(Node):
             engine_args += ["--smooth-lag", str(smooth_lag), "--smooth-realtime"]
         if p("pose_correction", False).value:
             engine_args += ["--pose-correction"]
+        if p("follow_pose_delay", False).value:
+            engine_args += ["--follow-pose-delay"]
         if p("reacquire", False).value:
             engine_args += ["--reacquire"]
         if p("adaptive_noise", False).value:

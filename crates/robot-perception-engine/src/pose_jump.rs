@@ -13,7 +13,7 @@
 //! [`crate::FixedLagRefiner`]) need one continuous map; [`ContinuousMap`] gives
 //! them one.
 
-use nalgebra::{Matrix3, Matrix6, Rotation3, Vector3};
+use nalgebra::{Matrix3, Matrix6, Rotation3, UnitQuaternion, Vector3};
 use robot_perception_core::RigidTransform3D;
 
 use crate::engine::LidarFrameOutput;
@@ -60,9 +60,16 @@ pub(crate) struct PoseMonitor {
     speed: f64,
 }
 
+/// Axis times angle of a rotation. By way of a quaternion: `Rotation3::angle`
+/// takes the arc cosine of the trace, which rounding pushes beyond 1 (NaN) for
+/// some rotations by almost nothing.
+pub(crate) fn turn_of(rotation: &Matrix3<f64>) -> Vector3<f64> {
+    UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(*rotation)).scaled_axis()
+}
+
 /// The motion continued for `ratio` times its duration.
 fn scaled(motion: &RigidTransform3D, ratio: f64) -> RigidTransform3D {
-    let turn = Rotation3::from_matrix_unchecked(*motion.rotation()).scaled_axis() * ratio;
+    let turn = turn_of(motion.rotation()) * ratio;
     RigidTransform3D::new(
         *Rotation3::from_scaled_axis(turn).matrix(),
         motion.translation() * ratio,
@@ -71,9 +78,7 @@ fn scaled(motion: &RigidTransform3D, ratio: f64) -> RigidTransform3D {
 }
 
 fn angle_deg(rotation: &Matrix3<f64>) -> f64 {
-    Rotation3::from_matrix_unchecked(*rotation)
-        .angle()
-        .to_degrees()
+    turn_of(rotation).norm().to_degrees()
 }
 
 impl PoseMonitor {
@@ -261,6 +266,26 @@ mod tests {
             .enumerate()
             .map(|(k, p)| monitor.update(LIMITS, (5 + k as i64) * 100_000_000, p))
             .collect()
+    }
+
+    #[test]
+    fn a_fast_car_going_almost_straight_does_not_jump() {
+        // Headings and slopes for which the rotation between two scans is
+        // nothing but rounding; 30 m/s.
+        for n in 0..500 {
+            let heading = 0.0123 * f64::from(n);
+            let turned = |k: i64| {
+                let tiny = 1e-9 * ((k * 7919) % 13) as f64;
+                Rotation3::from_euler_angles(0.01, 0.02, heading + tiny)
+            };
+            let mut monitor = PoseMonitor::default();
+            for k in 0..20_i64 {
+                let way = turned(0) * Vector3::new(3.0 * k as f64, 0.0, 0.0);
+                let pose = RigidTransform3D::new(*turned(k).matrix(), way).unwrap();
+                let change = monitor.update(LIMITS, k * 100_000_000, &pose);
+                assert!(change.jump.is_none(), "{n} {k}");
+            }
+        }
     }
 
     #[test]

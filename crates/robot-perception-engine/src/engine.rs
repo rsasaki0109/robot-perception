@@ -45,6 +45,8 @@ use crate::health::{
 };
 use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
 use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
+use crate::late_pose::LatePoseCorrector;
+use crate::pose_delay::PoseDelay;
 use crate::pose_jump::{shift_output, PoseMonitor};
 use crate::refusals::{needed_std_m, ClassAssociations};
 use crate::reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig};
@@ -127,6 +129,12 @@ pub struct EngineConfig {
     /// it moves all of them around the robot by the same angle. Needs the
     /// sensor's pose and at least 4 people.
     pub follow_heading_errors: bool,
+    /// Correct ego poses that are late or early by the delay found from the
+    /// tracks ([`FrameHealth::pose_delay_ms`]), once it is beyond
+    /// [`HealthConfig::max_pose_delay_ms`](crate::health::HealthConfig). Off by
+    /// default: the tracks are then right in the map, but no longer relative
+    /// to the late poses. Not together with `pose_correction`.
+    pub follow_pose_delay: bool,
     /// Two tracks of different classes whose boxes overlap by more than this
     /// (intersection over union seen from above) are one object that the
     /// detector reported twice: the weaker one is marked
@@ -161,6 +169,7 @@ impl Default for EngineConfig {
             reset_on_time_jump_ns: Some(2_000_000_000),
             follow_pose_jumps: true,
             follow_heading_errors: true,
+            follow_pose_delay: false,
             // docs/evaluation.md ("One object as two classes").
             duplicate_iou: Some(0.3),
         }
@@ -185,6 +194,16 @@ impl EngineConfig {
         if self.max_track_age_for_projection_ns <= 0 {
             return Err(EngineError::config(
                 "max_track_age_for_projection_ns must be > 0",
+            ));
+        }
+        if self.follow_pose_delay && self.pose_correction.is_some() {
+            return Err(EngineError::config(
+                "follow_pose_delay cannot be combined with pose_correction",
+            ));
+        }
+        if self.follow_pose_delay && self.health.max_pose_delay_ms == 0.0 {
+            return Err(EngineError::config(
+                "follow_pose_delay needs health.max_pose_delay_ms above 0",
             ));
         }
         if let Some(pose_correction) = &self.pose_correction {
@@ -356,9 +375,9 @@ pub struct LidarFrameOutput {
     pub associations: Vec<LidarAssociationOutput>,
     /// Tracks not matched by any observation.
     pub unmatched_track_ids: Vec<u64>,
-    /// With pose correction: the row-major `4x4` transform from the tracking
-    /// frame as given by the poses to the corrected one this scan was tracked
-    /// in. Map anything expressed with the given poses (e.g. ground truth)
+    /// With pose correction (from landmarks, or of late poses): the row-major
+    /// `4x4` transform from the tracking frame as given by the poses to the
+    /// corrected one this scan was tracked in. Map anything expressed with the given poses (e.g. ground truth)
     /// through it before comparing it with this frame's tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose_correction: Option<Vec<f64>>,
@@ -460,6 +479,9 @@ pub struct CameraAssistedLidarEngine {
     pose_corrector: Option<LandmarkPoseCorrector>,
     /// Follows the poses the detections are placed with (after correction).
     pose_monitor: PoseMonitor,
+    late_poses: LatePoseCorrector,
+    /// The correction of the last LiDAR scan, for the camera.
+    late_pose_shift: Option<robot_perception_core::RigidTransform3D>,
     /// Batches whose event time jumped, waiting for a second one of the same
     /// sensor to confirm the jump ([`Self::ingest`]).
     suspects: Vec<(EngineBatch, Timestamp)>,
@@ -511,6 +533,8 @@ impl CameraAssistedLidarEngine {
             buffer,
             pose_corrector,
             pose_monitor: PoseMonitor::default(),
+            late_poses: LatePoseCorrector::default(),
+            late_pose_shift: None,
             suspects: Vec::new(),
             max_lead_ns: None,
             newest_event_ns: None,
@@ -610,6 +634,8 @@ impl CameraAssistedLidarEngine {
                 Some(LandmarkPoseCorrector::new(config).expect("validated at construction"));
         }
         self.pose_monitor = PoseMonitor::default();
+        self.late_poses = LatePoseCorrector::default();
+        self.late_pose_shift = None;
         self.max_lead_ns = None;
         self.newest_event_ns = None;
         self.health.note_reset();
@@ -973,12 +999,35 @@ impl CameraAssistedLidarEngine {
             }
             None => (sensor_to_tracking, None),
         };
+        if self.config.follow_pose_delay {
+            let limits = self.config.health.pose_limits();
+            self.late_pose_shift = raw_pose.as_ref().and_then(|pose| {
+                self.late_poses
+                    .update(limits, batch.event_time.as_nanos(), pose)
+            });
+        }
+        let (sensor_to_tracking, pose_correction) = match &self.late_pose_shift {
+            Some(shift) => {
+                placed_with = placed_with.map(|pose| compose(shift, &pose));
+                (
+                    compose(shift, &sensor_to_tracking),
+                    Some(shift_output(shift)),
+                )
+            }
+            None => (sensor_to_tracking, pose_correction),
+        };
         let lidar_pose = placed_with
             .clone()
             .unwrap_or_else(|| sensor_to_tracking.clone());
         let known_pose = placed_with.is_some();
         let mut pose_jump_shift = None;
-        if let Some(pose) = placed_with.filter(|_| self.config.follow_pose_jumps) {
+        // Jumps are looked for in the poses as received: how a delay is
+        // corrected changes from scan to scan.
+        let watched = match self.config.follow_pose_delay {
+            true => raw_pose.clone(),
+            false => placed_with,
+        };
+        if let Some(pose) = watched.filter(|_| self.config.follow_pose_jumps) {
             let limits = self.config.health.pose_limits();
             let change = self
                 .pose_monitor
@@ -1174,7 +1223,19 @@ impl CameraAssistedLidarEngine {
             noise_scale: report
                 .noise_scale
                 .map(|(_, after)| [after.horizontal, after.vertical]),
+            corrected_delay_ms: self.late_poses.applied_ms(),
         });
+        if self.config.follow_pose_delay {
+            let estimate = match (health.pose_delay_ms, health.pose_delay_std_ms) {
+                (Some(delay_ms), Some(std_ms)) => Some(PoseDelay { delay_ms, std_ms }),
+                _ => None,
+            };
+            self.late_poses
+                .learn(estimate, self.config.health.max_pose_delay_ms);
+            if self.health.take_delay_refuted() {
+                self.late_poses.stop();
+            }
+        }
 
         // Attach shape metadata and confidence to updated/spawned tracks.
         for association in &report.associations {
@@ -1313,7 +1374,10 @@ impl CameraAssistedLidarEngine {
             Some(corrector) => {
                 crate::geometry::compose(&corrector.correction().to_rigid3d(), &camera_to_tracking)
             }
-            None => camera_to_tracking,
+            None => match &self.late_pose_shift {
+                Some(shift) => compose(shift, &camera_to_tracking),
+                None => camera_to_tracking,
+            },
         };
         let tracking_to_camera = inverse(&camera_to_tracking);
 

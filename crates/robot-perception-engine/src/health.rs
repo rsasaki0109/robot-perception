@@ -297,6 +297,11 @@ pub struct FrameHealth {
     /// Standard deviation of `pose_delay_ms` (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose_delay_std_ms: Option<f64>,
+    /// The delay this scan's pose was corrected by (ms), with
+    /// [`crate::EngineConfig::follow_pose_delay`]. `pose_delay` stays raised:
+    /// the poses are still late.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_delay_corrected_ms: Option<f64>,
     /// Classes whose detections scatter more than their covariance says
     /// (`position_std_too_small`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -355,6 +360,7 @@ pub(crate) struct ScanFacts {
     pub associations: BTreeMap<Option<u32>, ClassAssociations>,
     /// Turn of the tracks with an error of the ego heading (degrees).
     pub heading_shift_deg: Option<f64>,
+    pub corrected_delay_ms: Option<f64>,
     pub scan_nis: Option<f64>,
     pub noise_scale: Option<[f64; 2]>,
 }
@@ -375,6 +381,8 @@ pub(crate) struct HealthMonitor {
     pose: PoseMonitor,
     heading: HeadingMonitor,
     delay: PoseDelayMonitor,
+    /// The delay that the engine corrects has ended.
+    delay_refuted: bool,
     refusals: RefusalMonitor,
 }
 
@@ -733,6 +741,7 @@ impl HealthMonitor {
             pose: PoseMonitor::default(),
             heading: HeadingMonitor::default(),
             delay: PoseDelayMonitor::default(),
+            delay_refuted: false,
             refusals: RefusalMonitor::default(),
         }
     }
@@ -760,6 +769,11 @@ impl HealthMonitor {
         self.heading = HeadingMonitor::default();
         self.delay = PoseDelayMonitor::default();
         self.refusals = RefusalMonitor::default();
+    }
+
+    /// Whether the last scan showed that the corrected delay has ended.
+    pub(crate) fn take_delay_refuted(&mut self) -> bool {
+        std::mem::take(&mut self.delay_refuted)
     }
 
     pub(crate) fn frame(&mut self, facts: ScanFacts) -> FrameHealth {
@@ -802,6 +816,13 @@ impl HealthMonitor {
                     self.delay.interrupt();
                 }
                 delay = self.delay.update(facts.event_ns, &pose, facts.tracked);
+                if facts
+                    .corrected_delay_ms
+                    .is_some_and(|applied| self.delay.refute(applied))
+                {
+                    self.delay_refuted = true;
+                    delay = None;
+                }
                 (
                     change.jump.is_some(),
                     c.frozen_pose_scans > 0
@@ -908,6 +929,7 @@ impl HealthMonitor {
             heading_errors,
             pose_delay_ms: delay.map(|d| d.delay_ms),
             pose_delay_std_ms: delay.map(|d| d.std_ms),
+            pose_delay_corrected_ms: facts.corrected_delay_ms,
             understated_position_std,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
@@ -939,6 +961,7 @@ mod tests {
             tracked: Vec::new(),
             associations: BTreeMap::new(),
             heading_shift_deg: None,
+            corrected_delay_ms: None,
             scan_nis: Some(3.0),
             noise_scale: None,
         }
