@@ -42,6 +42,10 @@ const MAX_STD_MS: f64 = 8.0;
 const MIN_NOISE_M: f64 = 0.03;
 /// The estimate must rest on at least this many windows, counted by weight.
 const MIN_EFFECTIVE: f64 = 3.0;
+/// A delay is refuted by at most this many of the newest windows, when the
+/// tracks move more evenly without it by this many standard deviations.
+const REFUTING_WINDOWS: usize = 10;
+const REFUTING_STDS: f64 = 2.0;
 
 type Costs = [f64; DELAYS];
 
@@ -115,6 +119,33 @@ impl PoseDelayMonitor {
             }
         }
         self.estimate
+    }
+
+    /// Whether the newest windows speak against poses that are `delay_ms` late
+    /// and for ones in time: the delay has ended. An estimate rests on many
+    /// windows and would notice much later. If so, the windows before them are
+    /// forgotten.
+    pub(crate) fn refute(&mut self, delay_ms: f64) -> bool {
+        let first = FIRST_NS as f64 / MS as f64;
+        let step = STEP_NS as f64 / MS as f64;
+        let cost = |costs: &Costs, delay: f64| {
+            let k = ((delay - first) / step).clamp(0.0, DELAYS as f64 - 1.0);
+            let i = (k as usize).min(DELAYS - 2);
+            costs[i] + (costs[i + 1] - costs[i]) * (k - i as f64)
+        };
+        let (mut sum, mut squares) = (0.0, 0.0);
+        let newest = self.windows.iter().rev().take(REFUTING_WINDOWS);
+        let against = newest.enumerate().find_map(|(n, costs)| {
+            let worse = cost(costs, delay_ms) - cost(costs, 0.0);
+            sum += worse;
+            squares += worse * worse;
+            (sum > REFUTING_STDS * f64::sqrt(squares)).then_some(n + 1)
+        });
+        if let Some(n) = against {
+            self.windows.drain(..self.windows.len() - n);
+            self.estimate = None;
+        }
+        against.is_some()
     }
 
     /// `position` of the sensor frame in the map, with the pose at `time_ns`.

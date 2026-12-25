@@ -11,7 +11,7 @@ process); the node only converts messages and applies TF.
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
 | out | `tracks/markers` | `visualization_msgs/MarkerArray`, only while someone subscribes (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
-| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `position_std class N`: the position error that the detections of a class need when theirs is too small), engine process down or crashed, scans skipped or tracks late because of overload, no detections for `input_timeout` |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small), engine process down or crashed, scans skipped or tracks late because of overload, no detections for `input_timeout` |
 | out | `tracks/pose_jump` | `geometry_msgs/TransformStamped`, only when the ego pose jumped in `tracking_frame`: the transform the tracks of this scan were moved by. Apply it to positions remembered from earlier scans |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
 
@@ -52,6 +52,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `fgo_lag` | `0` | re-decide associations over the last N scans (fixed-lag, factor-graph cost); tracks are then published N scans late. 0 = immediate output |
 | `smooth_lag` | `0` | also publish `tracks/smoothed`: positions and velocities re-estimated with the next N scans (fixed-lag smoothing; 5 = 0.5 s at 10 Hz); `tracks` stays real-time. Not with `fgo_lag` |
 | `pose_correction` | `false` | correct each scan's pose with the static objects in `landmark_classes` (jittery odometry) |
+| `follow_pose_delay` | `false` | correct ego poses that are found to be more than 50 ms late or early, until their time stamps are put right (`docs/operations.md`, "Correcting late poses"). Not with `pose_correction` |
 | `landmark_classes` | none | detector `class_id`s of static objects (poles, trees, ...): sent as landmarks for `pose_correction`, never tracked |
 | `class_map` | `person:2`, `pedestrian:2`, `Pedestrian:2` | detector `class_id` to engine class. The class settings below know 1 car, 2 pedestrian, 3 bicycle, 4 van, 5 truck, 7 tram, 10 bus, 11 trailer, 12 motorcycle; e.g. add `car:1` |
 | `keep_unmapped_classes` | `false` | track detections whose class is not in `class_map` |

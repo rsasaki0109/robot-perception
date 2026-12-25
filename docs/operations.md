@@ -55,7 +55,7 @@ Each `lidar_frame` record has a `health` object:
 | `pose_jump` | degraded | The ego pose is more than 0.5 m or 8 degrees from where its motion leads | Localization jump, loop closure; the tracks [follow it](#ego-pose-jumps) |
 | `pose_frozen` | degraded | The ego pose is exactly the same for 3 scans although the robot moved at 0.5 m/s or more just before | Localization or odometry stopped updating |
 | `heading_error` | degraded | The ego heading was off, and the tracks were turned with it, at least 3 times within the last minute; see [small heading errors](#small-heading-errors) | Localization that is slow or late, poses interpolated between sparse ones, wrong time stamps |
-| `pose_delay` | degraded | The ego poses are more than 50 ms later or earlier than the scans, beyond twice the uncertainty of the estimate; `pose_delay_ms` tells how much. See [late poses](#late-poses) | Wrong time stamps, clocks that are not synchronised, latency of the localization that is not in its stamps |
+| `pose_delay` | degraded | The ego poses are more than 50 ms later or earlier than the scans, beyond twice the uncertainty of the estimate; `pose_delay_ms` tells how much. See [late poses](#late-poses), also for a correction | Wrong time stamps, clocks that are not synchronised, latency of the localization that is not in its stamps |
 | `position_std_too_small` | degraded | For a class, more than 0.2 % of the detections of the last 5 minutes, and at least 5, were refused by the association gate although a track of the class right next to them got nothing; `understated_position_std` names the class and the standard deviation it needs. See [too small position errors](#too-small-position-errors) | The detector's covariance, or `class_position_std`, is smaller than its real errors |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
@@ -816,8 +816,65 @@ What it needs, and what it does not tell:
   the tracking frame).
 - It compares poses and detections. A detector that stamps its output wrongly
   looks the same as a late pose. A delay beyond 300 to 400 ms is not found.
-- Take it as a hint where to look, or as a first value for a fixed offset; the
-  engine does not correct the poses with it.
+- Take it as a hint where to look, or as a first value for a fixed offset. By
+  default the engine does not correct the poses with it.
+
+#### Correcting late poses
+
+`--follow-pose-delay` (`EngineConfig::follow_pose_delay`, ROS 2 parameter
+`follow_pose_delay`) corrects the poses by the estimated delay. It is off by
+default and a stopgap: putting the time stamps right is better, because the
+right pose of a late one has not arrived yet and must be predicted from how the
+robot moved and turned within the last 0.2 s. Poses that are early are looked up
+instead.
+
+- It starts once `pose_delay` is raised (more than `--health-max-pose-delay-ms`
+  off, beyond two standard deviations), so not within the first 20 s or more. The
+  applied delay changes by at most 100 ms per second, so that nothing jumps.
+- It ends when the estimate falls below half the limit, or as soon as the newest
+  windows (at most 10) say that the tracks move more evenly without it. The
+  estimate then starts anew.
+- `pose_delay` stays raised, as the poses are still late.
+  `pose_delay_corrected_ms` is the delay corrected at this scan (also in
+  `/diagnostics`), and `pose_correction` of the frame is the transform.
+- The tracks are then right in the map, but the pose that others get for the same
+  time stamp is still the late one. To see the tracks from the robot, apply
+  `pose_correction` to that pose first.
+- It cannot be combined with `--pose-correction`.
+
+CODa, the eight windows with labels, with the delay added to the poses. A window
+is only 16 s long, so each was played four times in a row and the last time
+counts. In two of them no delay was found, and nothing was corrected:
+
+| delay added | HOTA as is | HOTA corrected | position error as is | corrected |
+| --- | --- | --- | --- | --- |
+| 0 | 0.690 | 0.690 | 0.212 m | 0.212 m |
+| 100 ms | 0.623 | 0.664 | 0.268 m | 0.234 m |
+| 200 ms | 0.535 | 0.616 | 0.335 m | 0.272 m |
+| -100 ms | 0.629 | 0.671 | 0.261 m | 0.229 m |
+
+CrowdBot has no labels, but the error of the poses is known, as the delay was
+added. Ten recordings not used to choose the limits, over their whole length
+(corrected 60 % of the time at 50 ms, 77 % at the others):
+
+| delay added | heading error (RMS) as is | corrected | position error (RMS) as is | corrected |
+| --- | --- | --- | --- | --- |
+| 50 ms | 0.57 deg | 0.35 deg | 0.041 m | 0.033 m |
+| 100 ms | 1.13 deg | 0.43 deg | 0.075 m | 0.050 m |
+| 200 ms | 2.25 deg | 0.88 deg | 0.143 m | 0.084 m |
+| -100 ms | 1.13 deg | 0.32 deg | 0.075 m | 0.033 m |
+
+What can go wrong:
+
+- **The delay ends while it is corrected** (100 ms, ending half way): the
+  correction went on for 14 % of the second half and made the heading worse there:
+  0.61 degrees (RMS) over that half instead of 0. Without the check of the newest windows
+  it was 36 % on the recordings used to choose the check, and 16 % with it.
+- **Noisy poses without a delay** (1 degree, 2 cm at every scan): the correction
+  was active 2 % of the time and did not make the poses worse.
+- **No delay**: it never started in the 98 CrowdBot recordings as recorded (216 min).
+- When the robot starts to turn suddenly, no prediction from the past knows it. At
+  200 ms the largest 1 % of the heading errors are still above 3 degrees.
 
 ### Too small position errors
 

@@ -202,6 +202,11 @@ struct TrackerArgs {
     /// keep their ids when the heading lags as the robot starts to turn.
     #[arg(long)]
     no_follow_heading_errors: bool,
+    /// Correct ego poses that are late or early, by the delay found from the
+    /// tracks (needs --health-max-pose-delay-ms above 0). Default: only report
+    /// it. A stopgap until the time stamps are right.
+    #[arg(long)]
+    follow_pose_delay: bool,
     /// Health: scan gap (ms) above which a frame is degraded. Default 500.
     #[arg(long)]
     health_max_scan_gap_ms: Option<i64>,
@@ -325,6 +330,7 @@ impl TrackerArgs {
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
             no_follow_pose_jumps: self.no_follow_pose_jumps,
             no_follow_heading_errors: self.no_follow_heading_errors,
+            follow_pose_delay: self.follow_pose_delay,
             health_max_scan_gap_ms: self.health_max_scan_gap_ms,
             health_max_latency_ms: self.health_max_latency_ms,
             health_min_hit_rate: self.health_min_hit_rate,

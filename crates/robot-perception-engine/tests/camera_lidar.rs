@@ -971,6 +971,93 @@ mod operations {
         assert_ne!(ids(&left[19]), ids(&left[39]));
     }
 
+    /// Six people stand around a robot that keeps turning left and right; its
+    /// poses are 150 ms late until scan `until`. Largest distance of a track
+    /// from its person within the last 100 scans before scan `at`.
+    fn late_pose_run(follow: bool, until: i64, at: usize) -> (f64, Vec<LidarFrameOutput>) {
+        let turned = |t: f64| {
+            let turn = nalgebra::Rotation3::from_euler_angles(0.0, 0.0, 0.8 * (1.3 * t).sin());
+            RigidTransform3D::new(*turn.matrix(), Vector3::zeros()).unwrap()
+        };
+        let time = |k: i64| Timestamp::from_nanos(k * 100_000_000);
+        let late = |k: i64| if k < until { 0.15 } else { 0.0 };
+        let poses = (0..800)
+            .map(|k| (time(k), turned(0.1 * k as f64 - late(k))))
+            .collect();
+        let config = EngineConfig {
+            mode: TrackingMode::LidarOnly,
+            follow_heading_errors: false,
+            follow_pose_delay: follow,
+            ..EngineConfig::default()
+        };
+        let mut engine = CameraAssistedLidarEngine::new(
+            config,
+            projection_calibration(),
+            Some(PoseTrack::new(poses, 200_000_000).unwrap()),
+        )
+        .unwrap();
+        let people = [
+            (4.0, 1.0),
+            (5.0, -3.0),
+            (-4.0, 3.0),
+            (1.0, 5.0),
+            (-5.0, -2.0),
+            (2.0, -5.0),
+        ];
+        for k in 0..800i64 {
+            let seen_from = robot_perception_engine::inverse(&turned(0.1 * k as f64));
+            let detections = people.map(|(x, y)| {
+                lidar_detection(
+                    seen_from.transform_position(&Vector3::new(x, y, 0.0)),
+                    Some(1),
+                )
+            });
+            engine.ingest(
+                lidar_batch(1, k as u64, time(k), detections.into()),
+                time(k),
+            );
+        }
+        engine.flush().unwrap();
+        let frames = engine.take_lidar_frames();
+        let off = frames[at - 100..at]
+            .iter()
+            .flat_map(|f| &f.tracks)
+            .map(|t| {
+                people
+                    .iter()
+                    .map(|(x, y)| (t.position[0] - x).hypot(t.position[1] - y))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        (off, frames)
+    }
+
+    #[test]
+    fn late_poses_are_corrected_on_request() {
+        let corrected = |f: &LidarFrameOutput| f.health.as_ref().unwrap().pose_delay_corrected_ms;
+        let (off, frames) = late_pose_run(true, 800, 800);
+        let applied = corrected(&frames[799]).unwrap();
+        assert!((applied - 150.0).abs() < 15.0, "{applied}");
+        assert!(frames[799].pose_correction.is_some());
+        // The poses are still late, and that is still reported.
+        let health = frames[799].health.as_ref().unwrap();
+        assert!(health.faults.iter().any(|f| f == "pose_delay"));
+        let (left, frames) = late_pose_run(false, 800, 800);
+        assert!(off < 0.4 * left, "{off} {left}");
+        assert!(frames
+            .iter()
+            .all(|f| corrected(f).is_none() && f.pose_correction.is_none()));
+    }
+
+    #[test]
+    fn the_correction_of_late_poses_ends_with_the_delay() {
+        let (_, frames) = late_pose_run(true, 500, 800);
+        let corrected = |k: usize| frames[k].health.as_ref().unwrap().pose_delay_corrected_ms;
+        assert!(corrected(499).is_some());
+        // Within 10 s, long before the estimate over many windows follows.
+        assert!(frames[600..].iter().all(|f| f.pose_correction.is_none()));
+    }
+
     fn ids(frame: &LidarFrameOutput) -> Vec<u64> {
         frame.tracks.iter().map(|t| t.track_id).collect()
     }

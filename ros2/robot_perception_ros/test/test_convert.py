@@ -279,11 +279,13 @@ def test_heading_errors_are_reported():
 
 def test_a_late_pose_is_reported_with_its_delay():
     summary = convert.HealthSummary()
-    summary.add({"status": "degraded", "faults": ["pose_delay"], "pose_delay_ms": 98.7, "pose_delay_std_ms": 4.2})
+    summary.add({"status": "degraded", "faults": ["pose_delay"], "pose_delay_ms": 98.7, "pose_delay_std_ms": 4.2,
+                 "pose_delay_corrected_ms": 98.4})
     summary.add({"status": "ok", "faults": []})
     _, message, values = convert.diagnostic_status(*summary.take())
     assert message == "pose_delay"
     assert ("pose_delay_ms", "99") in values and ("pose_delay_std_ms", "4") in values
+    assert ("pose_delay_corrected_ms", "98") in values
 
 
 def test_a_class_whose_position_std_is_too_small_is_named():
