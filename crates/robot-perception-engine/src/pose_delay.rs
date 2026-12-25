@@ -42,10 +42,11 @@ const MAX_STD_MS: f64 = 8.0;
 const MIN_NOISE_M: f64 = 0.03;
 /// The estimate must rest on at least this many windows, counted by weight.
 const MIN_EFFECTIVE: f64 = 3.0;
-/// A delay is refuted by at most this many of the newest windows, when the
-/// tracks move more evenly without it by this many standard deviations.
+/// A delay is refuted by at most this many of the newest windows, when it costs
+/// this many times the usual cost of a detection more than none. While a delay
+/// lasts, 99 % of the windows stay below 26.
 const REFUTING_WINDOWS: usize = 10;
-const REFUTING_STDS: f64 = 2.0;
+const REFUTING_COST: f64 = 120.0;
 
 type Costs = [f64; DELAYS];
 
@@ -70,6 +71,11 @@ pub(crate) struct PoseDelayMonitor {
     /// Start of the next window.
     start_ns: i64,
     windows: VecDeque<Costs>,
+    /// Lowest cost per detection of the last windows: how much detections
+    /// scatter anyway.
+    scatter: VecDeque<f64>,
+    /// A window was added since the last [`Self::refute`].
+    fresh: bool,
     estimate: Option<PoseDelay>,
 }
 
@@ -103,7 +109,13 @@ impl PoseDelayMonitor {
             seen,
         });
         while time_ns >= self.start_ns + WINDOW_NS + LAST_NS + MAX_GAP_NS / 4 {
-            if let Some(costs) = self.window_costs() {
+            if let Some((costs, detections)) = self.window_costs() {
+                let lowest = costs.iter().copied().fold(f64::INFINITY, f64::min);
+                self.scatter.push_back(lowest / detections as f64);
+                if self.scatter.len() > MAX_WINDOWS {
+                    self.scatter.pop_front();
+                }
+                self.fresh = true;
                 self.windows.push_back(costs);
                 if self.windows.len() > MAX_WINDOWS {
                     self.windows.pop_front();
@@ -133,13 +145,17 @@ impl PoseDelayMonitor {
             let i = (k as usize).min(DELAYS - 2);
             costs[i] + (costs[i + 1] - costs[i]) * (k - i as f64)
         };
-        let (mut sum, mut squares) = (0.0, 0.0);
+        if !std::mem::take(&mut self.fresh) {
+            return false;
+        }
+        let mut usual: Vec<f64> = self.scatter.iter().copied().collect();
+        usual.sort_unstable_by(f64::total_cmp);
+        let usual = usual[usual.len() / 2].max(0.5 * MIN_NOISE_M * MIN_NOISE_M);
+        let mut sum = 0.0;
         let newest = self.windows.iter().rev().take(REFUTING_WINDOWS);
         let against = newest.enumerate().find_map(|(n, costs)| {
-            let worse = cost(costs, delay_ms) - cost(costs, 0.0);
-            sum += worse;
-            squares += worse * worse;
-            (sum > REFUTING_STDS * f64::sqrt(squares)).then_some(n + 1)
+            sum += cost(costs, delay_ms) - cost(costs, 0.0);
+            (sum > REFUTING_COST * usual).then_some(n + 1)
         });
         if let Some(n) = against {
             self.windows.drain(..self.windows.len() - n);
@@ -163,9 +179,9 @@ impl PoseDelayMonitor {
         at(a) * (1.0 - share) + at(b) * share
     }
 
-    /// Cost of every assumed delay in the window from `start_ns`; `None`
-    /// without a usable track.
-    fn window_costs(&self) -> Option<Costs> {
+    /// Cost of every assumed delay in the window from `start_ns` and the number
+    /// of its detections; `None` without a usable track.
+    fn window_costs(&self) -> Option<(Costs, usize)> {
         let mut tracks: HashMap<u64, Vec<(i64, &Vector3<f64>)>> = HashMap::new();
         for scan in &self.scans {
             if (self.start_ns..self.start_ns + WINDOW_NS).contains(&scan.time_ns) {
@@ -177,6 +193,7 @@ impl PoseDelayMonitor {
                 }
             }
         }
+        let detections = tracks.values().map(Vec::len).sum();
         tracks.retain(|_, seen| {
             seen.len() >= MIN_DETECTIONS && seen[seen.len() - 1].0 - seen[0].0 >= WINDOW_NS / 2
         });
@@ -206,7 +223,7 @@ impl PoseDelayMonitor {
                 *cost += unevenness(&points);
             }
         }
-        Some(costs)
+        Some((costs, detections))
     }
 }
 
@@ -310,6 +327,16 @@ mod tests {
 
     /// Estimates over 60 s at 10 Hz with poses `delay(t)` seconds late.
     fn run(people: usize, turning: bool, delay: impl Fn(f64) -> f64) -> Vec<Option<PoseDelay>> {
+        run_with(people, turning, delay, |_, _, estimate| estimate)
+    }
+
+    /// Calls `each` with the time and the estimate after every scan.
+    fn run_with<T>(
+        people: usize,
+        turning: bool,
+        delay: impl Fn(f64) -> f64,
+        mut each: impl FnMut(&mut PoseDelayMonitor, f64, Option<PoseDelay>) -> T,
+    ) -> Vec<T> {
         let mut monitor = PoseDelayMonitor::default();
         (0..600)
             .map(|k| {
@@ -326,7 +353,9 @@ mod tests {
                         (id as u64, p)
                     })
                     .collect();
-                monitor.update(k * 100_000_000, &pose(t - delay(t), turning), seen)
+                let received = pose(t - delay(t), turning);
+                let estimate = monitor.update(k * 100_000_000, &received, seen);
+                each(&mut monitor, t, estimate)
             })
             .collect()
     }
@@ -355,6 +384,22 @@ mod tests {
         let found = run(3, true, |t| if t < 30.0 { 0.0 } else { 0.15 });
         assert!(found[290].unwrap().delay_ms.abs() < 6.0);
         assert!((found[599].unwrap().delay_ms - 150.0).abs() < 6.0);
+    }
+
+    #[test]
+    fn a_delay_is_refuted_soon_after_its_end_but_not_before() {
+        for delay in [-0.1, 0.1, 0.2] {
+            let refuted = |end: f64| {
+                let late = move |t| if t < end { delay } else { 0.0 };
+                let each = |monitor: &mut PoseDelayMonitor, t, _| {
+                    (t > 25.0 && monitor.refute(1000.0 * delay)).then_some(t)
+                };
+                run_with(3, true, late, each).into_iter().flatten().next()
+            };
+            assert_eq!(refuted(100.0), None);
+            let after = refuted(40.0).unwrap() - 40.0;
+            assert!((0.0..5.0).contains(&after), "{delay} {after}");
+        }
     }
 
     #[test]
