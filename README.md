@@ -52,6 +52,10 @@ For standalone 2D and 3D tracking examples, run `cargo run -p robot-perception -
 
 ## Operating it on a robot
 
+![Bird's-eye view of a crowd around a robot, tracked twice. The left half of the LiDAR is covered for 2 seconds. Without holding tracks everybody there gets a new id afterwards, with it 19 of 25 people keep theirs.](assets/blind_side.gif)
+
+The left half of the view is removed from a CrowdBot recording for 2 s. The tracker reports `blind_sector` and holds the tracks there. Over 74 such pieces, 80 % of the people on the covered side have the same id one second later, 10 % without holding; 9 % have somebody else's. Who is who comes from tracking the same recording undisturbed, not from labels.
+
 Every output frame says whether to trust it, and every track how uncertain it is:
 
 ```json
@@ -194,3 +198,7 @@ Code: MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE)). The animations contain dataset images:
 CODa ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/),
 Zhang et al.) and [GrandTour](https://grand-tour.leggedrobotics.com) (MIT).
+`assets/blind_side.gif` shows point clouds and detections of
+[CrowdBot_v2](https://zenodo.org/records/17694140) by Wojcikiewicz, Billard and
+Paez-Granados ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), with half of the view removed
+and our tracks added.
