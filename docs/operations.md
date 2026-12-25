@@ -855,9 +855,10 @@ instead.
 - It starts once `pose_delay` is raised (more than `--health-max-pose-delay-ms`
   off, beyond two standard deviations), so not within the first 20 s or more. The
   applied delay changes by at most 100 ms per second, so that nothing jumps.
-- Positions that jitter from scan to scan (more than 5 cm beyond what the robot can
-  accelerate) are predicted with the way averaged over about 0.5 s; the turn is not
-  averaged.
+- Poses that jitter from scan to scan tell nothing about the motion. Once a position
+  is more than 5 cm, or a heading more than 1.7 degrees, beyond what the robot can
+  accelerate, the way or the turn ahead is averaged over about 2 s, until 1 s
+  after the jitter has ended.
 - It ends when the estimate falls below half the limit, or as soon as the newest
   windows (at most 10) say clearly that the tracks move more evenly without it:
   by 120 times what a detection costs anyway because of its scatter. The estimate
@@ -879,8 +880,8 @@ counts. In two of them no delay was found, and nothing was corrected:
 | delay added | HOTA as is | HOTA corrected | position error as is | corrected |
 | --- | --- | --- | --- | --- |
 | 0 | 0.690 | 0.690 | 0.212 m | 0.212 m |
-| 100 ms | 0.623 | 0.664 | 0.268 m | 0.234 m |
-| 200 ms | 0.535 | 0.615 | 0.335 m | 0.273 m |
+| 100 ms | 0.623 | 0.663 | 0.268 m | 0.235 m |
+| 200 ms | 0.535 | 0.613 | 0.335 m | 0.275 m |
 | -100 ms | 0.629 | 0.671 | 0.261 m | 0.229 m |
 
 CrowdBot has no labels, but the error of the poses is known, as the delay was
@@ -889,9 +890,9 @@ added. Ten recordings not used to choose the limits, over their whole length
 
 | delay added | heading error (RMS) as is | corrected | position error (RMS) as is | corrected |
 | --- | --- | --- | --- | --- |
-| 50 ms | 0.57 deg | 0.35 deg | 0.041 m | 0.032 m |
+| 50 ms | 0.57 deg | 0.35 deg | 0.041 m | 0.031 m |
 | 100 ms | 1.13 deg | 0.44 deg | 0.075 m | 0.047 m |
-| 200 ms | 2.25 deg | 0.88 deg | 0.143 m | 0.079 m |
+| 200 ms | 2.25 deg | 0.88 deg | 0.143 m | 0.080 m |
 | -100 ms | 1.13 deg | 0.32 deg | 0.075 m | 0.033 m |
 
 What can go wrong:
@@ -908,15 +909,21 @@ What can go wrong:
   A first version of the rule asked whether the windows agree instead of how much
   they say, so it needed at least five of them: 0.56 and 1.11 degrees. The new one
   gives up a delay that lasts slightly more often (0.45 against 0.44 degrees at 100 ms).
-- **The poses jitter while a delay is corrected** (100 ms, six CODa windows, six start
-  times, 2 s): predicting from such positions magnifies the jitter. People who keep their id:
+- **The poses jitter while a delay is corrected** (six CODa windows, six start times,
+  2 s): predicting from such poses would magnify the jitter, hence the averaging. People
+  who keep their id:
 
-  | jitter | not corrected | corrected | corrected without averaging the way |
-  | --- | --- | --- | --- |
-  | 0.2 m | 90 % | 83 % | 59 % |
-  | 0.3 m | 58 % | 49 % | 27 % |
+  | delay | jitter (standard deviation) | not corrected | corrected | before: way averaged over 0.5 s only |
+  | --- | --- | --- | --- | --- |
+  | 100 ms | 0.2 m | 90 % | 91 % | 84 % |
+  | 100 ms | 0.3 m | 59 % | 59 % | 49 % |
+  | 100 ms | 3 deg | 95 % | 98 % | 67 % |
+  | 200 ms | 0.2 m | 89 % | 91 % | 70 % |
+  | 200 ms | 0.3 m | 57 % | 53 % | 41 % |
+  | 200 ms | 3 deg | 97 % | 92 % | 46 % |
 
-  With such poses it is better to leave the correction off.
+  The first scans of a jitter can be too small to be noticed and are still
+  magnified, more so the longer the delay.
 - **Other faults** at the same time (outages, missing or false detections, pose jumps, frozen
   poses): tracking recovers as without a delay, and the correction goes on or resumes.
 - **Noisy poses without a delay** (1 degree, 2 cm at every scan): the correction
