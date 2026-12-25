@@ -171,7 +171,9 @@ pub struct Cartesian3DTrackerConfig {
     /// they are empty although at least two objects were seen before), up to
     /// this much of that time (ns) does not count toward
     /// `lost_to_delete_ns`: the sensor was blind, the objects did not leave.
-    /// 0 counts all time.
+    /// For the first detections after it, `max_association_distance_m` is
+    /// larger by 0.5 m per second of this time: objects have turned and
+    /// stopped meanwhile. 0 counts all time and widens nothing.
     pub outage_hold_ns: i64,
     /// Upper bound on a track's horizontal speed (m/s). A track whose
     /// estimate exceeds it (usually after a wrong association) gets its
@@ -356,6 +358,11 @@ pub const DEFAULT_OUTAGE_HOLD_NS: i64 = 3_000_000_000;
 
 /// Time without any detection after which the sensor counts as blind.
 const OUTAGE_MIN_NS: i64 = 500_000_000;
+
+/// How much further from its prediction a track may take a detection right
+/// after an outage (m per second of it). All tracks compete for the detections
+/// then, so this mixes up fewer of them than it would for a single lost track.
+const OUTAGE_WIDENING_MPS: f64 = 0.5;
 
 impl Default for Cartesian3DTrackerConfig {
     fn default() -> Self {
@@ -1123,13 +1130,15 @@ impl Cartesian3DTracker {
         let n_observations = batch.observations.len();
         // Tracks whose filter failed in this batch; removed at the end.
         let mut failed = vec![false; n_tracks];
+        let widening = OUTAGE_WIDENING_MPS * outage_ns as f64 * 1.0e-9;
         let mut costs = vec![vec![f64::INFINITY; n_observations]; n_tracks];
         let mut nis = vec![vec![f64::NAN; n_observations]; n_tracks];
         for (i, track) in self.tracks.iter().enumerate() {
             let max_distance = self
                 .config
                 .motion_of(track.class_label)
-                .max_association_distance_m;
+                .max_association_distance_m
+                .map(|max| max + widening);
             for (j, observation) in batch.observations.iter().enumerate() {
                 if !classes_compatible(track.class_label, observation.class_label) {
                     continue;
@@ -1211,6 +1220,7 @@ impl Cartesian3DTracker {
                 self.config
                     .motion_of(track.class_label)
                     .max_association_distance_m
+                    .map(|max| max + widening)
                     .unwrap_or(self.config.gate_squared_mahalanobis)
             })
             .collect();
@@ -2729,6 +2739,46 @@ mod tests {
         // not when there are no batches at all.
         assert!(!id_survives(HOLD, 2.2, Some(&[]), &[0.0]));
         assert!(id_survives(HOLD, 2.2, None, &[0.0]));
+    }
+
+    /// Whether a person who stands keeps the id when seen again `moved` m
+    /// away, 2 s after the last detection. Another one is seen all the time if
+    /// `other`.
+    fn id_survives_a_move(hold_ns: i64, moved: f64, other: bool) -> bool {
+        let mut config = people_config(None);
+        config.max_association_distance_m = Some(1.0);
+        config.common.lost_to_delete_ns = 5_000_000_000;
+        config.outage_hold_ns = hold_ns;
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
+        for k in 0..=30_i64 {
+            let mut seen = Vec::new();
+            if k <= 10 {
+                seen.push(small(0.0, 0.0));
+            } else if k == 30 {
+                seen.push(small(moved, 0.0));
+            }
+            if other {
+                seen.push(small(0.0, 9.0));
+            }
+            if !seen.is_empty() {
+                tracker
+                    .process_batch(&batch(1, k as u64, k * 100_000_000, seen))
+                    .unwrap();
+            }
+        }
+        tracker
+            .snapshots()
+            .iter()
+            .any(|s| s.track_id == TrackId::new(1) && s.updated_in_last_batch)
+    }
+
+    #[test]
+    fn detections_may_be_further_away_right_after_an_outage() {
+        const HOLD: i64 = 3_000_000_000;
+        assert!(id_survives_a_move(HOLD, 1.8, false));
+        assert!(!id_survives_a_move(HOLD, 2.2, false));
+        assert!(!id_survives_a_move(0, 1.8, false), "turned off");
+        assert!(!id_survives_a_move(HOLD, 1.8, true), "no outage");
     }
 
     #[test]
