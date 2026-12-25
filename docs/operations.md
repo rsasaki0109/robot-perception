@@ -315,6 +315,63 @@ of the blind part in 90 % of the frames, and always within 45.
   position is unknown and the directions mean nothing. The ROS 2 node sends the
   pose unless the detections already arrive in the `tracking_frame`.
 
+### Gaps in the detections
+
+Ids change mostly after a pause in the detections of a person, and that happens
+[more often further away](evaluation.md#where-the-remaining-error-is-coda-pedestrians).
+`health.detection_gaps` counts these pauses, so that it is clear whether the
+detector or the tracker is the one to improve. It raises no fault: some
+detectors always miss far objects.
+
+```json
+"detection_gaps": [
+  {"from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.6, "tracked_minutes": 1.9},
+  {"from_m": 15.0, "to_m": 20.0, "gaps_per_minute": 29.7, "tracked_minutes": 4.2}
+]
+```
+
+`gaps_per_minute` are the pauses above 0.25 s for each minute that one object is
+tracked, over the last 5 minutes, by its distance from the LiDAR (ranges from 0,
+5, 10, 15, 20, 30 and 50 m). `tracked_minutes` is the time this is based on,
+summed over the objects; a range appears from 1 minute on. The ROS 2 node shows
+them in `/diagnostics` as `detection_gaps 15-20 m`.
+
+How to read it, if ids change too often:
+
+- **Many gaps**: look at the detector (its score threshold, training data for
+  that distance, the density of the LiDAR), or at what hides people. About one
+  in ten gaps on CODa ends with another id. The four crowded CODa windows have
+  3 to 6 gaps per minute within 5 m and 28 to 33 at 15 to 20 m, an empty one at
+  most 8 at any distance.
+- **Few gaps**: look at the tracker's settings and the ego poses.
+
+It needs no labels: the tracks themselves tell when an object was missed.
+Against gaps counted with the human labels, on the eight CODa windows of about
+15 s, the correlation over the windows and distances is 0.89, the median ratio
+1.0, and half of the values are within -14 and +24 %. When only one part is made
+worse there, the number follows the detector and not the tracker:
+
+| | reported | counted with labels | id changes |
+| --- | --- | --- | --- |
+| as it is | 19.6 | 17.6 | 15.4 |
+| detections missing for 0.4 s in 5 % of the places | 24.9 | 22.9 | 15.9 |
+| ... in 10 % | 28.9 | 27.4 | 15.6 |
+| association distance 0.5 m instead of 1 m | 18.2 | 17.6 | 22.8 |
+| ... 0.3 m | 17.8 | 17.6 | 46.3 |
+| too stiff motion model | 19.1 | 17.6 | 20.3 |
+| lost tracks deleted after 0.5 s | 12.2 | 17.6 | 19.0 |
+
+(All per minute of one tracked person; the id changes include momentary ones,
+such as two people whose detections are swapped for a scan.)
+
+- The last row shows the limit: a gap counts only when the same track gets a
+  detection again, within 5 s. Where tracks are deleted or change their id
+  before, the number is too low.
+- People hidden behind others count as well; the detector is not to blame then.
+- All classes count together.
+- Scans that never came, a blind side and a detector that finds nobody at all do
+  not count: they have [faults of their own](#frame-health).
+
 ### Silent input
 
 When the detector process dies, no scan reaches the engine, so the engine
@@ -353,7 +410,8 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
 - The worst frame health since the last message: `ok` → OK, `degraded` → WARN,
   `failed` → ERROR. All fault codes since then appear in the message, so a
   fault of a single frame (`pose_jump`, `time_outlier`) is reported too; the
-  values have the latest latency, scan gap and NIS and the summed event counts.
+  values have the latest latency, scan gap, NIS and [detection gaps](#gaps-in-the-detections)
+  and the summed event counts.
 - "engine process not running" and, once, "engine exited with code X" → ERROR.
 - "no detections for X s" → ERROR, after `input_timeout`.
 - "no transform to odom: N scans dropped" → ERROR: TF did not know the frame or

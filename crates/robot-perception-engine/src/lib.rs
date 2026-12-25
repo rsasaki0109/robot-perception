@@ -32,6 +32,7 @@ pub mod error;
 pub mod eval;
 pub mod fgo;
 pub mod fixture;
+mod gaps;
 pub mod geometry;
 mod heading;
 pub mod health;
@@ -68,6 +69,7 @@ pub use eval::{
     ModeMetrics,
 };
 pub use fgo::{FgoConfig, FgoCounters, FixedLagRefiner};
+pub use gaps::DetectionGaps;
 pub use geometry::{
     compose, inverse, orthonormalize_rotation, Box3DShape, BoxDimensions, Calibration,
     CameraIntrinsics, PoseTrack, ProjectedBox, ProjectionRejection,

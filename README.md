@@ -68,6 +68,7 @@ Every output frame says whether to trust it, and every track how uncertain it is
 | --- | --- | --- | --- |
 | The detector or LiDAR stalls | `scan_gap`, `scan_rate_drop`, `high_latency`; without any input `input_timeout` (`stream --input-timeout-ms`) | [Holds the tracks](docs/operations.md#outages) for up to 5 s. After a 2 s outage 77 to 93 % of the people on CODa have the same id | Check the driver and the load |
 | Detections are missing, false or frozen | `all_tracks_missed`, `tracks_missed`, `unmatched_detections`, `repeated_detections` | Goes on with what it gets | Check the detector |
+| The detector often loses people, for example far away | no fault, but [`detection_gaps`](docs/operations.md#gaps-in-the-detections): pauses per minute, by distance | Bridges most of them | Improve the detector there rather than the tracker |
 | One side of the LiDAR is covered | `blind_sector`, with its direction | Goes on with the rest | Clean or uncover the sensor |
 | The ego pose jumps (relocalization, loop closure) | `pose_jump` | [Moves the tracks along](docs/operations.md#ego-pose-jumps): 97 to 100 % of the people keep their id | Apply `pose_jump_shift` to positions you remember |
 | The heading is off for a moment, or the pose freezes | `heading_error`, `pose_frozen` | [Turns the tracks along](docs/operations.md#small-heading-errors) with a heading error | Check the localization |

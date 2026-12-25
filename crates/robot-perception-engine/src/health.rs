@@ -43,6 +43,7 @@ use robot_perception_core::RigidTransform3D;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{EngineError, EngineResult};
+use crate::gaps::{DetectionGaps, GapMonitor};
 use crate::pose_delay::PoseDelayMonitor;
 use crate::pose_jump::{PoseLimits, PoseMonitor};
 use crate::refusals::{ClassAssociations, RefusalMonitor, UnderstatedPositionStd};
@@ -321,6 +322,10 @@ pub struct FrameHealth {
     /// (`position_std_too_large`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overstated_position_std: Vec<OverstatedPositionStd>,
+    /// How often the detections of tracked objects pause, by distance, over
+    /// the last 5 minutes. No fault: some detectors always miss far objects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detection_gaps: Vec<DetectionGaps>,
     /// Mean NIS of this scan's updates.
     pub scan_nis: Option<f64>,
     /// Moving average of `scan_nis` over scans.
@@ -402,6 +407,7 @@ pub(crate) struct HealthMonitor {
     delay_refuted: bool,
     refusals: RefusalMonitor,
     spread: SpreadMonitor,
+    gaps: GapMonitor,
 }
 
 /// A track counts for `tracks_missed` while its last detection is at most
@@ -769,6 +775,7 @@ impl HealthMonitor {
             delay_refuted: false,
             refusals: RefusalMonitor::default(),
             spread: SpreadMonitor::default(),
+            gaps: GapMonitor::default(),
         }
     }
 
@@ -796,6 +803,7 @@ impl HealthMonitor {
         self.delay = PoseDelayMonitor::default();
         self.refusals = RefusalMonitor::default();
         self.spread = SpreadMonitor::default();
+        self.gaps = GapMonitor::default();
     }
 
     /// Whether the last scan showed that the corrected delay has ended.
@@ -830,6 +838,22 @@ impl HealthMonitor {
         let events = std::mem::take(&mut self.pending);
         let rates = self.rates.update(c, &facts);
         let blind_direction_deg = self.sectors.update(c, &facts);
+        // Nobody detected at all, or nobody on one side, is a fault of its own.
+        if self.all_missed_streak >= c.all_missed_scans {
+            self.gaps.interrupt();
+        }
+        let established = facts
+            .sightings
+            .iter()
+            .filter(|s| !self.sectors.is_blind(s.bearing_deg))
+            .map(|s| s.track_id)
+            .collect();
+        let detected = facts
+            .tracked
+            .iter()
+            .map(|(id, position)| (*id, position.xy().norm()))
+            .collect();
+        let detection_gaps = self.gaps.update(facts.event_ns, &established, &detected);
         let repeated = self.repeated.update(facts.positions);
         // Long gaps are `scan_gap`s.
         let period_ratio = scan_gap_ns
@@ -974,6 +998,7 @@ impl HealthMonitor {
             pose_delay_corrected_ms: facts.corrected_delay_ms,
             understated_position_std,
             overstated_position_std,
+            detection_gaps,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
             noise_scale: facts.noise_scale,
