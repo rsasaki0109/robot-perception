@@ -1434,3 +1434,48 @@ fn a_position_std_that_is_far_too_large_is_reported_with_one_that_is_enough() {
     assert!(!health.faults.contains(&fault));
     assert!(health.overstated_position_std.is_empty());
 }
+
+#[test]
+fn pauses_in_the_detections_are_reported_by_distance_without_a_fault() {
+    let config = EngineConfig {
+        mode: TrackingMode::LidarOnly,
+        ..EngineConfig::default()
+    };
+    let mut engine =
+        robot_perception_engine::CameraAssistedLidarEngine::new(config, test_calibration(), None)
+            .unwrap();
+    for k in 0..200_u64 {
+        let t = Timestamp::from_nanos(k as i64 * 100_000_000);
+        // Eight people around the robot at 4 m, always seen, and eight at 17 m,
+        // each missed for 3 scans every 2 s.
+        let detections = (0..16_u64)
+            .filter(|i| i % 2 == 0 || k < 10 || (k + 5 * i) % 20 >= 3)
+            .map(|i| {
+                let distance = if i % 2 == 0 { 4.0 } else { 17.0 };
+                let angle = i as f64 * std::f64::consts::PI / 8.0;
+                let position = Vector3::new(distance * angle.cos(), distance * angle.sin(), 0.0);
+                lidar_detection(position, Some(2))
+            })
+            .collect();
+        let batch = robot_perception_engine::LidarBatch {
+            sensor_id: robot_perception_core::SensorId::new(1),
+            sequence: k,
+            event_time: t,
+            frame_id: "velodyne".into(),
+            detections,
+            landmarks: Vec::new(),
+            sensor_pose: None,
+        };
+        engine.ingest(robot_perception_engine::EngineBatch::Lidar(batch), t);
+    }
+    engine.flush().unwrap();
+    let health = engine.lidar_frames().last().unwrap().health.clone();
+    let health = health.unwrap();
+    assert!(health.faults.is_empty(), "{:?}", health.faults);
+    let [near, far] = &health.detection_gaps[..] else {
+        panic!("{:?}", health.detection_gaps);
+    };
+    assert_eq!((near.from_m, near.gaps_per_minute), (0.0, 0.0));
+    assert_eq!((far.from_m, far.to_m), (15.0, Some(20.0)));
+    assert!((26.0..32.0).contains(&far.gaps_per_minute), "{far:?}");
+}

@@ -311,6 +311,15 @@ def test_a_class_whose_position_std_is_too_large_is_named():
     assert ("position_std class 2", "0.27 m is enough (1.00 m given)") in values
 
 
+def test_detection_gaps_are_listed_by_distance_without_a_fault():
+    level, _, values = convert.diagnostic_status({"status": "ok", "faults": [], "detection_gaps": [
+        {"from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.96, "tracked_minutes": 11.5},
+        {"from_m": 50.0, "to_m": None, "gaps_per_minute": 32.2, "tracked_minutes": 2.0}]})
+    assert level == convert.DIAGNOSTIC_OK
+    assert ("detection_gaps 0-5 m", "4.0 per minute") in values
+    assert ("detection_gaps above 50 m", "32.2 per minute") in values
+
+
 def test_a_blind_direction_is_reported_with_the_fault():
     summary = convert.HealthSummary()
     summary.add({"status": "degraded", "faults": ["blind_sector"], "blind_direction_deg": 90.0})

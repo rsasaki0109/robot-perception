@@ -467,6 +467,9 @@ def diagnostic_status(health, problems=()):
         for item in health.get("overstated_position_std") or []:
             values.append((f"position_std class {item.get('class_label')}",
                            f"{item['suggested_std_m']:.2f} m is enough ({item['claimed_std_m']:.2f} m given)"))
+        for item in health.get("detection_gaps") or []:
+            reach = f"above {item['from_m']:.0f}" if item.get("to_m") is None else f"{item['from_m']:.0f}-{item['to_m']:.0f}"
+            values.append((f"detection_gaps {reach} m", f"{item['gaps_per_minute']:.1f} per minute"))
         if health.get("nis_average") is not None:
             values.append(("nis_average", f"{health['nis_average']:.2f}"))
         if health.get("noise_scale") is not None:
