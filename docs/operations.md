@@ -271,7 +271,7 @@ not the rule. Tracks that had been detected in at least 80 % of the scans before
 | gaps of 0.5 s or more, per minute of a track | 8.4 | 8.8 | 9.4 | 9.2 | 9.4 |
 | gaps after which a new id appears at the expected place, per minute of a track | 0.58 | 0.64 | 0.65 | 0.64 | 0.51 |
 
-Turning would account for about 3 % of these new ids at most, so tracks get no special treatment in turns.
+Compared with 0-5 degrees/s, turning adds about 3 % of these new ids (95 % interval 0 to 6 %), so tracks get no special treatment in turns.
 71 % of them appear at below 5 degrees/s, and distance matters far more: beyond 10 m there are 2.2 per
 minute, within 5 m 0.2. There are no labels, so a new id at the expected place may also be somebody else.
 
