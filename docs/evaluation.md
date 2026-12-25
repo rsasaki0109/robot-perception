@@ -1310,6 +1310,35 @@ do not have this. Marking the weaker track (`duplicate_of`, the default) works a
 - An overlap of 0.1, 0.2 or 0.5 instead of 0.3 leaves 0.4, 0.9 or 1.5 % with two or
   more classes, against 1.2 % on the same recordings.
 
+*The detector's velocities (no gain).* The detector gives a velocity with each
+box. The hope was that fast vehicles that have just appeared are followed
+sooner. Every second recording to choose, the others to check; vehicles, all
+tracks, switches / velocity error:
+
+| `--velocity-std` | tune | test |
+| --- | --- | --- |
+| off (default) | 66 / 0.76 m/s | 78 / 0.71 m/s |
+| 0.5 m/s, as on nuScenes | 266 / 1.19 m/s | 220 / 1.07 m/s |
+| 1 m/s | 149 / 1.05 m/s | |
+| 2 m/s | 80 / 0.81 m/s | |
+| 3 m/s | 70 / 0.71 m/s | 70 / 0.66 m/s |
+| 5 m/s | 65 / 0.67 m/s | 70 / 0.64 m/s |
+| 10 m/s | 67 / 0.72 m/s | |
+
+- Trusted as at 2 Hz, the velocities do harm. Their errors last: 0.1 s later
+  they are still similar (0.84), after 0.5 s 0.61, after 1 s 0.48. At 10 Hz the
+  tracker takes the same error for new evidence at every scan.
+- They are worst when an object has just appeared: for cars faster than 5 m/s
+  the RMS error per axis is 2.8 m/s in the first 0.3 s (4.0 at the start of a
+  recording) and about 1.4 m/s later. A likely reason is that the detector
+  needs earlier scans to see motion. New vehicles above 5 m/s get a confirmed
+  track after 2.3 scans on average without velocities and after 2.2 with
+  5 m/s (test half).
+- Using only the velocities of detections with a score of 0.5 or more does not
+  help: 153 switches at 0.5 m/s and 72 at 3 m/s on the tune half.
+- With 5 m/s the velocity error falls by a tenth and the rest stays the same. The
+  default stays off.
+
 To reproduce it (6 GB of downloads, deleted as it goes; needs torch as well; an
 hour on 4 cores):
 
@@ -1320,6 +1349,7 @@ python3 scripts/argoverse2/detect_lidar_cpu.py av2-labels av2-real --weights poi
 python3 scripts/argoverse2/measure_tracking.py score av2-real --half all --all-tracks
 python3 scripts/argoverse2/measure_tracking.py score av2-real --half all --all-tracks --position-std all=0.15
 python3 scripts/argoverse2/measure_tracking.py score av2-real --half all   # without duplicates
+python3 scripts/argoverse2/measure_tracking.py score av2-real --half test --all-tracks --replay-args="--velocity-std 5"
 ```
 
 The weights are under Apache-2.0; nuScenes, on which they were trained, is for
