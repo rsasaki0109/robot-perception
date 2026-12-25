@@ -301,6 +301,16 @@ def test_a_class_whose_position_std_is_too_small_is_named():
     assert ("position_std class 1", "needs 0.22 m (1.6 % refused)") in values
 
 
+def test_a_class_whose_position_std_is_too_large_is_named():
+    summary = convert.HealthSummary()
+    summary.add({"status": "degraded", "faults": ["position_std_too_large"], "overstated_position_std": [
+        {"class_label": 2, "claimed_std_m": 1.0, "spread_m": 0.1, "suggested_std_m": 0.27}]})
+    summary.add({"status": "ok", "faults": []})
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "position_std_too_large"
+    assert ("position_std class 2", "0.27 m is enough (1.00 m given)") in values
+
+
 def test_a_blind_direction_is_reported_with_the_fault():
     summary = convert.HealthSummary()
     summary.add({"status": "degraded", "faults": ["blind_sector"], "blind_direction_deg": 90.0})

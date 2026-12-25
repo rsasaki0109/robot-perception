@@ -1384,3 +1384,19 @@ fn a_position_std_that_is_too_small_is_reported_with_the_one_needed() {
         assert!(health.understated_position_std.is_empty());
     }
 }
+
+#[test]
+fn a_position_std_that_is_far_too_large_is_reported_with_one_that_is_enough() {
+    let fault = "position_std_too_large".to_string();
+    let health = understated(1.5, 0.002);
+    assert!(health.faults.contains(&fault));
+    let [class] = &health.overstated_position_std[..] else {
+        panic!("{:?}", health.overstated_position_std);
+    };
+    assert_eq!(class.class_label, Some(1));
+    assert!((class.claimed_std_m - 1.5).abs() < 1e-6, "{class:?}");
+    assert!((0.2..0.5).contains(&class.suggested_std_m), "{class:?}");
+    let health = understated(class.suggested_std_m, 0.002);
+    assert!(!health.faults.contains(&fault));
+    assert!(health.overstated_position_std.is_empty());
+}

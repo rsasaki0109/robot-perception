@@ -57,6 +57,7 @@ Each `lidar_frame` record has a `health` object:
 | `heading_error` | degraded | The ego heading was off, and the tracks were turned with it, at least 3 times within the last minute; see [small heading errors](#small-heading-errors) | Localization that is slow or late, poses interpolated between sparse ones, wrong time stamps |
 | `pose_delay` | degraded | The ego poses are more than 50 ms later or earlier than the scans, beyond twice the uncertainty of the estimate; `pose_delay_ms` tells how much. See [late poses](#late-poses), also for a correction | Wrong time stamps, clocks that are not synchronised, latency of the localization that is not in its stamps |
 | `position_std_too_small` | degraded | For a class, more than 0.2 % of the detections of the last 5 minutes, and at least 5, were refused by the association gate although a track of the class right next to them got nothing; `understated_position_std` names the class and the standard deviation it needs. See [too small position errors](#too-small-position-errors) | The detector's covariance, or `class_position_std`, is smaller than its real errors |
+| `position_std_too_large` | degraded | For a class, the detections claim a position error more than 4 times what their spread around an even motion accounts for; `overstated_position_std` names the class and a standard deviation that is enough. See [too large position errors](#too-large-position-errors) | The detector's covariance, or `class_position_std`, is much larger than its real errors |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
@@ -73,7 +74,8 @@ happened since the previous frame. The thresholds are fields of
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
 `--health-min-hit-rate`, `--health-max-unmatched-share`,
 `--health-blind-sector-tracks`, `--health-heading-errors`,
-`--health-max-pose-delay-ms` and `--health-max-refused-share`.
+`--health-max-pose-delay-ms`, `--health-max-refused-share` and
+`--health-max-position-std-ratio`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
@@ -984,12 +986,67 @@ real ones come from PointPillars on its point clouds
   gives 2492, the suggested values 427, and 0.3 m 404.
 - Frozen or late poses, pose jumps, noise, drift, and detections that are frozen
   or missing do not raise it (seven CrowdBot recordings with 0.2 m).
-- It only finds errors that are too small, not too large, and only while tracks
-  are established: a class that never gets a confirmed track goes unnoticed.
+- It works only while tracks are established: a class that never gets a confirmed
+  track goes unnoticed.
 - A detection refused because a second object of the class took the place of the
   first counts as well. That was 1 % of the refusals on the rough detections at
   0.05 to 0.15 m; a quarter to a third belonged to false detections.
 - It stays for up to 5 minutes after the cause is gone.
+
+### Too large position errors
+
+With a covariance that is much too large, the tracks trust the detections too
+little: they lag behind, people next to each other are mixed up, and the
+reported covariance is so large that a planner keeps away from places that are
+free. The engine fits a straight, even motion to the detections of each track
+over 2 s and takes, per class, their spread around it within the last 5
+minutes (at least 20 such pieces). An error that stays the same, such as a box
+that is always too far to the front, does not show in it, so 0.15 m is added
+(as squares). When a class claims more than 4 times that
+(`--health-max-position-std-ratio`, 0 disables), the fault
+`position_std_too_large` is raised, and `overstated_position_std` holds for each
+such class
+
+- `class_label`, `claimed_std_m` and `spread_m`, per axis,
+- `suggested_std_m`: 1.5 times the error found, as too small does more harm than
+  a little too large.
+
+What too large a claim costs. CODa, people, eight windows; Argoverse 2, rough
+detections, the 75 recordings of the test half, all classes; ROS 2 node settings:
+
+| std claimed | CODa HOTA | ID switches | reported std (error is 0.12 to 0.20 m) | Argoverse 2 ID switches | velocity error at 10-15 / over 15 m/s |
+| --- | --- | --- | --- | --- | --- |
+| 0.2 m (Argoverse 2: 0.15 m) | 0.691 | 471 | 0.14 m | 773 | 1.2 / 1.4 m/s |
+| 0.3 m | 0.689 | 460 | 0.19 m | 408 | 0.9 / 1.2 m/s |
+| 0.5 m | 0.688 | 437 | 0.28 m | 373 | 0.9 / 1.4 m/s |
+| 0.8 m | 0.676 | 457 | 0.40 m | 399 | 1.2 / 1.6 m/s |
+| 1.2 m | 0.655 | 522 | 0.56 m | 484 | 1.8 / 3.5 m/s |
+| 2 m | 0.602 | 731 | 0.84 m | 1025 | 2.9 / 11.2 m/s |
+
+Without `--max-association-distance-m` it is worse: 960 ID switches on CODa at 0.8 m
+and 1844 at 2 m. Up to 0.5 m does no harm to the tracking, so nothing is reported there,
+although the reported covariance is already too large.
+
+How long it is raised, and what it suggests (medians), with the same standard
+deviation for everything:
+
+| data | usual settings | 0.6 m | 0.8 m | 1 m | 2 m | first after (1 m) | suggested |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CrowdBot, people | 0 % of 216 min | 0 % | 98 % | 98 % | 98 % | 2 s | 0.25 m |
+| CODa, people, 4 runs of 30 s | 0 % | 0 % | 62 % | 80 % | 84 % | 2 s | 0.27 m |
+| Argoverse 2, real detector, 11 min | 0 % | 0 % | 97 % | 99 % | 99 % | cars 4 s, people 21 s | cars 0.34, people 0.27 m |
+| Argoverse 2, rough detector, 21 min | 0 % | 0 % | 92 % | 98 % | 98 % | cars 4 s, people 25 s | cars 0.35, people 0.28 m |
+| Argoverse 2, smooth detector, 21 min | 0 % | 0 % | 92 % | 98 % | 98 % | cars 4 s, people 25 s | cars 0.33, people 0.27 m |
+
+- The spread hardly depends on what is claimed: on CODa 0.103 m with 0.2 m claimed
+  and 0.105 m with 1 m.
+- It is never raised for a claim of 0.6 m or less, as 0.15 m of error is always
+  assumed. A detector with an exact position and 0.5 m claimed goes unnoticed.
+- A constant error of more than 0.6 m does not show in the spread, so a large claim can be
+  right all the same. Compare with measured positions before you lower it, or disable it.
+- Objects that brake, turn or are mixed up add to the spread, which makes the fault
+  rarer, not more frequent. Classes seldom seen take minutes: 20 pieces of 2 s are needed.
+- It needs at least 5 detections of an object within about 2 s.
 
 Duplicate detection in the reorder buffer forgets keys 10 s of event time
 after release, so a process can run for days without its memory growing.
