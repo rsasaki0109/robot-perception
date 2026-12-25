@@ -75,7 +75,7 @@ class Scene(Node):
         self.create_subscription(MarkerArray, "tracks/markers", self.markers.append, 10)
         self.t0 = self.get_clock().now()
 
-    def step(self, publish_detections, map_x=0.0):
+    def step(self, publish_detections, map_x=0.0, change=None):
         now = self.get_clock().now()
         t = (now - self.t0).nanoseconds * 1e-9
         robot_x = ROBOT_SPEED * t
@@ -107,6 +107,8 @@ class Scene(Node):
             hypothesis.hypothesis.score = 0.6 if name == "truck" else 0.9
             detection.results.append(hypothesis)
             msg.detections.append(detection)
+        if change is not None:
+            change(msg)
         self.pub.publish(msg)
 
     def messages(self):
@@ -146,11 +148,12 @@ def running(*parameters, frame="odom", car=False):
 
 
 def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None,
-              frozen=None, car=False):
+              frozen=None, car=False, changes=None):
     """Runs the node for `scans` scans (10 Hz) and returns the scene with the
     messages it received. From scan `jump_at` on the localization is off by
     `JUMP_M`; the scans in `silent` are not published; at scan `crash_at` the
-    engine process is killed; it is stopped during the scans `frozen`."""
+    engine process is killed; it is stopped during the scans `frozen`.
+    `changes` maps scans to a function that alters their detection array."""
     with running(*parameters, frame=frame, car=car) as (tracker, scene):
         # TF at 50 Hz; detections at 10 Hz, stamped after the latest TF (as on
         # a real robot, where odometry lags the sensor slightly).
@@ -159,7 +162,7 @@ def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0)
             time.sleep(max(start + 0.02 * tick - time.monotonic(), 0.0))
             scan, phase = divmod(tick, 5)
             map_x = JUMP_M if jump_at is not None and scan >= jump_at else 0.0
-            scene.step(phase == 4 and scan not in silent, map_x)
+            scene.step(phase == 4 and scan not in silent, map_x, (changes or {}).get(scan))
             if scan == crash_at and phase == 0:
                 tracker.engine.kill()
             if frozen and phase == 0 and scan in (frozen.start, frozen.stop):
@@ -264,6 +267,38 @@ def test_a_slow_engine_costs_scans_but_the_tracks_catch_up():
     assert abs(stamps[-1] - last_scan) < 0.15
     warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
     assert any("scans skipped" in m for m in warnings) and any("late" in m for m in warnings), scene.messages()
+
+
+def test_a_stamp_far_in_the_future_costs_only_its_scan():
+    def hour_ahead(message):
+        message.header.stamp.sec += 3600
+
+    scene = run_scene(changes={20: hour_ahead})
+    assert len(scene.tracks) >= 36, len(scene.tracks)
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    assert any("no transform to odom: 1 scans dropped" in m for _, m in scene.messages()), scene.messages()
+
+
+def test_a_missing_transform_is_an_error():
+    def other_frame(message):
+        message.header.frame_id = "nowhere"
+
+    scene = run_scene(changes={scan: other_frame for scan in range(20, 40)})
+    errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
+    assert any("no transform to odom" in m for m in errors), scene.messages()
+
+
+def test_a_nan_costs_only_its_detection():
+    def nan(message):
+        broken = Detection3D(results=message.detections[0].results)
+        broken.bbox.center.position.x = math.nan
+        message.detections.append(broken)
+
+    scene = run_scene(changes={scan: nan for scan in range(10, 40)})
+    assert len(scene.tracks) >= 36, len(scene.tracks)
+    assert len(ids(scene.tracks[-1])) == 2
+    warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
+    assert any("invalid detections left out" in m for m in warnings), scene.messages()
 
 
 def test_late_poses_are_corrected_and_the_correction_is_published():
