@@ -127,6 +127,14 @@ standard deviation S per axis; independent of the position, so the same as
 one stacked update). A track started from such a detection begins with its
 velocity instead of standing still. Without the flag the field is ignored.
 
+Choose S for the rate of the detections, not only for the detector's error. A
+velocity error usually lasts for several scans, and the filter takes every
+scan for new evidence. At 2 Hz (nuScenes) 0.5 m/s worked best; at 10 Hz with a
+real detector 0.5 m/s made ID switches three to four times as frequent, and
+5 m/s was the best value, with little gain over leaving the flag out
+([evaluation.md](evaluation.md#a-real-detector-at-10-hz)). If unsure at 10 Hz,
+leave it out.
+
 ## Camera projection and association
 
 For each camera batch at time `t_cam`:
