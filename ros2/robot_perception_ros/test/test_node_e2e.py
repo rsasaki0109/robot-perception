@@ -13,6 +13,8 @@ workspace's target/release binary). Without them the tests are skipped, or
 fail if REQUIRE_ROS_E2E is set (CI).
 """
 
+import contextlib
+import math
 import os
 import signal
 import threading
@@ -33,6 +35,7 @@ from geometry_msgs.msg import TransformStamped  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
+from rclpy.time import Time  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose  # noqa: E402
 from visualization_msgs.msg import MarkerArray  # noqa: E402
@@ -63,9 +66,11 @@ class Scene(Node):
         self.tf = TransformBroadcaster(self)
         self.pub = self.create_publisher(Detection3DArray, "detections", 10)
         self.tracks, self.smoothed, self.jumps, self.diagnostics, self.markers = [], [], [], [], []
+        self.corrections = []
         self.create_subscription(ObjectWithCovarianceArray, "tracks", self.tracks.append, 10)
         self.create_subscription(ObjectWithCovarianceArray, "tracks/smoothed", self.smoothed.append, 10)
         self.create_subscription(TransformStamped, "tracks/pose_jump", self.jumps.append, 10)
+        self.create_subscription(TransformStamped, "tracks/pose_correction", self.corrections.append, 10)
         self.create_subscription(DiagnosticArray, "/diagnostics", self.diagnostics.append, 10)
         self.create_subscription(MarkerArray, "tracks/markers", self.markers.append, 10)
         self.t0 = self.get_clock().now()
@@ -109,12 +114,9 @@ class Scene(Node):
         return {(s.level, s.message) for a in self.diagnostics for s in a.status}
 
 
-def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None,
-              frozen=None, car=False):
-    """Runs the node for `scans` scans (10 Hz) and returns the scene with the
-    messages it received. From scan `jump_at` on the localization is off by
-    `JUMP_M`; the scans in `silent` are not published; at scan `crash_at` the
-    engine process is killed; it is stopped during the scans `frozen`."""
+@contextlib.contextmanager
+def running(*parameters, frame="odom", car=False):
+    """The node and the scene, both spinning; yields (tracker, scene)."""
     if not Path(CLI).exists():
         if REQUIRED:
             pytest.fail(f"robot-perception not built at {CLI}")
@@ -133,6 +135,23 @@ def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0)
             executor.add_node(node)
             threading.Thread(target=executor.spin, daemon=True).start()
             executors.append(executor)
+        yield tracker, scene
+        time.sleep(1.2)  # the last scans and one more /diagnostics
+        for executor in executors:
+            executor.shutdown()
+        tracker.destroy_node()
+        scene.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0), crash_at=None,
+              frozen=None, car=False):
+    """Runs the node for `scans` scans (10 Hz) and returns the scene with the
+    messages it received. From scan `jump_at` on the localization is off by
+    `JUMP_M`; the scans in `silent` are not published; at scan `crash_at` the
+    engine process is killed; it is stopped during the scans `frozen`."""
+    with running(*parameters, frame=frame, car=car) as (tracker, scene):
         # TF at 50 Hz; detections at 10 Hz, stamped after the latest TF (as on
         # a real robot, where odometry lags the sensor slightly).
         start = time.monotonic()
@@ -145,14 +164,7 @@ def run_scene(*parameters, scans=40, frame="odom", jump_at=None, silent=range(0)
                 tracker.engine.kill()
             if frozen and phase == 0 and scan in (frozen.start, frozen.stop):
                 tracker.engine.send_signal(signal.SIGSTOP if scan == frozen.start else signal.SIGCONT)
-        time.sleep(1.2)  # the last scans and one more /diagnostics
-        for executor in executors:
-            executor.shutdown()
-        tracker.destroy_node()
-        scene.destroy_node()
-        return scene
-    finally:
-        rclpy.shutdown()
+    return scene
 
 
 def ids(message):
@@ -175,7 +187,7 @@ def test_tracks_are_in_odom_with_velocity():
     # Identities stay the same over the run.
     seen = set().union(*(ids(m) for m in scene.tracks[len(scene.tracks) // 2:]))
     assert len(seen) == 2, seen
-    assert not scene.jumps
+    assert not scene.jumps and not scene.corrections
     assert len(scene.markers) > 30
 
 
@@ -252,3 +264,68 @@ def test_a_slow_engine_costs_scans_but_the_tracks_catch_up():
     assert abs(stamps[-1] - last_scan) < 0.15
     warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
     assert any("scans skipped" in m for m in warnings) and any("late" in m for m in warnings), scene.messages()
+
+
+def test_late_poses_are_corrected_and_the_correction_is_published():
+    # The robot stands and turns left and right; TF is 0.15 s late. Stamps run
+    # four times as fast as the clock, as the delay takes 20 s to find.
+    late, people = 0.15, [(5.0, 1.0), (3.0, -4.0), (-4.0, 3.0), (-3.0, -5.0)]
+
+    def heading(t):
+        return 0.8 * math.sin(1.3 * t)
+
+    def from_robot(yaw, x, y):
+        c, s = math.cos(yaw), math.sin(yaw)
+        return c * x + s * y, -s * x + c * y
+
+    with running(Parameter("follow_pose_delay", value=True)) as (_, scene):
+        first = scene.t0.nanoseconds
+        start = time.monotonic()
+        for scan in range(500):
+            time.sleep(max(start + 0.025 * scan - time.monotonic(), 0.0))
+            t = 0.1 * scan
+            stamp = Time(nanoseconds=first + scan * 100_000_000).to_msg()
+            tf = TransformStamped()
+            tf.header.stamp, tf.header.frame_id, tf.child_frame_id = stamp, "odom", "base_link"
+            yaw = heading(t - late)
+            tf.transform.rotation.z, tf.transform.rotation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            scene.tf.sendTransform(tf)
+            message = Detection3DArray()
+            message.header.stamp, message.header.frame_id = stamp, "base_link"
+            for person in people:
+                detection = Detection3D()
+                position = detection.bbox.center.position
+                position.x, position.y = from_robot(heading(t), *person)
+                hypothesis = ObjectHypothesisWithPose()
+                hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
+                detection.results.append(hypothesis)
+                message.detections.append(detection)
+            scene.pub.publish(message)
+
+    def time_of(header):
+        return (Time.from_msg(header.stamp).nanoseconds - first) * 1e-9
+
+    corrections = {time_of(m.header): m.transform for m in scene.corrections}
+    # One for every scan; nothing is corrected before the delay is known.
+    assert len(scene.tracks) > 400 and set(corrections) == {time_of(m.header) for m in scene.tracks}
+    assert all(c.rotation.w == 1.0 for t, c in corrections.items() if t < 20.0)
+
+    def largest_error(apply):
+        """Of the tracks as seen from the robot, by TF alone or corrected."""
+        worst = 0.0
+        for message in scene.tracks:
+            t = time_of(message.header)
+            if t < 40.0:
+                continue
+            q = corrections[t].rotation
+            assert q.w < 1.0 or abs(heading(t) - heading(t - late)) < 0.02
+            yaw = heading(t - late) + (2.0 * math.atan2(q.z, q.w) if apply else 0.0)
+            for person in people:
+                seen = from_robot(heading(t), *person)
+                worst = max(worst, min(math.dist(seen, from_robot(yaw, o.pose.pose.position.x, o.pose.pose.position.y))
+                                       for o in message.objects))
+        return worst
+
+    assert largest_error(True) < 0.3 < 0.6 < largest_error(False)
+    warnings = [v for a in scene.diagnostics for s in a.status for v in s.values]
+    assert any(v.key == "pose_delay_corrected_ms" and abs(float(v.value) - 150) < 15 for v in warnings)

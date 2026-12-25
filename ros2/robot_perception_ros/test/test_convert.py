@@ -198,10 +198,13 @@ def test_matrix_to_quaternion_inverts_quaternion_to_matrix():
         assert close(convert.matrix_to_quaternion(m), q, 1e-9)
 
 
-def test_pose_jump_shift_is_passed_on():
+def test_pose_jump_shift_and_correction_are_passed_on():
     record = {"type": "lidar_frame", "timestamp_ns": 5, "tracks": []}
     assert convert.tracks_from_record(record)["pose_jump_shift"] is None
     assert convert.tracks_from_record({**record, "pose_jump_shift": [1.0] * 16})["pose_jump_shift"] == [1.0] * 16
+    assert convert.tracks_from_record(record)["pose_correction"] is None
+    assert convert.tracks_from_record({**record, "pose_correction": [2.0] * 16})["pose_correction"] == [2.0] * 16
+    assert convert.matrix_to_quaternion(convert.IDENTITY_4X4) == (0.0, 0.0, 0.0, 1.0)
 
 
 def test_health_summary_reports_a_fault_of_a_single_frame_once():

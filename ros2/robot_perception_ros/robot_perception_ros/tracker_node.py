@@ -14,6 +14,9 @@ Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              with the next smooth_lag scans, published that many scans late)
              tracks/pose_jump (geometry_msgs/TransformStamped, only when the ego
              pose jumped: the transform that moved the tracks of this scan)
+             tracks/pose_correction (geometry_msgs/TransformStamped, with
+             follow_pose_delay or pose_correction: what the ego pose of this
+             scan was corrected by, the identity if by nothing)
              /diagnostics (diagnostic_msgs/DiagnosticArray, 1 Hz: the engine's
              per-frame health, plus the node's own checks: engine process
              running, detections arriving)
@@ -124,6 +127,9 @@ class TrackerNode(Node):
                              if smooth_lag > 0 else None)
         self.markers_pub = self.create_publisher(MarkerArray, "tracks/markers", 10)
         self.jump_pub = self.create_publisher(TransformStamped, "tracks/pose_jump", 10)
+        corrects = {"--follow-pose-delay", "--pose-correction"} & set(engine_args)
+        self.correction_pub = (self.create_publisher(TransformStamped, "tracks/pose_correction", 10)
+                               if corrects else None)
         self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
         # Short, so that old arrays do not pile up unseen before `on_message`.
         # Raw, so that the arrays skipped under overload are not decoded.
@@ -296,7 +302,10 @@ class TrackerNode(Node):
             if frame["health"] is not None:
                 self.health.add(frame["health"])
             if frame["pose_jump_shift"] is not None:
-                self.jump_pub.publish(self.jump_message(frame))
+                self.jump_pub.publish(self.transform_message(frame, frame["pose_jump_shift"]))
+            if self.correction_pub is not None:
+                self.correction_pub.publish(
+                    self.transform_message(frame, frame["pose_correction"] or convert.IDENTITY_4X4))
             self.publish(frame)
             self.backlog.published(frame["timestamp_ns"], time.monotonic())
 
@@ -337,14 +346,14 @@ class TrackerNode(Node):
         array.header.stamp = now.to_msg()
         self.diagnostics_pub.publish(array)
 
-    def jump_message(self, frame):
-        shift = frame["pose_jump_shift"]
+    def transform_message(self, frame, matrix):
+        """A row-major 4x4 transform within the tracking frame at the scan."""
         msg = TransformStamped()
         msg.header.stamp = ns_to_stamp(frame["timestamp_ns"])
         msg.header.frame_id = msg.child_frame_id = self.tracking_frame
         t, q = msg.transform.translation, msg.transform.rotation
-        t.x, t.y, t.z = shift[3], shift[7], shift[11]
-        q.x, q.y, q.z, q.w = convert.matrix_to_quaternion(shift)
+        t.x, t.y, t.z = matrix[3], matrix[7], matrix[11]
+        q.x, q.y, q.z, q.w = convert.matrix_to_quaternion(matrix)
         return msg
 
     def tracks_message(self, frame):

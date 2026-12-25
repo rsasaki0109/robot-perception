@@ -189,6 +189,9 @@ def tracks_from_output(line, include_tentative=False):
     return None if record is None else tracks_from_record(record, include_tentative)
 
 
+IDENTITY_4X4 = [1.0 if i % 5 == 0 else 0.0 for i in range(16)]
+
+
 def tracks_from_record(record, include_tentative=False, include_duplicates=False):
     """Tracks of one `lidar_frame` record, or None for other records.
 
@@ -201,7 +204,9 @@ def tracks_from_record(record, include_tentative=False, include_duplicates=False
     re-estimated with later scans (engine --smooth-lag), which arrives that
     many scans late; `health` is the frame's pipeline health (or None).
     `pose_jump_shift` is the row-major 4x4 transform the tracks were moved by
-    because the ego pose jumped at this scan (or None).
+    because the ego pose jumped at this scan (or None), and `pose_correction`
+    the one from the tracking frame as TF gives it to the one the tracks are in,
+    if the pose of this scan was corrected (or None).
 
     A track that duplicates another one listed here (one object that the
     detector reported as two classes) is left out unless `include_duplicates`.
@@ -234,7 +239,8 @@ def tracks_from_record(record, include_tentative=False, include_duplicates=False
         )
     return {"timestamp_ns": record["timestamp_ns"], "tracks": tracks,
             "smoothed": record.get("smoothed", False), "health": record.get("health"),
-            "pose_jump_shift": record.get("pose_jump_shift")}
+            "pose_jump_shift": record.get("pose_jump_shift"),
+            "pose_correction": record.get("pose_correction")}
 
 
 def matrix_to_quaternion(m):
