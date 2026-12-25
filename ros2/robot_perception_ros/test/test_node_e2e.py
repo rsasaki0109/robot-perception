@@ -14,6 +14,7 @@ fail if REQUIRE_ROS_E2E is set (CI).
 """
 
 import contextlib
+import copy
 import math
 import os
 import signal
@@ -254,6 +255,34 @@ def test_a_crashed_engine_is_restarted_with_new_ids():
     assert len(after) == 2 and not before & after, (before, after)
     errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
     assert any("engine" in m for m in errors), scene.messages()
+
+
+def test_a_hanging_engine_is_restarted():
+    # Stopped for good, with so much waiting that writing to it blocks.
+    def crowd(message):
+        message.detections.extend(copy.deepcopy(message.detections[0]) for _ in range(400))
+
+    scene = run_scene(Parameter("engine_timeout", value=1.0), scans=60, frozen=range(20, 1000),
+                      changes={scan: crowd for scan in range(20, 30)})
+    before, after = ids(scene.tracks[15]), ids(scene.tracks[-1])
+    assert len(after) == 2 and not before & after, (before, after)
+    last_scan = scene.t0.nanoseconds * 1e-9 + 5.98
+    assert abs(scene.tracks[-1].header.stamp.sec + 1e-9 * scene.tracks[-1].header.stamp.nanosec - last_scan) < 0.15
+    errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
+    assert any("did not answer" in m for m in errors), scene.messages()
+
+
+def test_an_engine_that_rejects_everything_is_not_restarted():
+    def invalid(message):
+        for detection in message.detections:
+            covariance = [0.0] * 36
+            covariance[0] = covariance[7] = covariance[14] = 1.0
+            covariance[1] = covariance[6] = 5.0  # not positive definite
+            detection.results[0].pose.covariance = covariance
+
+    scene = run_scene(Parameter("engine_timeout", value=1.0), scans=55, changes={scan: invalid for scan in range(20, 40)})
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    assert not any("engine" in m for _, m in scene.messages()), scene.messages()
 
 
 def test_a_slow_engine_costs_scans_but_the_tracks_catch_up():

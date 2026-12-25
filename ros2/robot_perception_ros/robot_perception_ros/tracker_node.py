@@ -21,7 +21,8 @@ Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              per-frame health, plus the node's own checks: engine process
              running, detections arriving)
 
-The engine process is supervised: if it exits, the node restarts it with an
+The engine process is supervised: if it exits, or hangs for `engine_timeout`
+seconds (it is killed then), the node restarts it with an
 exponential back-off (tracks start afresh; published ids stay unique).
 """
 
@@ -116,6 +117,7 @@ class TrackerNode(Node):
         self.tf_timeout = Duration(seconds=p("tf_timeout", 0.1).value)
         self.input_timeout = Duration(seconds=p("input_timeout", 1.0).value)
         self.restart_engine = p("restart_engine", True).value
+        self.engine_timeout = p("engine_timeout", 5.0).value
         self.hardware_id = p("diagnostics_hardware_id", "robot_perception").value
 
         self.tf_buffer = Buffer()
@@ -138,6 +140,9 @@ class TrackerNode(Node):
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
         self.setup_file.close()
+        # So that the engine answers a scan it rejects, too: see `watch_engine`.
+        if "--emit-diagnostics" not in engine_args:
+            engine_args += ["--emit-diagnostics"]
         self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
         self.sequence = 0
         self.last_marker_ids = set()
@@ -156,6 +161,8 @@ class TrackerNode(Node):
         self.last_message_time = None
         self.start_time = self.get_clock().now()
         self.start_engine()
+        if self.engine_timeout > 0.0:
+            threading.Thread(target=self.watch_engine, daemon=True).start()
         self.create_timer(1.0, self.publish_diagnostics)
         self.create_timer(0.2, self.supervise_engine)
 
@@ -180,6 +187,28 @@ class TrackerNode(Node):
         self.health.clear()
         self.backlog.clear()
         self.start_engine()
+
+    def watch_engine(self, period=0.25):
+        """Kills an engine that has stopped answering, so that it is restarted.
+        In its own thread, as writing to such an engine blocks the others once
+        the pipe is full."""
+        since, silent = None, 0.0
+        while not self.shutting_down:
+            time.sleep(period)
+            # Counted in periods: a pause of the whole computer is no hang.
+            before, since = since, self.backlog.unanswered()
+            silent = silent + period if since is not None and since == before else 0.0
+            if silent < self.engine_timeout:
+                continue
+            silent = 0.0
+            engine = self.engine  # without the lock, which a blocked write holds
+            if engine.poll() is not None:
+                continue
+            text = f"engine did not answer for {self.engine_timeout:.1f} s"
+            self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
+            self.get_logger().error(text + "; " + ("killing it" if self.restart_engine else "restart_engine is off"))
+            if self.restart_engine:
+                engine.kill()
 
     def engine_running(self):
         with self.engine_lock:

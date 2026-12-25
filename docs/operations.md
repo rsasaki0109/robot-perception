@@ -1270,3 +1270,10 @@ true). While it is down, `/diagnostics` reports ERROR, and detections are
 dropped. The new process starts with no tracks. Its ids are shifted past
 every id published before, so a downstream consumer never sees an old id
 reused for a new person.
+
+A process that hangs does not exit. The node kills and restarts it once it
+has not reacted to a scan for `engine_timeout` (5 s; 0 disables), and
+`/diagnostics` reports "engine did not answer for 5.0 s" as ERROR. Until then
+the node publishes no tracks. The engine reacts to a scan it rejects, too, so bad
+input does not cause a restart. With `restart_engine` off the hang is only
+reported.

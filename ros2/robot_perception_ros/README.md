@@ -65,6 +65,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 | `tf_timeout` | `0.1` | seconds an array may wait for its transform |
 | `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |
 | `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time) |
+| `engine_timeout` | `5.0` | seconds without a reaction to a scan before the engine counts as hung and is restarted (0 disables) |
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
 | `class_accel_spectral_density` | 10 for vehicles and bicycles | motion noise (m²/s³) of single engine classes, as `class=value`; other classes use the value in `engine_args`. `[""]`: none (also for the next three) |
