@@ -67,6 +67,12 @@ the detector reports as static; never tracked) correct its pose:
    the map is updated with the corrected landmarks (running mean over at
    most 50 sightings; a landmark unseen for 5 s is dropped).
 
+`C` stays as it is when the matched landmarks scatter so much that it would be
+uncertain by more than 0.08 m (`max_error_m`), and while the landmarks are
+exactly the same although the robot has moved by 0.3 m or 3 degrees (a detector
+that hangs). When the tracks [follow a jump of the ego pose](operations.md#ego-pose-jumps),
+the map does too.
+
 It is the optimum of a one-scan factor graph (one pose-correction variable,
 one robust position factor per matched landmark) on top of the given poses;
 without landmarks the correction stays where it is. Each `lidar_frame` then

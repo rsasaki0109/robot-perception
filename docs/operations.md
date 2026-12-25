@@ -161,6 +161,27 @@ of `--reacquire` is that slightly more people get the id of someone else (10 ins
 9 % after a loss of all scans, 16 instead of 13 % with noise). What happens while late poses
 are corrected is described [below](#correcting-late-poses).
 
+**With `--pose-correction`.** The same windows with landmarks: the labelled poles, trees,
+benches and so on, 9 to 23 per scan (median of a window), with 0.1 m of noise, 20 % left out
+and some false ones added. Faults of the detections hit the landmarks as well. Every
+fault is found as without the correction, no undisturbed frame is reported, and tracking is back
+within a scan or two. People who keep their id:
+
+| fault | no correction | correction, before | correction, now |
+| --- | --- | --- | --- |
+| all scans lost | 88 % | 85 % | 85 % |
+| position noise 0.5 m | 26 % | 15 % | 24 % |
+| frozen detections | 14 % | 11 % | 12 % |
+| frozen ego pose | 82 % | 100 % | 100 % |
+| ego pose jumps 1 m / 3 m / 10 degrees | 100 / 97 / 99 % | 97 / 98 / 99 % | 99 / 99 / 100 % |
+| ego pose jitters by 0.3 m | 83 % | 96 % | 97 % |
+
+"Before", the landmark map stayed behind when the ego pose jumped, noisy landmarks moved the
+pose (0.32 m from scan to scan with 0.5 m of noise, now 0.12 m), and a detector that hung
+held the pose back. A jump of 6 degrees, below the limit of `pose_jump`, still turns the
+corrected pose for a scan. With `--reacquire`, `--smooth-lag 5` and `--adaptive-noise` on top it
+recovers as well.
+
 ### How often does it report without a fault?
 
 Measured on CODa recordings that nobody disturbed, away from the windows above

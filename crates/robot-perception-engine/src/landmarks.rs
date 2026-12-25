@@ -23,12 +23,24 @@
 //! variable and a robust position factor per matched landmark, solved in
 //! closed form (weighted Procrustes, re-weighted for the Huber loss). The
 //! correction only changes when at least `min_matches` landmarks match, so a
-//! scan without landmarks keeps the previous one.
+//! scan without landmarks keeps the previous one. The same holds when the
+//! landmarks scatter so much after the alignment that the correction would be
+//! less certain than the poses usually are ([`LandmarkConfig::max_error_m`]),
+//! and while the landmarks stay exactly the same although the robot moves (a
+//! detector that hangs): aligning those would undo the robot's motion. When the tracks follow
+//! a jump of the ego pose, so does the map.
 
 use nalgebra::{Matrix3, Vector2, Vector3};
 use robot_perception_core::{RigidTransform3D, Timestamp};
 
 use crate::error::{EngineError, EngineResult};
+use crate::geometry::{compose, inverse};
+use crate::pose_jump::turn_of;
+
+/// Landmarks that stay exactly the same while the robot moves or turns by more
+/// than this come from a detector that hangs; poses jitter less.
+const HANG_M: f64 = 0.3;
+const HANG_DEG: f64 = 3.0;
 
 /// Configuration of [`LandmarkPoseCorrector`].
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +54,10 @@ pub struct LandmarkConfig {
     pub min_matches: usize,
     /// Residual (m) above which the alignment down-weights a match (Huber).
     pub huber_m: f64,
+    /// Without an update when the correction would be less certain than this
+    /// (m): the scatter of the matches after the alignment over the square root
+    /// of their number.
+    pub max_error_m: f64,
     /// A map landmark not seen for this long (ns) is forgotten.
     pub forget_after_ns: i64,
     /// A map landmark's position is the running mean of at most this many
@@ -59,6 +75,7 @@ impl Default for LandmarkConfig {
             confirm_sightings: 3,
             min_matches: 3,
             huber_m: 0.15,
+            max_error_m: 0.08,
             forget_after_ns: 5_000_000_000,
             mean_window: 50,
         }
@@ -71,6 +88,7 @@ impl LandmarkConfig {
         let positive = [
             ("match_radius_m", self.match_radius_m),
             ("huber_m", self.huber_m),
+            ("max_error_m", self.max_error_m),
         ];
         for (name, value) in positive {
             if !(value.is_finite() && value > 0.0) {
@@ -198,6 +216,7 @@ impl LandmarkPoseCorrector {
             .collect();
         let mut correction = self.correction;
         let mut matched = 0;
+        let mut error = 0.0;
         if confirmed.len() >= self.config.min_matches {
             for _ in 0..2 {
                 let (from, to): (Vec<_>, Vec<_>) = raw
@@ -211,12 +230,30 @@ impl LandmarkPoseCorrector {
                     break;
                 }
                 matched = from.len();
-                correction = robust_alignment(&from, &to, self.config.huber_m).compose(&correction);
+                let step = robust_alignment(&from, &to, self.config.huber_m);
+                error = alignment_error(&step, &from, &to);
+                correction = step.compose(&correction);
             }
+        }
+        if error > self.config.max_error_m {
+            (correction, matched) = (self.correction, 0);
         }
         self.correction = correction;
         self.update_map(timestamp, &raw);
         (correction, matched)
+    }
+
+    /// The tracking frame moved by `jump` at the scan of `timestamp`, and with
+    /// it everything seen before.
+    pub(crate) fn follow_jump(&mut self, jump: &RigidTransform3D, timestamp: Timestamp) {
+        // Landmarks first seen in this scan are in the new frame already; most
+        // of them are the ones that move there now.
+        self.landmarks
+            .retain(|l| l.sightings > 1 || l.last_seen != timestamp);
+        for landmark in &mut self.landmarks {
+            let p = Vector3::new(landmark.position.x, landmark.position.y, 0.0);
+            landmark.position = (jump.rotation() * p + jump.translation()).xy();
+        }
     }
 
     fn update_map(&mut self, timestamp: Timestamp, raw: &[Vector2<f64>]) {
@@ -255,6 +292,43 @@ impl LandmarkPoseCorrector {
         self.landmarks
             .retain(|l| timestamp.as_nanos() - l.last_seen.as_nanos() <= forget);
     }
+}
+
+/// Notices a detector that hangs: it repeats exactly the same landmarks although
+/// the robot moves. A robot that stands still may see the same twice, at least
+/// in a simulation.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RepeatedLandmarks {
+    /// The last landmarks, and the sensor pose at which they were first seen.
+    last: Option<(Vec<Vector3<f64>>, RigidTransform3D)>,
+}
+
+impl RepeatedLandmarks {
+    pub(crate) fn hang(&mut self, landmarks: &[Vector3<f64>], pose: &RigidTransform3D) -> bool {
+        match &self.last {
+            Some((last, first)) if last == landmarks => {
+                let motion = compose(&inverse(first), pose);
+                motion.translation().norm() > HANG_M
+                    || turn_of(motion.rotation()).norm() > HANG_DEG.to_radians()
+            }
+            _ => {
+                self.last = Some((landmarks.to_vec(), pose.clone()));
+                false
+            }
+        }
+    }
+}
+
+/// Standard error (m) of an alignment, from what is left of the distances.
+fn alignment_error(step: &Rigid2D, from: &[Vector2<f64>], to: &[Vector2<f64>]) -> f64 {
+    let left: f64 = from
+        .iter()
+        .zip(to)
+        .map(|(p, q)| (step.apply(p) - q).norm_squared())
+        .sum();
+    // Two coordinates each, of which the alignment takes three.
+    let n = from.len() as f64;
+    (left / (2.0 * n - 3.0) / n).sqrt()
 }
 
 fn nearest(points: &[Vector2<f64>], x: &Vector2<f64>, radius: f64) -> Option<usize> {
@@ -407,5 +481,67 @@ mod tests {
         };
         let p = Vector2::new(0.3, -0.7);
         assert!((a.compose(&b).apply(&p) - a.apply(&b.apply(&p))).norm() < 1e-12);
+    }
+
+    fn seen(corrector: &mut LandmarkPoseCorrector, k: i64, points: &[Vector3<f64>]) -> Rigid2D {
+        let time = Timestamp::from_nanos(k * 100_000_000);
+        corrector.correct(time, points).0
+    }
+
+    #[test]
+    fn the_map_follows_a_jump() {
+        let mut corrector = LandmarkPoseCorrector::new(LandmarkConfig::default()).unwrap();
+        for k in 0..10 {
+            seen(&mut corrector, k, &scene());
+        }
+        let jump = Rigid2D {
+            theta: 0.3,
+            translation: Vector2::new(3.0, -1.0),
+        };
+        let after = moved(&scene(), &jump);
+        // Nothing matches, so the correction stays, and the engine moves on.
+        assert_eq!(seen(&mut corrector, 10, &after), Rigid2D::IDENTITY);
+        corrector.follow_jump(&jump.to_rigid3d(), Timestamp::from_nanos(1_000_000_000));
+        assert_eq!(corrector.landmark_count(), scene().len());
+        // The next jitter is corrected at once.
+        let jitter = Rigid2D {
+            theta: 0.01,
+            translation: Vector2::new(0.1, 0.05),
+        };
+        let correction = seen(&mut corrector, 11, &moved(&after, &jitter));
+        for (p, q) in moved(&moved(&after, &jitter), &correction)
+            .iter()
+            .zip(&after)
+        {
+            assert!((p - q).norm() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn landmarks_that_scatter_do_not_move_the_pose() {
+        let mut corrector = LandmarkPoseCorrector::new(LandmarkConfig::default()).unwrap();
+        for k in 0..10 {
+            seen(&mut corrector, k, &scene());
+        }
+        let scattered: Vec<_> = scene()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let (s, c) = (2.5 * i as f64).sin_cos();
+                p + Vector3::new(0.5 * c, 0.5 * s, 0.0)
+            })
+            .collect();
+        assert_eq!(seen(&mut corrector, 10, &scattered), Rigid2D::IDENTITY);
+    }
+
+    #[test]
+    fn repeated_landmarks_hang_only_when_the_robot_moves() {
+        let mut repeated = RepeatedLandmarks::default();
+        let at =
+            |x: f64| RigidTransform3D::new(Matrix3::identity(), Vector3::new(x, 0.0, 0.0)).unwrap();
+        assert!(!repeated.hang(&scene(), &at(0.0)));
+        assert!(!repeated.hang(&scene(), &at(0.1)));
+        assert!(repeated.hang(&scene(), &at(0.5)));
+        assert!(!repeated.hang(&scene()[1..], &at(0.6)));
     }
 }
