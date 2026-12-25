@@ -434,9 +434,9 @@ a longer time, keep the highest value seen; multiplying the values up over
 several seconds overstates the risk.
 
 The model was fitted for pedestrians at 10 Hz, associated by distance within
-1 m (the ROS 2 node settings). With other objects, rates or settings the value
-still ranks tracks, but check it with labels before reading it as a
-probability. In sparse scenes it is too high (5 % predicted, 2 % changed).
+1 m (the ROS 2 node settings). In sparse scenes it is too high (5 % predicted, 2 % changed).
+With other rates or settings the value still ranks tracks, but check it with
+labels before reading it as a probability. Vehicles are described [below](#vehicles).
 Smoothed frames carry the value of the original frame; refined frames
 (`--fgo-lag`) carry none.
 
@@ -465,9 +465,36 @@ ten start times each (the person now against the one before the blind time):
   predicted, the sparse ones less (2 s, 9 % predicted, none changed in the sparsest).
 - After one second without doubt the value falls back. To act on it, look at it in the first
   scan in which the track is updated again, or keep the highest one.
-- For vehicles it is far too high after an outage: on Argoverse 2 (cars and people) 40 % predicted and 5.5 %
-  changed after 2 s, 59 and 13 % after 4 s. Cars move further from their prediction
-  without being anybody else. Do not read it as a probability there.
+
+#### Vehicles
+
+A car that is 0.9 m from its prediction after 2 s is usually still the same
+car. For classes with an association distance of their own
+(`--class-max-association-distance-m`; the ROS 2 node sets 2 m for vehicles and 1.5 m for
+bicycles) distances therefore count relative to it, and the odds are divided by its square.
+People keep exactly the same values. Checked on Argoverse 2, with a real detector (40 recordings) and
+with simulated detections (the 110 others). Predicted / changed, and the share
+of updates above 0.1:
+
+| vehicles | before | now |
+| --- | --- | --- |
+| real detector, undisturbed | 7.6 / 0.2 %, 11 % | 1.4 / 0.2 %, 0.3 % |
+| after an outage of 1 s | 20 / 0.2 %, 46 % | 2.0 / 0.2 %, 2 % |
+| 2 s | 44 / 2.3 %, 80 % | 6.4 / 2.3 %, 19 % |
+| 4 s | 62 / 13 %, 91 % | 15 / 13 %, 41 % |
+| simulated, undisturbed | 13 / 0.1 %, 53 % | 2.1 / 0.1 %, 1.2 % |
+| 1 s | 40 / 1.5 %, 79 % | 4.0 / 1.5 %, 9 % |
+| 2 s | 66 / 9 %, 94 % | 12 / 9 %, 42 % |
+| 4 s | 81 / 34 %, 98 % | 24 / 34 %, 70 % |
+
+- It is no longer absurd, but coarser than for people: still too high while nothing is wrong, too low after 4 s
+  in the simulated data.
+- Fewer warnings also catch fewer changes: after 2 s about 60 % instead of nearly all, undisturbed 6 % (real) and
+  31 % (simulated) of the few there are.
+- The square was chosen with both sets in view (the best exponent was 3.3 on the 40 and
+  about 2 on the 110).
+- Bicycles are too few to judge after an outage. Undisturbed the simulated ones fit (3.9 / 3.8 %, before
+  10 / 3.8 %), the real ones are too low (4.8 / 10 %, before 13 / 10 %).
 
 ### Is the covariance right?
 
