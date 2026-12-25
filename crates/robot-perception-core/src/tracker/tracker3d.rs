@@ -1216,7 +1216,7 @@ impl Cartesian3DTracker {
                     0
                 };
                 reaches[i] = Reach::along_course(
-                    &track.filter.state(),
+                    track.filter.state(),
                     blind_ns as f64 * 1.0e-9,
                     gate + widening + hidden_widening,
                 );
@@ -1263,7 +1263,7 @@ impl Cartesian3DTracker {
                     None => Some(cost),
                     Some(max) => {
                         let distance =
-                            reaches[i].distance(&track.filter.state(), &observation.position);
+                            reaches[i].distance(track.filter.state(), &observation.position);
                         // Scaled, so that such a track does not outbid the
                         // ones in view for their detections.
                         let distance = if hidden_widening > 0.0 {
@@ -1598,7 +1598,7 @@ impl Cartesian3DTracker {
                     .iter()
                     .map(|o| {
                         if classes_compatible(track.class_label, o.class_label) {
-                            reach.distance(&predicted, &o.position)
+                            reach.distance(predicted, &o.position)
                         } else {
                             f64::INFINITY
                         }
