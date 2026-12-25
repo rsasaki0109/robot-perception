@@ -10,26 +10,32 @@
 //!
 //! The coefficients were fitted on five crowded CODa windows (10 Hz LiDAR,
 //! pedestrians, association by distance within 1 m) and checked on three
-//! others; see `docs/operations.md`. They are not calibrated for other
-//! objects, rates or settings.
+//! others; see `docs/operations.md`. Classes with an association distance of
+//! their own, such as vehicles, are larger and further apart than people:
+//! their distances count relative to it. The coefficients are not calibrated for
+//! other rates or settings.
 
 use std::collections::VecDeque;
 
 /// Updates older than this no longer count.
 const WINDOW_NS: i64 = 1_000_000_000;
-/// Distance (m) at which an association stops being an alternative.
+/// Scaled distance (m for people) at which an association stops being an
+/// alternative.
 const ALTERNATIVE_M: f64 = 1.0;
 /// Of the re-acquisitions that could be judged, 37 of 57 were wrong.
 const REACQUIRED_PROBABILITY: f64 = 0.65;
 
 /// Probability that an update moved the track to another person.
 ///
+/// `scale`: the association distance of the track's class relative to the
+/// 1 m of people; `distance_m` and `margin_m` are divided by it;
 /// `distance_m`: horizontal distance between prediction and detection;
 /// `coast_s`: time since the track's previous detection;
 /// `margin_m`: how much longer the total distance of the best alternative
 /// assignment is ([`assignment_margin`]).
-fn change_probability(distance_m: f64, coast_s: f64, margin_m: f64) -> f64 {
-    let logit = -5.55
+fn change_probability(scale: f64, distance_m: f64, coast_s: f64, margin_m: f64) -> f64 {
+    // Objects that need more room are fewer on the same area.
+    let logit = -5.55 - 2.0 * scale.ln()
         + 3.00 * distance_m
         + 0.66 * (coast_s.clamp(0.1, 3.0) / 0.1).ln()
         + 1.64 * (1.0 - margin_m.clamp(0.0, 1.0));
@@ -65,12 +71,19 @@ fn assignment_margin(
 
 /// Per matched pair `(track, detection)`, the probability that the update
 /// moved the track to another person. `coast_s[track]` is the time since the
-/// track's previous detection.
+/// track's previous detection, `scales[track]` as in [`change_probability`];
+/// `distances` are in metres.
 pub(super) fn pair_change_probabilities(
     distances: &[Vec<f64>],
     pairs: &[(usize, usize)],
     coast_s: &[f64],
+    scales: &[f64],
 ) -> Vec<f64> {
+    let distances: Vec<Vec<f64>> = distances
+        .iter()
+        .zip(scales)
+        .map(|(row, scale)| row.iter().map(|d| d / scale).collect())
+        .collect();
     let mut detection_of = vec![None; distances.len()];
     let mut taken = vec![false; distances.first().map_or(0, Vec::len)];
     for &(i, j) in pairs {
@@ -80,8 +93,8 @@ pub(super) fn pair_change_probabilities(
     pairs
         .iter()
         .map(|&(i, j)| {
-            let margin = assignment_margin(distances, &detection_of, &taken, i, j);
-            change_probability(distances[i][j], coast_s[i], margin)
+            let margin = assignment_margin(&distances, &detection_of, &taken, i, j);
+            change_probability(scales[i], distances[i][j], coast_s[i], margin)
         })
         .collect()
 }
@@ -171,11 +184,29 @@ mod tests {
 
     #[test]
     fn uncertain_updates_are_riskier() {
-        let clear = change_probability(0.05, 0.1, 1.0);
+        let clear = change_probability(1.0, 0.05, 0.1, 1.0);
         assert!(clear < 0.01, "{clear}");
-        assert!(change_probability(0.6, 0.1, 1.0) > 3.0 * clear);
-        assert!(change_probability(0.05, 1.0, 1.0) > 3.0 * clear);
-        assert!(change_probability(0.05, 0.1, 0.0) > 3.0 * clear);
+        assert!(change_probability(1.0, 0.6, 0.1, 1.0) > 3.0 * clear);
+        assert!(change_probability(1.0, 0.05, 1.0, 1.0) > 3.0 * clear);
+        assert!(change_probability(1.0, 0.05, 0.1, 0.0) > 3.0 * clear);
+    }
+
+    #[test]
+    fn distances_count_relative_to_the_size_of_the_class() {
+        // A car and a person, both 0.9 m from the prediction after 2 s.
+        let distances = [vec![0.9, FAR], vec![FAR, 0.9]];
+        let p = pair_change_probabilities(&distances, &[(0, 0), (1, 1)], &[2.0; 2], &[2.0, 1.0]);
+        assert!(p[0] < 0.05, "{p:?}");
+        assert!(p[1] > 0.2, "{p:?}");
+        // Two cars 1.5 m apart are close to each other: the other one is an
+        // alternative.
+        let near = [vec![0.1, 1.6], vec![1.4, 0.1]];
+        let of = |scale: f64| {
+            pair_change_probabilities(&near, &[(0, 0), (1, 1)], &[0.1; 2], &[scale; 2])[0]
+        };
+        let apart = [vec![0.1, 8.0], vec![8.0, 0.1]];
+        let alone = pair_change_probabilities(&apart, &[(0, 0), (1, 1)], &[0.1; 2], &[4.0; 2])[0];
+        assert!(of(4.0) > 1.5 * alone);
     }
 
     #[test]

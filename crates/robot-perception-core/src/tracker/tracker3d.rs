@@ -574,11 +574,12 @@ pub struct Track3DSnapshot {
     /// too small for the actual errors (the motion or the detector is noisier
     /// than modelled). `None` before the first update.
     pub nis_average: Option<f64>,
-    /// Probability (0-1) that the track moved from one person to another
+    /// Probability (0-1) that the track moved from one person or object to another
     /// within the last second, judged from how uncertain its associations
     /// were: distance to the prediction, time without detections, and how
     /// good the best alternative assignment was. Calibrated for pedestrians
-    /// at 10 Hz associated by distance within 1 m.
+    /// at 10 Hz associated by distance within 1 m; coarser for classes with an
+    /// association distance of their own ([`ClassMotion`]), such as vehicles.
     pub id_change_probability: f64,
 }
 
@@ -1553,7 +1554,19 @@ impl Cartesian3DTracker {
                     })
             })
             .collect();
-        pair_change_probabilities(&distances, pairs, &coast_s)
+        // Without a distance of its own a class is taken for people-sized.
+        let scales: Vec<f64> = self
+            .tracks
+            .iter()
+            .map(|track| {
+                track
+                    .class_label
+                    .and_then(|class| self.config.class_motion.get(&class))
+                    .and_then(|own| own.max_association_distance_m)
+                    .unwrap_or(1.0)
+            })
+            .collect();
+        pair_change_probabilities(&distances, pairs, &coast_s, &scales)
     }
 
     /// Whether an unassociated observation is strong enough to start (or
