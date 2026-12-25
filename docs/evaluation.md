@@ -1260,7 +1260,8 @@ recording, which is not among the 40. Detections with a score of 0.2 or more.
 From scan to scan the real errors are like the smooth ones, but they last
 longer than in either version.
 
-Tracking of the vehicles in the same 40 recordings, switches / velocity error:
+Tracking of the vehicles in the same 40 recordings, switches / velocity error,
+all tracks counted:
 
 | position std | real | simulated, rough | simulated, smooth |
 | --- | --- | --- | --- |
@@ -1281,6 +1282,34 @@ Tracking of the vehicles in the same 40 recordings, switches / velocity error:
   trucks (4.3 false tracks per truck, MOTA below 0) and motorcycles, and finds
   half of the people.
 
+*One object as two classes.* 45 % of this detector's truck boxes lie on a
+labelled car, together with a box of another class. The simulated detections
+do not have this. Marking the weaker track (`duplicate_of`, the default) works at
+10 Hz as well; counted per object as [above](#one-object-as-two-classes):
+
+| 40 recordings | all tracks | without duplicates (default) |
+| --- | --- | --- |
+| objects found as any class of their kind | 0.717 | 0.712 |
+| of these with tracks of two or more classes | 14.4 % | 1.5 % |
+| id changes of the most confident track | 2218 | 1410 |
+| false tracks per truck | 4.3 | 2.4 |
+| cars found as cars | 0.729 | 0.685 |
+
+- The price is in the last row: a car whose truck track is more confident is
+  reported as a truck. With all tracks, the most confident one has the right
+  class for 87.3 % of the objects found, without duplicates for 87.6 %.
+- **No better choice of the class was found (negative).** Tried on every second
+  recording (87.99 % right by default): longer averages of the score (weight 0.1
+  or 0.05 instead of 0.3), the mean over the track's life, and scans without a
+  detection counted as score 0. All give 87.5 to 88.3 %. The scores themselves
+  do not tell cars from trucks here.
+- Letting the other track take over only when it is more confident by 0.2
+  instead of 0.1 gives fewer id changes (609 to 530, and 801 to 733 on the
+  other half), but on nuScenes it lowers the mean AMOTA (0.596 to 0.594, test
+  half 0.586 to 0.581; buses 0.737 to 0.718). 0.1 stays.
+- An overlap of 0.1, 0.2 or 0.5 instead of 0.3 leaves 0.4, 0.9 or 1.5 % with two or
+  more classes, against 1.2 % on the same recordings.
+
 To reproduce it (6 GB of downloads, deleted as it goes; needs torch as well; an
 hour on 4 cores):
 
@@ -1288,8 +1317,9 @@ hour on 4 cores):
 curl -L -o pointpillars.safetensors https://huggingface.co/torch-pointcloud/pointpillars-multihead.nuscenes.openpcdet/resolve/main/model.safetensors
 python3 scripts/argoverse2/detect_lidar_cpu.py av2-labels av2-real --weights pointpillars.safetensors \
     --recordings 40 --without 02a00399-3857-444e-8db3-a8f58489c394 --jobs 4
-python3 scripts/argoverse2/measure_tracking.py score av2-real --half all
-python3 scripts/argoverse2/measure_tracking.py score av2-real --half all --position-std all=0.15
+python3 scripts/argoverse2/measure_tracking.py score av2-real --half all --all-tracks
+python3 scripts/argoverse2/measure_tracking.py score av2-real --half all --all-tracks --position-std all=0.15
+python3 scripts/argoverse2/measure_tracking.py score av2-real --half all   # without duplicates
 ```
 
 The weights are under Apache-2.0; nuScenes, on which they were trained, is for

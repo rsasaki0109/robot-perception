@@ -1028,7 +1028,11 @@ ROS 2 node does so unless `publish_duplicates` is set.
 
 On nuScenes, objects with tracks of two classes go from 8.7 to 0.8 %, and
 changes of the id reported for an object from 1483 to 1179 on the held-out
-half ([evaluation.md](evaluation.md#one-object-as-two-classes)).
+half ([evaluation.md](evaluation.md#one-object-as-two-classes)). With a real
+detector at 10 Hz (Argoverse 2) they go from 14.4 to 1.5 % and from 2218 to
+1410. Which class is reported is only as good as the detector's scores: some
+cars are then reported as trucks
+([evaluation.md](evaluation.md#a-real-detector-at-10-hz)).
 
 ### Engine process supervision (ROS 2)
 
