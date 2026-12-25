@@ -52,7 +52,36 @@ For standalone 2D and 3D tracking examples, run `cargo run -p robot-perception -
 
 ## Operating it on a robot
 
-Every output frame carries a health status (`ok` / `degraded` / `failed`, with fault codes such as `scan_gap`, `tracks_missed` and `pose_jump`; checked by breaking recordings on purpose). Every track carries its 6x6 covariance, per-axis standard deviations, a 95 % position ellipse, and a NIS consistency check. An invalid batch, a broken track or a log replayed from the start no longer stops tracking, and a jump of the ego pose, a single wrong time stamp or an outage of a few seconds no longer costs most track ids. `stream --input-timeout-ms` reports a silent detector. The ROS 2 node publishes `/diagnostics` and restarts a crashed engine. `robot-perception calibrate` scales the reported covariance to labelled data, so the 95 % ellipse holds 95 % of the true positions, without changing the tracking. Each track reports how likely it moved to another person within the last second (`id_change_probability`). Optional settings re-acquire lost tracks with their ids and reset implausible velocities. See [`docs/operations.md`](docs/operations.md).
+Every output frame says whether to trust it, and every track how uncertain it is:
+
+```json
+"health": {"status": "degraded", "faults": ["pose_delay"], "pose_delay_ms": 104.2, ...}
+```
+
+`status` is `ok`, `degraded` or `failed`. The ROS 2 node publishes the same as `/diagnostics`. What the tracker notices, and what it does about it:
+
+| What goes wrong | Reported as | What the tracker does | What you can do |
+| --- | --- | --- | --- |
+| The detector or LiDAR stalls | `scan_gap`, `scan_rate_drop`, `high_latency`; without any input `input_timeout` (`stream --input-timeout-ms`) | [Holds the tracks](docs/operations.md#outages) for up to 5 s. After a 2 s outage 77 to 93 % of the people on CODa have the same id | Check the driver and the load |
+| Detections are missing, false or frozen | `all_tracks_missed`, `tracks_missed`, `unmatched_detections`, `repeated_detections` | Goes on with what it gets | Check the detector |
+| One side of the LiDAR is covered | `blind_sector`, with its direction | Goes on with the rest | Clean or uncover the sensor |
+| The ego pose jumps (relocalization, loop closure) | `pose_jump` | [Moves the tracks along](docs/operations.md#ego-pose-jumps): 97 to 99 % of the people keep their id | Apply `pose_jump_shift` to positions you remember |
+| The heading is off for a moment, or the pose freezes | `heading_error`, `pose_frozen` | [Turns the tracks along](docs/operations.md#small-heading-errors) with a heading error | Check the localization |
+| The ego poses are late or early | `pose_delay`, with the delay | Only reports it, unless you turn the [correction](docs/operations.md#correcting-late-poses) on: `--follow-pose-delay` | Put the time stamps right; until then use the correction |
+| The position error you configured is too small, which costs ids | `position_std_too_small`, with the [value to use](docs/operations.md#too-small-position-errors) per class | Only reports it | Use that value |
+| A detection, scan or time stamp is invalid | `detections_rejected`, `batch_rejected`, `time_outlier` | Skips it and goes on | Look at the stream's warnings |
+| The clock goes back, or a log is played again | `timeline_reset` | [Starts afresh](docs/operations.md#timeline-resets) with new ids | Look for the people you follow again |
+| The engine crashes, or is too slow (ROS 2 node) | an error or warning in `/diagnostics` | [Restarts it](docs/operations.md#engine-process-supervision-ros-2), or [skips scans](docs/operations.md#overload) instead of falling behind | Check the node's log and the load |
+
+The faults were checked by [breaking recordings on purpose](docs/operations.md#does-it-notice-real-faults) and by counting [reports without a fault](docs/operations.md#how-often-does-it-report-without-a-fault). They need something to go by: `blind_sector` needs people who were tracked on that side, and `pose_delay` a robot that turns or changes its speed near tracked objects.
+
+**Uncertainty.** Every track has its 6x6 covariance, standard deviations, a 95 % position ellipse, and `id_change_probability`: how likely it moved to another person within the last second. `robot-perception calibrate` scales the reported covariance to labelled data, so that the 95 % ellipse holds 95 % of the true positions, without changing the tracking.
+
+**Off by default.** `--follow-pose-delay` corrects late poses, `--reacquire` gives a person who reappears the old id, `--adaptive-noise` learns the detection noise, and `--max-speed-mps` resets implausible velocities (on in the ROS 2 node).
+
+**Vehicles and bicycles** need [their own motion settings and position error](docs/operations.md#objects-other-than-people). The ROS 2 node has them; add the classes to its `class_map`.
+
+The whole list, the limits and the measurements are in [`docs/operations.md`](docs/operations.md).
 
 ## Results
 
@@ -75,6 +104,15 @@ Vehicles, bicycles and pedestrians tracked together in one run: mean AMOTA
 velocities), with motion settings per class. An object the detector reports as two classes
 is marked, so that it can be counted once.
 Reproduction and the tuning steps: [`docs/evaluation.md`](docs/evaluation.md).
+
+### Vehicles at 10 Hz (Argoverse 2)
+
+PointPillars, trained on nuScenes, on 40 Argoverse 2 recordings (11 minutes)
+that it has not seen: the vehicle settings of the ROS 2 node make 144 ID switches of vehicles,
+the pedestrian settings 3269. A position error of 0.3 m for vehicles, now the
+node's default, makes 42 % fewer switches than the 0.15 m used for people. The
+detector's velocities, which help at nuScenes' 2 Hz, hardly do at 10 Hz. Details:
+[`docs/evaluation.md`](docs/evaluation.md#vehicles-at-10-hz).
 
 ### CODa (robot)
 
@@ -143,7 +181,7 @@ flowchart TD
 ## Documentation
 
 - [`docs/usage.md`](docs/usage.md): CLI, Rust API, input/output, algorithm overview
-- [`docs/operations.md`](docs/operations.md): failure detection, uncertainty output, recovery
+- [`docs/operations.md`](docs/operations.md): failure detection, uncertainty output, recovery, vehicles
 - [`docs/architecture.md`](docs/architecture.md): design, scope, assumptions, limitations, references
 - [`docs/algorithms.md`](docs/algorithms.md), [`docs/data-format.md`](docs/data-format.md), [`docs/camera-lidar.md`](docs/camera-lidar.md)
 - [`docs/datasets.md`](docs/datasets.md), [`docs/evaluation.md`](docs/evaluation.md), [`docs/detector_training.md`](docs/detector_training.md)
