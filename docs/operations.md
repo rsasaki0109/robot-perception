@@ -261,6 +261,20 @@ The published detections are already in the map frame, so the converter
 (`scripts/crowdbot/convert_crowdbot.py`) moves them back to the robot with the
 published pose.
 
+**Does turning lose people?** In one recording people in front were no longer detected during a
+fast turn (see [blind directions](#blind-directions)). Over all 98 recordings (216 min) that is
+not the rule. Tracks that had been detected in at least 80 % of the scans before:
+
+| turn rate (degrees/s) | 0-5 | 5-15 | 15-30 | 30-45 | above 45 |
+| --- | --- | --- | --- | --- | --- |
+| next scan without a detection | 4.8 % | 5.0 % | 5.2 % | 5.6 % | 5.9 % |
+| gaps of 0.5 s or more, per minute of a track | 8.4 | 8.8 | 9.4 | 9.2 | 9.4 |
+| gaps after which a new id appears at the expected place, per minute of a track | 0.58 | 0.64 | 0.65 | 0.64 | 0.51 |
+
+Compared with 0-5 degrees/s, turning adds about 3 % of these new ids (95 % interval 0 to 6 %), so tracks get no special treatment in turns.
+71 % of them appear at below 5 degrees/s, and distance matters far more: beyond 10 m there are 2.2 per
+minute, within 5 m 0.2. There are no labels, so a new id at the expected place may also be somebody else.
+
 ### Blind directions
 
 `blind_sector` watches 24 overlapping directions of 90 degrees. It stays until
