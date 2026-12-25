@@ -27,6 +27,13 @@ const KEEP_NS: i64 = 600 * MS;
 /// tracks do not jump.
 const CHANGE_MS_PER_S: f64 = 100.0;
 
+/// Positions jitter when one is further from the motion before it than this
+/// and what the robot can accelerate.
+const JITTER_M: f64 = 0.05;
+const MAX_ACCEL_MPS2: f64 = 3.0;
+/// The way ahead is then averaged over about this time (s).
+const JITTER_MEAN_S: f64 = 0.5;
+
 /// A motion in the frame of its start, continued for `ratio` times its
 /// duration with the same speed and turn rate.
 fn continued(motion: &RigidTransform3D, ratio: f64) -> RigidTransform3D {
@@ -44,6 +51,8 @@ fn continued(motion: &RigidTransform3D, ratio: f64) -> RigidTransform3D {
 pub(crate) struct LatePoseCorrector {
     poses: VecDeque<(i64, RigidTransform3D)>,
     jumps: PoseMonitor,
+    /// From the received pose to the right one, in the sensor's frame.
+    lead: Option<RigidTransform3D>,
     /// Delay to correct (ms); 0 while it is within the limit.
     target_ms: f64,
     applied_ms: f64,
@@ -86,9 +95,12 @@ impl LatePoseCorrector {
         let gap = self.poses.back().map(|(t, _)| now - t);
         if gap.is_some_and(|gap| gap <= 0 || gap > MAX_GAP_NS) {
             self.poses.clear();
+            self.lead = None;
         }
-        // A jump is no motion: the poses before it are moved along.
-        if let Some(jump) = self.jumps.update(limits, now, pose).jump {
+        // A jump is no motion: the poses before it are moved along. Not for
+        // positions that jump back and forth, as that would add up to a motion.
+        let change = self.jumps.update(limits, now, pose);
+        if let Some(jump) = change.jump.filter(|_| change.steady) {
             for (_, before) in &mut self.poses {
                 *before = compose(&jump, before);
             }
@@ -100,10 +112,42 @@ impl LatePoseCorrector {
         let most = CHANGE_MS_PER_S * gap.unwrap_or(0).clamp(0, MAX_GAP_NS) as f64 / 1.0e9;
         self.applied_ms += (self.target_ms - self.applied_ms).clamp(-most, most);
         if self.applied_ms == 0.0 {
+            self.lead = None;
             return None;
         }
         let right = self.pose_at(now + (self.applied_ms * MS as f64) as i64)?;
+        let lead = compose(&inverse(pose), &right);
+        // Predicting from positions that jitter would magnify the jitter. The
+        // turn is not averaged: it has to follow the robot at once.
+        // Early poses are looked up, not predicted.
+        let predicts = self.applied_ms > 0.0;
+        let lead = match &self.lead {
+            Some(before) if predicts && (!change.steady || self.jitters()) => {
+                let seconds = gap.unwrap_or(0) as f64 / 1.0e9;
+                let share = (seconds / JITTER_MEAN_S).min(1.0);
+                let way = before.translation() * (1.0 - share) + lead.translation() * share;
+                RigidTransform3D::new(*lead.rotation(), way).unwrap_or(lead)
+            }
+            _ => lead,
+        };
+        let right = compose(pose, &lead);
+        self.lead = Some(lead);
         Some(compose(&right, &inverse(pose)))
+    }
+
+    /// Whether a received position is far from where the motion before it led.
+    fn jitters(&self) -> bool {
+        let scans = self.poses.iter().zip(self.poses.iter().skip(1));
+        let motions = scans.map(|((ta, a), (tb, b))| {
+            let motion = compose(&inverse(a), b);
+            (motion, (tb - ta) as f64 / 1.0e9)
+        });
+        let motions: Vec<_> = motions.collect();
+        motions.windows(2).any(|pair| {
+            let ((before, dt_before), (after, dt)) = (&pair[0], &pair[1]);
+            let expected = before.translation() * (dt / dt_before);
+            (after.translation() - expected).norm() > JITTER_M + MAX_ACCEL_MPS2 * dt * dt
+        })
     }
 
     /// The received poses, interpolated or continued to `time`.
@@ -222,6 +266,31 @@ mod tests {
                 assert!(way < 0.01, "{k} {way}");
             }
         }
+    }
+
+    #[test]
+    fn jittering_positions_are_not_magnified() {
+        let mut corrector = LatePoseCorrector::default();
+        corrector.learn(known(100.0), 50.0);
+        let (mut received_off, mut corrected_off) = (0.0, 0.0);
+        for k in 0..200 {
+            let t = 0.1 * k as f64;
+            // Up to 0.2 m, unrelated from scan to scan.
+            let noise = |salt: i64| 0.2 * (((k * 7919 + salt) % 101) as f64 / 50.0 - 1.0);
+            let shift = Vector3::new(noise(17), noise(61), 0.0);
+            let jitter = RigidTransform3D::new(Matrix3::identity(), shift).unwrap();
+            let received = compose(&jitter, &pose(t - 0.1));
+            let change = corrector.update(LIMITS, k * 100 * MS, &received);
+            if k > 30 {
+                let right = compose(&change.unwrap(), &received);
+                received_off += off(&received, &pose(t)).0.powi(2);
+                corrected_off += off(&right, &pose(t)).0.powi(2);
+            }
+        }
+        assert!(
+            corrected_off < received_off,
+            "{corrected_off} {received_off}"
+        );
     }
 
     #[test]

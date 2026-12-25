@@ -189,6 +189,13 @@ FAULTS = {
 }
 
 
+def matches(distances):
+    """Pairs (row, column) at most 1 m apart. All pairs further apart cost the
+    same: their distances would otherwise shift the pairs next to them."""
+    pairs = zip(*linear_sum_assignment(np.where(distances <= 1, distances, 1e3)))
+    return [(i, j) for i, j in pairs if distances[i, j] <= 1]
+
+
 def execute(binary, directory, name, scans, flags):
     """Per scan (None without output): health, F1, {person: track id}."""
     run = Run(directory)
@@ -204,14 +211,15 @@ def execute(binary, directory, name, scans, flags):
     result = [None] * len(run.scans)
     for f in frames:
         k = index[f["timestamp_ns"]]
-        inverse = np.linalg.inv(run.pose[k])
+        correction = np.array(f.get("pose_correction") or np.eye(4)).reshape(4, 4)
+        inverse = np.linalg.inv(correction @ run.pose[k])
         tracks = [t for t in f["tracks"] if t["lifecycle"] == "confirmed" and not t["prediction_only"]]
         people, owner = run.truth[k], {}
         if tracks and people:
             p = np.array([(inverse @ np.array([*t["position"], 1.0]))[:2] for t in tracks])
             d = np.linalg.norm(p[:, None] - np.array(list(people.values()))[None], axis=2)
             ids = list(people)
-            owner = {ids[j]: tracks[i]["track_id"] for i, j in zip(*linear_sum_assignment(np.minimum(d, 1e3))) if d[i, j] <= 1}
+            owner = {ids[j]: tracks[i]["track_id"] for i, j in matches(d)}
         result[k] = (f["health"], 2 * len(owner) / max(len(tracks) + len(people), 1), owner)
     return result
 
