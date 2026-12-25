@@ -173,7 +173,9 @@ pub struct Cartesian3DTrackerConfig {
     /// `lost_to_delete_ns`: the sensor was blind, the objects did not leave.
     /// For the first detections after it, `max_association_distance_m` is
     /// larger by 0.5 m per second of this time: objects have turned and
-    /// stopped meanwhile. 0 counts all time and widens nothing.
+    /// stopped meanwhile. For classes with an association distance of their
+    /// own ([`ClassMotion`]) it is longer still along the track's course. 0
+    /// counts all time and widens nothing.
     pub outage_hold_ns: i64,
     /// Upper bound on a track's horizontal speed (m/s). A track whose
     /// estimate exceeds it (usually after a wrong association) gets its
@@ -363,6 +365,44 @@ const OUTAGE_MIN_NS: i64 = 500_000_000;
 /// after an outage (m per second of it). All tracks compete for the detections
 /// then, so this mixes up fewer of them than it would for a single lost track.
 const OUTAGE_WIDENING_MPS: f64 = 0.5;
+
+/// Vehicles brake and accelerate meanwhile. Along its course, a track of a
+/// class with an association distance of its own may be further off by this
+/// share of the way it would have gone while nothing was seen.
+const OUTAGE_COURSE_SHARE: f64 = 0.6;
+
+/// Slower tracks (m/s) have no reliable course.
+const MIN_COURSE_MPS: f64 = 1.0;
+
+/// How a track's horizontal distance to a detection is measured.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reach {
+    /// Unit vector of the course, and by how much distances along it are
+    /// divided.
+    course: Option<([f64; 2], f64)>,
+}
+
+impl Reach {
+    /// `gate`: the association distance (m) across the course.
+    fn along_course(state: &SVector<f64, 6>, blind_s: f64, gate: f64) -> Self {
+        let speed = state[3].hypot(state[4]);
+        if speed <= MIN_COURSE_MPS || blind_s <= 0.0 {
+            return Self::default();
+        }
+        let stretch = 1.0 + OUTAGE_COURSE_SHARE * speed * blind_s / gate;
+        Self {
+            course: Some(([state[3] / speed, state[4] / speed], stretch)),
+        }
+    }
+
+    fn distance(&self, state: &SVector<f64, 6>, position: &Vector3<f64>) -> f64 {
+        let (dx, dy) = (position.x - state[0], position.y - state[1]);
+        match self.course {
+            None => dx.hypot(dy),
+            Some(([ux, uy], stretch)) => ((dx * ux + dy * uy) / stretch).hypot(dx * uy - dy * ux),
+        }
+    }
+}
 
 impl Default for Cartesian3DTrackerConfig {
     fn default() -> Self {
@@ -1155,6 +1195,7 @@ impl Cartesian3DTracker {
         let widening = OUTAGE_WIDENING_MPS * outage_ns as f64 * 1.0e-9;
         let mut costs = vec![vec![f64::INFINITY; n_observations]; n_tracks];
         let mut nis = vec![vec![f64::NAN; n_observations]; n_tracks];
+        let mut reaches = vec![Reach::default(); n_tracks];
         for (i, track) in self.tracks.iter().enumerate() {
             let max_distance = self
                 .config
@@ -1166,6 +1207,20 @@ impl Cartesian3DTracker {
             } else {
                 0.0
             };
+            if let Some(gate) = self.own_association_distance(track) {
+                let blind_ns = if widening > 0.0 {
+                    outage_ns
+                } else if track.hidden {
+                    track.hidden_ns
+                } else {
+                    0
+                };
+                reaches[i] = Reach::along_course(
+                    track.filter.state(),
+                    blind_ns as f64 * 1.0e-9,
+                    gate + widening + hidden_widening,
+                );
+            }
             for (j, observation) in batch.observations.iter().enumerate() {
                 if !classes_compatible(track.class_label, observation.class_label) {
                     continue;
@@ -1207,9 +1262,8 @@ impl Cartesian3DTracker {
                 .and_then(|cost| match max_distance {
                     None => Some(cost),
                     Some(max) => {
-                        let predicted = track.filter.state();
-                        let distance = (observation.position.x - predicted[0])
-                            .hypot(observation.position.y - predicted[1]);
+                        let distance =
+                            reaches[i].distance(track.filter.state(), &observation.position);
                         // Scaled, so that such a track does not outbid the
                         // ones in view for their detections.
                         let distance = if hidden_widening > 0.0 {
@@ -1294,7 +1348,7 @@ impl Cartesian3DTracker {
 
         let mut leftover_observations = assignment.unmatched_columns.clone();
         let mut unmatched_rows = assignment.unmatched_rows.clone();
-        let change_probabilities = self.change_probabilities(batch, &assignment.pairs);
+        let change_probabilities = self.change_probabilities(batch, &assignment.pairs, &reaches);
         let mut nis_sum = 0.0;
         let mut nis_count = 0usize;
         let mut speed_clamped = Vec::new();
@@ -1517,24 +1571,34 @@ impl Cartesian3DTracker {
         Ok((self.snapshots(), report))
     }
 
+    /// The association distance (m) set for the track's class itself.
+    fn own_association_distance(&self, track: &Track3D) -> Option<f64> {
+        self.config
+            .class_motion
+            .get(&track.class_label?)?
+            .max_association_distance_m
+    }
+
     /// For each assigned pair, the probability that the update moves the track
     /// to another person. Call before the tracks are updated.
     fn change_probabilities(
         &self,
         batch: &ObservationBatch3D,
         pairs: &[(usize, usize)],
+        reaches: &[Reach],
     ) -> Vec<f64> {
         let distances: Vec<Vec<f64>> = self
             .tracks
             .iter()
-            .map(|track| {
+            .zip(reaches)
+            .map(|(track, reach)| {
                 let predicted = track.filter.state();
                 batch
                     .observations
                     .iter()
                     .map(|o| {
                         if classes_compatible(track.class_label, o.class_label) {
-                            (o.position.x - predicted[0]).hypot(o.position.y - predicted[1])
+                            reach.distance(predicted, &o.position)
                         } else {
                             f64::INFINITY
                         }
@@ -1558,13 +1622,7 @@ impl Cartesian3DTracker {
         let scales: Vec<f64> = self
             .tracks
             .iter()
-            .map(|track| {
-                track
-                    .class_label
-                    .and_then(|class| self.config.class_motion.get(&class))
-                    .and_then(|own| own.max_association_distance_m)
-                    .unwrap_or(1.0)
-            })
+            .map(|track| self.own_association_distance(track).unwrap_or(1.0))
             .collect();
         pair_change_probabilities(&distances, pairs, &coast_s, &scales)
     }
@@ -2835,6 +2893,45 @@ mod tests {
         assert!(!id_survives_a_move(HOLD, 2.2, false));
         assert!(!id_survives_a_move(0, 1.8, false), "turned off");
         assert!(!id_survives_a_move(HOLD, 1.8, true), "no outage");
+    }
+
+    #[test]
+    fn a_car_may_have_braked_during_an_outage_but_not_moved_sideways() {
+        // Whether a car at 10 m/s keeps the id when it is seen again this far
+        // from where it would have been, 2 s after the last detection.
+        let survives = |along: f64, across: f64, own_distance: bool| {
+            let mut config = people_config(None);
+            config.max_association_distance_m = Some(2.0);
+            config.outage_hold_ns = 3_000_000_000;
+            config.max_speed_mps = None;
+            config.initial_velocity_variance = 100.0;
+            config.accel_spectral_density = 10.0;
+            if own_distance {
+                let own = ClassMotion {
+                    max_association_distance_m: Some(2.0),
+                    ..ClassMotion::default()
+                };
+                config.class_motion.insert(ClassLabel::new(7), own);
+            }
+            let mut tracker = Cartesian3DTracker::new(config).unwrap();
+            for k in (0..=20_i64).chain([40]) {
+                let (dx, dy) = if k == 40 { (along, across) } else { (0.0, 0.0) };
+                let mut car = small(k as f64 + dx, dy);
+                car.class_label = Some(ClassLabel::new(7));
+                tracker
+                    .process_batch(&batch(1, k as u64, k * 100_000_000, vec![car]))
+                    .unwrap();
+            }
+            tracker
+                .snapshots()
+                .iter()
+                .any(|s| s.track_id == TrackId::new(1) && s.updated_in_last_batch)
+        };
+        assert!(survives(-10.0, 0.0, true));
+        assert!(survives(10.0, 0.0, true));
+        assert!(!survives(-18.0, 0.0, true));
+        assert!(!survives(0.0, 4.0, true));
+        assert!(!survives(-10.0, 0.0, false), "people");
     }
 
     #[test]
