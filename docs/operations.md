@@ -440,6 +440,35 @@ probability. In sparse scenes it is too high (5 % predicted, 2 % changed).
 Smoothed frames carry the value of the original frame; refined frames
 (`--fgo-lag`) carry none.
 
+**After an outage or a blind side.** Tracks that were not seen for seconds
+[keep their id](#outages) more often now, and sometimes continue on somebody else. The
+probability says so. For the first update afterwards, on the eight CODa windows with
+ten start times each (the person now against the one before the blind time):
+
+| not seen | predicted / changed | above 0.1: share of updates | of changes | of them really changed |
+| --- | --- | --- | --- | --- |
+| everything, 1 s | 8 % / 9 % | 19 % | 54 % | 24 % |
+| everything, 2 s | 18 % / 17 % | 49 % | 81 % | 28 % |
+| everything, 4 s | 35 % / 32 % | 80 % | 91 % | 37 % |
+| half of the view, 1 s | 7 % / 9 % | 18 % | 43 % | 21 % |
+| half of the view, 2 s | 18 % / 18 % | 48 % | 74 % | 27 % |
+| half of the view, 4 s | 36 % / 32 % | 81 % | 90 % | 36 % |
+| a quarter, 1 s | 8 % / 11 % | 22 % | 45 % | 22 % |
+| a quarter, 2 s | 19 % / 22 % | 51 % | 76 % | 32 % |
+| a quarter, 4 s | 36 % / 38 % | 79 % | 90 % | 43 % |
+
+- After 4 s high values are too high (above 0.5: 76 % predicted, 54 % changed) and low
+  ones too low (below 0.1: 7 % predicted, 15 % changed). Counting the
+  distance less after a long time was tried and left out: for people the difference was
+  within chance or worse, and after 4 s it marked 99 % of the updates.
+- A single value is a mean over scenes: the crowded windows change more often than
+  predicted, the sparse ones less (2 s, 9 % predicted, none changed in the sparsest).
+- After one second without doubt the value falls back. To act on it, look at it in the first
+  scan in which the track is updated again, or keep the highest one.
+- For vehicles it is far too high after an outage: on Argoverse 2 (cars and people) 40 % predicted and 5.5 %
+  changed after 2 s, 59 and 13 % after 4 s. Cars move further from their prediction
+  without being anybody else. Do not read it as a probability there.
+
 ### Is the covariance right?
 
 A covariance is only useful if it matches the actual errors. The normalized
