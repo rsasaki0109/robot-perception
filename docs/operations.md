@@ -99,11 +99,11 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 
 | fault | found before / now (of 8) | delay (scans) | tracking (F1) during the fault | people who keep their id |
 | --- | --- | --- | --- | --- |
-| all scans lost | 8 / 8 | first scan afterwards | -0.90 | 88 % (before: 0 %) |
+| all scans lost | 8 / 8 | first scan afterwards | -0.90 | 95 % (before: 0 %) |
 | half the scans lost | 0 / 8 | 4 | -0.36 | 100 % |
-| no detections | 8 / 8 | 2 | -0.90 | 88 % (before: 0 %) |
+| no detections | 8 / 8 | 2 | -0.90 | 95 % (before: 0 %) |
 | half the detections lost | 0 / 8 | 5 | -0.33 | 97 % |
-| one side blind | 0 / 8 | 4 | -0.31 | 59 % |
+| one side blind | 0 / 8 | 4 | -0.31 | 97 % (before: 59 %) |
 | position noise 0.5 m | 0 / 8 | 9 | -0.10 | 26 % |
 | 30 false detections per scan | 0 / 8 | 6 | -0.11 | 99 % |
 | frozen detections | 0 / 8 | 1 | -0.42 | 14 % |
@@ -111,7 +111,7 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 | ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 100 / 97 / 99 % (before: 35 / 1 / 27 %) |
 | ego pose 3 m off for 2 s, then corrected | - / 8 | 0 | 0 (before: -0.03) | 98 % (before: 8 %) |
 | ego pose jitters by 0.1 m / 0.3 m | - / 0 and 8 | 2 | 0 / -0.01 | 100 / 83 % (before: 100 / 87 %) |
-| no ego pose | 8 / 8 | first scan afterwards | -0.90 | 88 % (before: 0 %) |
+| no ego pose | 8 / 8 | first scan afterwards | -0.90 | 95 % (before: 0 %) |
 | clock back 1 h | 8 / 8 | 0 | -0.05 | 0 % |
 | one stamp 60 s ahead | 8 / 8 | 0 | -0.05, only that scan (before: -0.09) | 100 % (before: 0 %) |
 | scans 1 s late | 8 / 8 | 0 | 0 | 100 % |
@@ -149,7 +149,7 @@ keep their id:
 
 | fault | none of them | `--reacquire` | `--smooth-lag 5` | `--fgo-lag 10` | together |
 | --- | --- | --- | --- | --- | --- |
-| all scans lost | 88 % | 93 % | 88 % | 94 % | 93 % |
+| all scans lost (before the [wider association](#outages)) | 88 % | 93 % | 88 % | 94 % | 93 % |
 | half the detections lost | 97 % | 97 % | 98 % | 91 % | 98 % |
 | position noise 0.5 m | 26 % | 30 % | 26 % | 52 % | 28 % |
 | 30 false detections per scan | 99 % | 96 % | 99 % | 98 % | 96 % |
@@ -169,7 +169,7 @@ within a scan or two. People who keep their id:
 
 | fault | no correction | correction, before | correction, now |
 | --- | --- | --- | --- |
-| all scans lost | 88 % | 85 % | 85 % |
+| all scans lost (before the [wider association](#outages)) | 88 % | 85 % | 85 % |
 | position noise 0.5 m | 26 % | 15 % | 24 % |
 | frozen detections | 14 % | 11 % | 12 % |
 | frozen ego pose | 82 % | 100 % | 100 % |
@@ -285,7 +285,8 @@ of the blind part in 90 % of the frames, and always within 45.
   GrandTour is not an independent test of it.
 - That is about 2.5 minutes of recordings. A group of three that walks behind a
   wall together looks the same as a covered LiDAR; `--health-blind-sector-tracks`
-  raises the number of people needed (0 disables).
+  raises the number of people needed (0 disables). Tracks there are
+  [kept longer](#one-side-blind).
 - If the caller gives neither ego poses nor `sensor_pose`, a moving LiDAR's
   position is unknown and the directions mean nothing. The ROS 2 node sends the
   pose unless the detections already arrive in the `tracking_frame`.
@@ -779,6 +780,38 @@ Before this change `id_change_probability` reached 0.1 within the first second
 for every wrong id after an outage of 2 s or more, but also for 56-93 % of the
 right ones: after an outage it says "check", not
 "wrong". Where a wrong id is worse than a new one, lower `--outage-hold-ms`.
+
+### One side blind
+
+When only a part of the view is covered, the people in the rest are still
+detected, so it is no outage, and those behind the cover used to be deleted
+after 2 s. Now the tracks in a direction that `blind_sector` has found blind are
+treated as in an outage: up to 3 s without a detection do not count, and for the
+first detections after it they may be further from their prediction by 0.5 m per
+second. In between they do not take the detections of tracks in view.
+Same id / someone else's, 1 s after the blind time, half or a quarter of the
+view blind:
+
+| | half, 2 s | half, 4 s | quarter, 2 s |
+| --- | --- | --- | --- |
+| CODa, people, before | 56 / 3 % | 54 / 3 % | 73 / 3 % |
+| now | 94 / 7 % | 86 / 10 % | 95 / 7 % |
+| Argoverse 2, moving cars, before | 50 / 0 % | 42 / 0 % | 79 / 0 % |
+| now | 86 / 0 % | 62 / 1 % | 86 / 0 % |
+| Argoverse 2, parked cars, before | 53 / 0 % | 49 / 0 % | 79 / 0 % |
+| now | 93 / 1 % | 83 / 2 % | 86 / 0 % |
+| Argoverse 2, people, before | 55 / 3 % | 59 / 2 % | 73 / 3 % |
+| now | 92 / 7 % | 84 / 5 % | 83 / 5 % |
+
+- All people in view count, also those in the part that is not blind. The windows and
+  start times are those of the table above; nothing was tuned for this.
+- With a quarter blind for 4 s little changes on Argoverse 2 (72 to 77 % before, 74 to 80 % now).
+- It needs what `blind_sector` needs: the LiDAR's pose, and at least three
+  reliably seen tracks lost in the direction. `--outage-hold-ms 0` or
+  `--health-blind-sector-tracks 0` turn it off.
+- Without a blind direction nothing changes: of 8 CODa windows, 40 Argoverse 2
+  and 98 CrowdBot recordings, 143 give the same output to the byte. In the other
+  three `blind_sector` was reported, for 29 frames in total.
 
 ### Ego-pose jumps
 

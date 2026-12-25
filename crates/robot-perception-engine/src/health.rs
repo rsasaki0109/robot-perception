@@ -573,6 +573,8 @@ struct SectorMonitor {
     /// Per track: moving share of the scans with a detection, as of its last
     /// detection, and the scans missed since.
     seen: BTreeMap<u64, (f64, i32)>,
+    /// Middles of the directions that are blind now (degrees).
+    blind: Vec<f64>,
 }
 
 impl SectorMonitor {
@@ -592,13 +594,13 @@ impl SectorMonitor {
     /// The middle of the blind directions, if any.
     fn update(&mut self, c: &HealthConfig, facts: &ScanFacts) -> Option<f64> {
         let lost = self.lost_bearings(&facts.sightings);
+        self.blind.clear();
         // Nothing detected at all is not about a direction (`all_tracks_missed`).
         if c.blind_sector_min_tracks == 0 || facts.detection_bearings.is_empty() {
             return None;
         }
         let now = facts.event_ns;
         let mut sum = (0.0, 0.0);
-        let mut blind = false;
         for (k, sector) in self.sectors.iter_mut().enumerate() {
             let center = k as f64 * 360.0 / Self::COUNT as f64;
             let count = |bearings: &[f64]| {
@@ -624,12 +626,17 @@ impl SectorMonitor {
                 sector.blind_ns = Some(now);
             }
             if sector.blind_ns.is_some_and(|t| now - t <= Self::HOLD_NS) {
-                blind = true;
+                self.blind.push(center);
                 sum.0 += center.to_radians().cos();
                 sum.1 += center.to_radians().sin();
             }
         }
-        blind.then(|| sum.1.atan2(sum.0).to_degrees().round())
+        (!self.blind.is_empty()).then(|| sum.1.atan2(sum.0).to_degrees().round())
+    }
+
+    fn is_blind(&self, bearing_deg: f64) -> bool {
+        let near = |center: &f64| wrap_deg(bearing_deg - center).abs() <= Self::HALF_WIDTH_DEG;
+        self.blind.iter().any(near)
     }
 
     /// Directions of the lost tracks that used to be detected reliably.
@@ -794,6 +801,11 @@ impl HealthMonitor {
     /// Whether the last scan showed that the corrected delay has ended.
     pub(crate) fn take_delay_refuted(&mut self) -> bool {
         std::mem::take(&mut self.delay_refuted)
+    }
+
+    /// Whether the last scan found this direction from the LiDAR blind.
+    pub(crate) fn is_blind(&self, bearing_deg: f64) -> bool {
+        self.sectors.is_blind(bearing_deg)
     }
 
     pub(crate) fn frame(&mut self, facts: ScanFacts) -> FrameHealth {

@@ -1262,6 +1262,11 @@ impl CameraAssistedLidarEngine {
             }
         }
 
+        let monitor = &self.health;
+        self.tracker.set_hidden(|track| {
+            known_pose && monitor.is_blind(bearing_deg(&lidar_pose, &track.position))
+        });
+
         // Attach shape metadata and confidence to updated/spawned tracks.
         for association in &report.associations {
             let Some(track_id) = association.track_id else {
