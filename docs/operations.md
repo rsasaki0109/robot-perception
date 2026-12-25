@@ -839,7 +839,9 @@ instead.
   `/diagnostics`), and `pose_correction` of the frame is the transform.
 - The tracks are then right in the map, but the pose that others get for the same
   time stamp is still the late one. To see the tracks from the robot, apply
-  `pose_correction` to that pose first.
+  `pose_correction` to that pose first: robot pose = `pose_correction` x pose as
+  given at the scan's time stamp. The ROS 2 node publishes it for every scan as
+  `tracks/pose_correction`; it does not change TF.
 - It cannot be combined with `--pose-correction`.
 
 CODa, the eight windows with labels, with the delay added to the poses. A window
