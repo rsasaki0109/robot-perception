@@ -41,11 +41,12 @@ jobs:
         run: cargo run -p robot-perception -- demo --out-dir demo-out
       - name: Script unit tests
         run: |
-          python3 -m pip install --quiet numpy pyyaml
+          python3 -m pip install --quiet numpy scipy pyyaml
           python3 -m unittest discover -s scripts/kitti -v
           python3 -m unittest discover -s scripts/coda -v
           python3 -m unittest discover -s scripts/crowdbot -v
           python3 -m unittest discover -s scripts/argoverse2 -v
+          python3 -m unittest discover -s scripts/eval -v
           python3 -m unittest discover -s scripts/ci -v
       - name: Run the camera+LiDAR demo
         run: cargo run -p robot-perception -- cam-demo --out-dir cam-demo-out

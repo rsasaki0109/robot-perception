@@ -97,23 +97,27 @@ windows (10 Hz), each fault lasting 2 s (pose jumps and the clock jump stay):
 
 | fault | found before / now (of 8) | delay (scans) | tracking (F1) during the fault | people who keep their id |
 | --- | --- | --- | --- | --- |
-| all scans lost | 8 / 8 | first scan afterwards | -0.87 | 86 % (before: 0 %) |
-| half the scans lost | 0 / 8 | 4 | -0.35 | 100 % |
-| no detections | 8 / 8 | 2 | -0.87 | 86 % (before: 0 %) |
-| half the detections lost | 0 / 8 | 5 | -0.31 | 94 % |
-| one side blind | 0 / 8 | 4 | -0.30 | 62 % |
-| position noise 0.5 m | 0 / 8 | 9 | -0.11 | 29 % |
-| 30 false detections per scan | 0 / 8 | 6 | -0.11 | 100 % |
-| frozen detections | 0 / 8 | 1 | -0.44 | 16 % |
-| frozen ego pose | 0 / 8 | 1 | 0 | 83 % (before: 6 %) |
-| ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 98 / 97 / 99 % (before: 35 / 1 / 27 %) |
+| all scans lost | 8 / 8 | first scan afterwards | -0.90 | 88 % (before: 0 %) |
+| half the scans lost | 0 / 8 | 4 | -0.36 | 100 % |
+| no detections | 8 / 8 | 2 | -0.90 | 88 % (before: 0 %) |
+| half the detections lost | 0 / 8 | 5 | -0.33 | 97 % |
+| one side blind | 0 / 8 | 4 | -0.31 | 59 % |
+| position noise 0.5 m | 0 / 8 | 9 | -0.10 | 26 % |
+| 30 false detections per scan | 0 / 8 | 6 | -0.11 | 99 % |
+| frozen detections | 0 / 8 | 1 | -0.42 | 14 % |
+| frozen ego pose | 0 / 8 | 1 | 0 | 82 % (before: 6 %) |
+| ego pose jumps 1 m / 3 m / 10 degrees | 0 / 8 | 0 | 0 (before: -0.02 to -0.03) | 100 / 97 / 99 % (before: 35 / 1 / 27 %) |
 | ego pose 3 m off for 2 s, then corrected | - / 8 | 0 | 0 (before: -0.03) | 98 % (before: 8 %) |
-| ego pose jitters by 0.1 m / 0.3 m | - / 0 and 8 | 2 | 0 / -0.01 | 100 / 88 % (before: 100 / 87 %) |
-| no ego pose | 8 / 8 | first scan afterwards | -0.87 | 86 % (before: 0 %) |
+| ego pose jitters by 0.1 m / 0.3 m | - / 0 and 8 | 2 | 0 / -0.01 | 100 / 83 % (before: 100 / 87 %) |
+| no ego pose | 8 / 8 | first scan afterwards | -0.90 | 88 % (before: 0 %) |
 | clock back 1 h | 8 / 8 | 0 | -0.05 | 0 % |
-| one stamp 60 s ahead | 8 / 8 | 0 | -0.04, only that scan (before: -0.09) | 100 % (before: 0 %) |
+| one stamp 60 s ahead | 8 / 8 | 0 | -0.05, only that scan (before: -0.09) | 100 % (before: 0 %) |
 | scans 1 s late | 8 / 8 | 0 | 0 | 100 % |
 | one invalid detection per scan | 8 / 8 | 0 | -0.02 (before: -0.87) | 100 % (before: 0 %) |
+
+The "before" values were scored with an earlier version of the script, which
+sometimes assigned people to the wrong tracks of a queue. Correcting it moved the
+other values by up to 3 points.
 
 "Now" is after adding the checks above; none of the 1285 undisturbed CODa
 frames and 201 GrandTour frames raises a fault. The thresholds were chosen on
@@ -134,6 +138,26 @@ What to take from it:
   relative to the robot, but wrong in the map.
 - When no scans arrive at all, only `--input-timeout-ms` (below) can tell while
   it lasts.
+
+**With other options.** The same faults with `--reacquire`, `--smooth-lag 5`,
+`--fgo-lag 10` and `--adaptive-noise` alone, and with all but `--fgo-lag` together with
+`--follow-pose-delay`: every configuration finds the same faults in the same
+windows, is `ok` in all undisturbed frames, and is back within a scan or two. People who
+keep their id:
+
+| fault | none of them | `--reacquire` | `--smooth-lag 5` | `--fgo-lag 10` | together |
+| --- | --- | --- | --- | --- | --- |
+| all scans lost | 88 % | 93 % | 88 % | 94 % | 93 % |
+| half the detections lost | 97 % | 97 % | 98 % | 91 % | 98 % |
+| position noise 0.5 m | 26 % | 30 % | 26 % | 52 % | 28 % |
+| 30 false detections per scan | 99 % | 96 % | 99 % | 98 % | 96 % |
+| ego pose jumps 3 m | 97 % | 97 % | 97 % | 96 % | 97 % |
+| ego pose jitters by 0.3 m | 83 % | 87 % | 83 % | 90 % | 87 % |
+
+`--adaptive-noise` differs from the first column by at most 3 points. The price
+of `--reacquire` is that slightly more people get the id of someone else (10 instead of
+9 % after a loss of all scans, 16 instead of 13 % with noise). What happens while late poses
+are corrected is described [below](#correcting-late-poses).
 
 ### How often does it report without a fault?
 
@@ -831,6 +855,9 @@ instead.
 - It starts once `pose_delay` is raised (more than `--health-max-pose-delay-ms`
   off, beyond two standard deviations), so not within the first 20 s or more. The
   applied delay changes by at most 100 ms per second, so that nothing jumps.
+- Positions that jitter from scan to scan (more than 5 cm beyond what the robot can
+  accelerate) are predicted with the way averaged over about 0.5 s; the turn is not
+  averaged.
 - It ends when the estimate falls below half the limit, or as soon as the newest
   windows (at most 10) say clearly that the tracks move more evenly without it:
   by 120 times what a detection costs anyway because of its scatter. The estimate
@@ -853,7 +880,7 @@ counts. In two of them no delay was found, and nothing was corrected:
 | --- | --- | --- | --- | --- |
 | 0 | 0.690 | 0.690 | 0.212 m | 0.212 m |
 | 100 ms | 0.623 | 0.664 | 0.268 m | 0.234 m |
-| 200 ms | 0.535 | 0.616 | 0.335 m | 0.272 m |
+| 200 ms | 0.535 | 0.615 | 0.335 m | 0.273 m |
 | -100 ms | 0.629 | 0.671 | 0.261 m | 0.229 m |
 
 CrowdBot has no labels, but the error of the poses is known, as the delay was
@@ -862,9 +889,9 @@ added. Ten recordings not used to choose the limits, over their whole length
 
 | delay added | heading error (RMS) as is | corrected | position error (RMS) as is | corrected |
 | --- | --- | --- | --- | --- |
-| 50 ms | 0.57 deg | 0.35 deg | 0.041 m | 0.033 m |
-| 100 ms | 1.13 deg | 0.43 deg | 0.075 m | 0.050 m |
-| 200 ms | 2.25 deg | 0.88 deg | 0.143 m | 0.084 m |
+| 50 ms | 0.57 deg | 0.35 deg | 0.041 m | 0.032 m |
+| 100 ms | 1.13 deg | 0.44 deg | 0.075 m | 0.047 m |
+| 200 ms | 2.25 deg | 0.88 deg | 0.143 m | 0.079 m |
 | -100 ms | 1.13 deg | 0.32 deg | 0.075 m | 0.033 m |
 
 What can go wrong:
@@ -880,7 +907,18 @@ What can go wrong:
 
   A first version of the rule asked whether the windows agree instead of how much
   they say, so it needed at least five of them: 0.56 and 1.11 degrees. The new one
-  gives up a delay that lasts slightly more often (0.46 against 0.44 degrees at 100 ms).
+  gives up a delay that lasts slightly more often (0.45 against 0.44 degrees at 100 ms).
+- **The poses jitter while a delay is corrected** (100 ms, six CODa windows, six start
+  times, 2 s): predicting from such positions magnifies the jitter. People who keep their id:
+
+  | jitter | not corrected | corrected | corrected without averaging the way |
+  | --- | --- | --- | --- |
+  | 0.2 m | 90 % | 83 % | 59 % |
+  | 0.3 m | 58 % | 49 % | 27 % |
+
+  With such poses it is better to leave the correction off.
+- **Other faults** at the same time (outages, missing or false detections, pose jumps, frozen
+  poses): tracking recovers as without a delay, and the correction goes on or resumes.
 - **Noisy poses without a delay** (1 degree, 2 cm at every scan): the correction
   was active 2 % of the time and did not make the poses worse.
 - **No delay**: it never started in the 98 CrowdBot recordings as recorded (216 min).
