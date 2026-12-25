@@ -575,7 +575,8 @@ pub fn run_stream<R: BufRead + Send + 'static>(
     // Lines are read on their own thread so a silent input can be noticed.
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in input.lines() {
+        // As bytes: a line that is not UTF-8 is skipped like any other bad one.
+        for line in input.split(b'\n') {
             if sender.send(line).is_err() {
                 break;
             }
@@ -613,10 +614,10 @@ pub fn run_stream<R: BufRead + Send + 'static>(
         let line = line?;
         number += 1;
         last_input = std::time::Instant::now();
-        if line.trim().is_empty() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let parsed = serde_json::from_str::<EngineInputRecord>(&line)
+        let parsed = serde_json::from_slice::<EngineInputRecord>(&line)
             .map_err(|error| error.to_string())
             .and_then(|record| record.into_batch().map_err(|error| error.to_string()));
         let (batch, arrival) = match parsed {
