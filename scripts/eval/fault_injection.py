@@ -73,7 +73,7 @@ def restamp(run, k, shift):
 def each_detection(change):
     def fault(run, scans):
         for k in scans:
-            for d in run.scans[k]["detections"]:
+            for d in [*run.scans[k]["detections"], *run.scans[k].get("landmarks", [])]:
                 d["position"] = [float(v) for v in change(run, d["position"])]
     return fault
 
@@ -89,7 +89,8 @@ def drop_scans(share):
 def keep_detections(keep):
     def fault(run, scans):
         for k in scans:
-            run.scans[k]["detections"] = [d for d in run.scans[k]["detections"] if keep(run, d["position"])]
+            for key in {"detections", "landmarks"} & run.scans[k].keys():
+                run.scans[k][key] = [d for d in run.scans[k][key] if keep(run, d["position"])]
     return fault
 
 
@@ -105,7 +106,8 @@ def clutter(count):
 
 def frozen_detections(run, scans):
     for k in scans:
-        run.scans[k]["detections"] = json.loads(json.dumps(run.scans[scans[0] - 1]["detections"]))
+        for key in {"detections", "landmarks"} & run.scans[k].keys():
+            run.scans[k][key] = json.loads(json.dumps(run.scans[scans[0] - 1].get(key, [])))
 
 
 def frozen_pose(run, scans):

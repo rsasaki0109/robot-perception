@@ -44,7 +44,7 @@ use crate::health::{
     FrameHealth, HealthConfig, HealthMonitor, ScanFacts, Sighting, RECENT_TRACK_NS,
 };
 use crate::input::{CameraBatch, EngineBatch, LidarBatch, LidarDetection};
-use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector};
+use crate::landmarks::{LandmarkConfig, LandmarkPoseCorrector, RepeatedLandmarks};
 use crate::late_pose::LatePoseCorrector;
 use crate::pose_delay::PoseDelay;
 use crate::pose_jump::{shift_output, PoseMonitor};
@@ -478,6 +478,7 @@ pub struct CameraAssistedLidarEngine {
     shown: std::collections::HashSet<u64>,
     buffer: AsyncReorderBuffer,
     pose_corrector: Option<LandmarkPoseCorrector>,
+    repeated_landmarks: RepeatedLandmarks,
     /// Follows the poses the detections are placed with (after correction).
     pose_monitor: PoseMonitor,
     late_poses: LatePoseCorrector,
@@ -533,6 +534,7 @@ impl CameraAssistedLidarEngine {
             shown: std::collections::HashSet::new(),
             buffer,
             pose_corrector,
+            repeated_landmarks: RepeatedLandmarks::default(),
             pose_monitor: PoseMonitor::default(),
             late_poses: LatePoseCorrector::default(),
             late_pose_shift: None,
@@ -635,6 +637,7 @@ impl CameraAssistedLidarEngine {
                 Some(LandmarkPoseCorrector::new(config).expect("validated at construction"));
         }
         self.pose_monitor = PoseMonitor::default();
+        self.repeated_landmarks = RepeatedLandmarks::default();
         self.late_poses = LatePoseCorrector::default();
         self.late_pose_shift = None;
         self.max_lead_ns = None;
@@ -985,9 +988,13 @@ impl CameraAssistedLidarEngine {
         let mut placed_with = raw_pose.clone();
         let (sensor_to_tracking, pose_correction) = match &mut self.pose_corrector {
             Some(corrector) => {
+                let hangs = self
+                    .repeated_landmarks
+                    .hang(&batch.landmarks, &sensor_to_tracking);
                 let landmarks: Vec<Vector3<f64>> = batch
                     .landmarks
                     .iter()
+                    .filter(|_| !hangs)
                     .map(|p| sensor_to_tracking.rotation() * p + sensor_to_tracking.translation())
                     .collect();
                 let (correction, _) = corrector.correct(batch.event_time, &landmarks);
@@ -1038,6 +1045,9 @@ impl CameraAssistedLidarEngine {
                 .filter(|jump| change.steady && self.jump_fits(jump, batch, &sensor_to_tracking));
             if let Some(jump) = jump {
                 self.move_tracks(&jump)?;
+                if let Some(corrector) = &mut self.pose_corrector {
+                    corrector.follow_jump(&jump, batch.event_time);
+                }
                 self.counters.pose_jumps += 1;
                 self.log.push(DiagnosticEvent {
                     arrival_time,
