@@ -60,6 +60,65 @@ def ns_to_stamp(ns):
     return Time(nanoseconds=ns).to_msg()
 
 
+class TrackObject:
+    """The message of one track. Building the nested messages costs far more
+    than filling them, so they are kept for the next scan."""
+
+    def __init__(self):
+        self.message = ObjectWithCovariance(detection_level=ObjectWithCovariance.OBJECT_TRACKED)
+        pose, twist = self.message.pose, self.message.twist
+        pose.covariance = twist.covariance = convert.COVARIANCE_36
+        self.linear = ((pose.pose.position, pose.covariance, "position", "position_covariance"),
+                       (twist.twist.linear, twist.covariance, "velocity", "velocity_covariance"))
+
+    def fill(self, header, track):
+        message = self.message
+        message.header = header
+        message.id = track["id"] % (1 << 31)  # also a Marker id (int32)
+        message.object_classified = track["classification"] != convert.CLASSIFICATION_UNKNOWN
+        message.classification = track["classification"]
+        for vector, covariance, value, block in self.linear:
+            vector.x, vector.y, vector.z = track[value]
+            covariance[0:3], covariance[6:9], covariance[12:15] = track[block]
+        return message
+
+
+class TrackMarkers:
+    """The markers of one track, kept for the next scan like `TrackObject`."""
+
+    def __init__(self):
+        def marker(ns, kind, scale, color):
+            out = Marker(ns=ns, type=kind, action=Marker.ADD)
+            out.pose.orientation.w = 1.0
+            out.scale.x, out.scale.y, out.scale.z = scale
+            out.color.r, out.color.g, out.color.b, out.color.a = color
+            return out
+
+        self.body = marker("position", Marker.CYLINDER, (0.5, 0.5, 1.7), (0.2, 0.6, 1.0, 0.6))
+        self.arrow = marker("velocity", Marker.ARROW, (0.08, 0.16, 0.2), (1.0, 0.5, 0.0, 1.0))
+        self.arrow.points = [Point(), Point()]
+        self.label = marker("label", Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.3), (1.0, 1.0, 1.0, 1.0))
+        # Horizontal 95 % position ellipse, flat on the ground.
+        self.disc = marker("covariance", Marker.CYLINDER, (0.0, 0.0, 0.02), (1.0, 1.0, 0.2, 0.35))
+        self.all = [self.body, self.arrow, self.label, self.disc]
+
+    def fill(self, header, track_id, track):
+        (x, y, z), (vx, vy, vz) = track["position"], track["velocity"]
+        for marker in self.all:
+            marker.header, marker.id = header, track_id
+        tail, tip = self.arrow.points
+        for point, height in ((self.body.pose.position, z), (self.label.pose.position, z + 1.1),
+                              (self.disc.pose.position, z - 0.85), (tail, z)):
+            point.x, point.y, point.z = x, y, height
+        tip.x, tip.y, tip.z = x + vx, y + vy, z + vz
+        self.label.text = convert.track_label(track_id, track["id_change_probability"])
+        major, minor, yaw = track["ellipse_95"]
+        turn, scale = self.disc.pose.orientation, self.disc.scale
+        turn.z, turn.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        scale.x, scale.y = max(2 * major, 0.01), max(2 * minor, 0.01)
+        return self.all
+
+
 class TrackerNode(Node):
     def __init__(self, **kwargs):
         super().__init__("robot_perception_node", **kwargs)
@@ -123,7 +182,9 @@ class TrackerNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.queue = deque()
-        self.create_timer(0.02, self.drain_queue)
+        # Runs only while an array waits.
+        self.queue_timer = self.create_timer(0.02, self.drain_queue)
+        self.queue_timer.cancel()
         self.tracks_pub = self.create_publisher(ObjectWithCovarianceArray, "tracks", 10)
         self.smoothed_pub = (self.create_publisher(ObjectWithCovarianceArray, "tracks/smoothed", 10)
                              if smooth_lag > 0 else None)
@@ -145,6 +206,7 @@ class TrackerNode(Node):
             engine_args += ["--emit-diagnostics"]
         self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
         self.sequence = 0
+        self.objects, self.markers = [], []  # reused for every scan
         self.last_marker_ids = set()
         self.last_markers_time = float("-inf")
         self.ids = convert.IdRemapper()
@@ -220,6 +282,8 @@ class TrackerNode(Node):
         waited = max(time.time() - info["received_timestamp"] * 1e-9, 0.0) if info["received_timestamp"] else 0.0
         self.queue.append((msg, time.monotonic() - waited))
         self.drain_queue()
+        if self.queue and self.queue_timer.is_canceled():
+            self.queue_timer.reset()
 
     def drain_queue(self):
         """Processes queued arrays in arrival order while their transform is
@@ -252,6 +316,7 @@ class TrackerNode(Node):
                 continue
             self.queue.popleft()
             self.on_detections(msg, received, *transform)
+        self.queue_timer.cancel()
 
     def lookup(self, msg):
         """(rotation, translation) from the array's frame to the tracking
@@ -286,7 +351,7 @@ class TrackerNode(Node):
                 continue
             center = detection.bbox.center.position
             covariance = convert.position_covariance(
-                best.pose.covariance if best is not None else [0.0] * 36,
+                best.pose.covariance.tolist() if best is not None else [0.0] * 36,
                 self.class_std.get(label, self.default_std))
             position = [center.x, center.y, center.z]
             if not convert.is_finite(position, covariance, score):
@@ -405,23 +470,14 @@ class TrackerNode(Node):
         return msg
 
     def tracks_message(self, frame):
+        """Valid until the next call: the objects in it are used again."""
+        tracks = frame["tracks"]
+        while len(self.objects) < len(tracks):
+            self.objects.append(TrackObject())
         array = ObjectWithCovarianceArray()
         array.header.stamp = ns_to_stamp(frame["timestamp_ns"])
         array.header.frame_id = self.tracking_frame
-        for track in frame["tracks"]:
-            obj = ObjectWithCovariance()
-            obj.header = array.header
-            obj.id = track["id"] % (1 << 31)  # also a Marker id (int32)
-            obj.detection_level = ObjectWithCovariance.OBJECT_TRACKED
-            obj.object_classified = track["classification"] != convert.CLASSIFICATION_UNKNOWN
-            obj.classification = track["classification"]
-            px, py, pz = track["position"]
-            vx, vy, vz = track["velocity"]
-            obj.pose.pose.position.x, obj.pose.pose.position.y, obj.pose.pose.position.z = px, py, pz
-            obj.pose.covariance = convert.covariance_36(track["position_covariance"])
-            obj.twist.twist.linear.x, obj.twist.twist.linear.y, obj.twist.twist.linear.z = vx, vy, vz
-            obj.twist.covariance = convert.covariance_36(track["velocity_covariance"])
-            array.objects.append(obj)
+        array.objects = [obj.fill(array.header, track) for obj, track in zip(self.objects, tracks)]
         return array
 
     def publish(self, frame):
@@ -436,50 +492,20 @@ class TrackerNode(Node):
             self.publish_markers(frame, array)
 
     def publish_markers(self, frame, array):
+        tracks = frame["tracks"]
+        while len(self.markers) < len(tracks):
+            self.markers.append(TrackMarkers())
         markers = MarkerArray()
         ids = set()
-        for obj, track in zip(array.objects, frame["tracks"]):
-            p, v = obj.pose.pose.position, obj.twist.twist.linear
+        for obj, own, track in zip(array.objects, self.markers, tracks):
             ids.add(obj.id)
-            markers.markers.extend(self.track_markers(array.header, obj.id, (p.x, p.y, p.z), (v.x, v.y, v.z),
-                                                      track["ellipse_95"], track["id_change_probability"]))
+            markers.markers += own.fill(array.header, obj.id, track)
         for stale in self.last_marker_ids - ids:
             for ns in ("position", "velocity", "label", "covariance"):
                 marker = Marker(header=array.header, ns=ns, id=stale, action=Marker.DELETE)
                 markers.markers.append(marker)
         self.last_marker_ids = ids
         self.markers_pub.publish(markers)
-
-    @staticmethod
-    def track_markers(header, track_id, position, velocity, ellipse=None, id_change_probability=None):
-        px, py, pz = position
-        body = Marker(header=header, ns="position", id=track_id, type=Marker.CYLINDER, action=Marker.ADD)
-        body.pose.position.x, body.pose.position.y, body.pose.position.z = px, py, pz
-        body.pose.orientation.w = 1.0
-        body.scale.x = body.scale.y = 0.5
-        body.scale.z = 1.7
-        body.color.r, body.color.g, body.color.b, body.color.a = 0.2, 0.6, 1.0, 0.6
-        arrow = Marker(header=header, ns="velocity", id=track_id, type=Marker.ARROW, action=Marker.ADD)
-        arrow.points = [Point(x=px, y=py, z=pz), Point(x=px + velocity[0], y=py + velocity[1], z=pz + velocity[2])]
-        arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.08, 0.16, 0.2
-        arrow.color.r, arrow.color.g, arrow.color.b, arrow.color.a = 1.0, 0.5, 0.0, 1.0
-        label = Marker(header=header, ns="label", id=track_id, type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
-        label.pose.position.x, label.pose.position.y, label.pose.position.z = px, py, pz + 1.1
-        label.pose.orientation.w = 1.0
-        label.scale.z = 0.3
-        label.color.r = label.color.g = label.color.b = label.color.a = 1.0
-        label.text = convert.track_label(track_id, id_change_probability)
-        markers = [body, arrow, label]
-        if ellipse is not None:
-            # Horizontal 95 % position ellipse, flat on the ground.
-            major, minor, yaw = ellipse
-            disc = Marker(header=header, ns="covariance", id=track_id, type=Marker.CYLINDER, action=Marker.ADD)
-            disc.pose.position.x, disc.pose.position.y, disc.pose.position.z = px, py, pz - 0.85
-            disc.pose.orientation.z, disc.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
-            disc.scale.x, disc.scale.y, disc.scale.z = max(2 * major, 0.01), max(2 * minor, 0.01), 0.02
-            disc.color.r, disc.color.g, disc.color.b, disc.color.a = 1.0, 1.0, 0.2, 0.35
-            markers.append(disc)
-        return markers
 
     def destroy_node(self):
         self.shutting_down = True
