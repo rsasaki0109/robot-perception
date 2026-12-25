@@ -5,6 +5,13 @@ name: Pages
 on:
   push:
     branches: [main]
+    paths:  # what the site is built from
+      - web/**
+      - crates/robot-perception-core/**
+      - crates/robot-perception-wasm/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/pages.yml
   workflow_dispatch:
 
 permissions:
@@ -14,7 +21,10 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # A run can wait more than an hour for a runner. Cancelling it at the next push
+  # kept the site from being updated at all on busy days; now only runs that
+  # wait behind it are replaced by newer ones.
+  cancel-in-progress: false
 
 jobs:
   build:
