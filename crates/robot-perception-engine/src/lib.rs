@@ -49,6 +49,7 @@ pub mod reorder;
 pub mod replay;
 pub mod setup;
 pub mod smoother;
+mod spread;
 
 pub use camera::{
     associate_camera, CameraAssociationConfig, CameraDetectionMatch, ClassEvidence,
@@ -83,3 +84,4 @@ pub use refusals::UnderstatedPositionStd;
 pub use reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig, ReorderCounters};
 pub use setup::EngineSetup;
 pub use smoother::FixedLagSmoother;
+pub use spread::OverstatedPositionStd;

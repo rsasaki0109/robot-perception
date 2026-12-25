@@ -251,6 +251,10 @@ struct TrackerArgs {
     /// class; 1 disables. Default 0.002.
     #[arg(long)]
     health_max_refused_share: Option<f64>,
+    /// Health: `position_std_too_large` when a class claims more than this many
+    /// times the position error found over 5 minutes; 0 disables. Default 4.
+    #[arg(long)]
+    health_max_position_std_ratio: Option<f64>,
     /// Health: `unmatched_detections` when more than this share of the
     /// detections (0-1, over 5 scans, and 2 detections more) belongs to no
     /// established track for 7 scans in a row; 1 disables. Default 0.15.
@@ -338,6 +342,7 @@ impl TrackerArgs {
             health_heading_errors: self.health_heading_errors,
             health_max_pose_delay_ms: self.health_max_pose_delay_ms,
             health_max_refused_share: self.health_max_refused_share,
+            health_max_position_std_ratio: self.health_max_position_std_ratio,
             health_max_unmatched_share: self.health_max_unmatched_share,
             health_max_nis: self.health_max_nis,
             adaptive_noise: self.adaptive_noise,

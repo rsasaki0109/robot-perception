@@ -24,6 +24,7 @@
 //! | `heading_error` | degraded | the ego heading was off, and the tracks were turned with it ([`crate::EngineConfig::follow_heading_errors`]), at least `heading_errors_per_minute` times within the last minute (localization that is slow or late, wrong time stamps) |
 //! | `pose_delay` | degraded | the ego poses are later or earlier than the scans by more than `max_pose_delay_ms` (wrong time stamps, latency that is not accounted for), judged by which delay lets the tracks move most evenly |
 //! | `position_std_too_small` | degraded | for a class, more than `max_refused_share` of the detections within 5 minutes were refused by the association gate although a track of the class right next to them got nothing: they scatter more than their covariance says, and the objects change their ids ([`FrameHealth::understated_position_std`] names the class and the standard deviation it needs) |
+//! | `position_std_too_large` | degraded | for a class, the detections claim a position standard deviation more than `max_position_std_ratio` times what their spread around an even motion, and 0.15 m for errors that do not show in it, account for: objects next to each other are mixed up and the reported covariance is far too large ([`FrameHealth::overstated_position_std`] names the class and a standard deviation that is enough) |
 //! | `filter_inconsistent` | degraded | moving average of the scans' mean NIS above `max_nis_average`: the measurement or motion noise is larger than configured, so the reported covariance is too small |
 //! | `detections_rejected` | degraded | single detections were invalid and left out; the rest of the batch was used |
 //! | `batch_rejected` | degraded | a batch was invalid (non-finite values, bad covariance, ...) and skipped |
@@ -45,6 +46,7 @@ use crate::error::{EngineError, EngineResult};
 use crate::pose_delay::PoseDelayMonitor;
 use crate::pose_jump::{PoseLimits, PoseMonitor};
 use crate::refusals::{ClassAssociations, RefusalMonitor, UnderstatedPositionStd};
+use crate::spread::{OverstatedPositionStd, SpreadMonitor, TakenDetection};
 
 /// Thresholds of [`FrameHealth`]'s faults. See the module documentation.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +92,9 @@ pub struct HealthConfig {
     /// `position_std_too_small` when more than this share of a class'
     /// detections is refused next to a free track of the class; 1 disables.
     pub max_refused_share: f64,
+    /// `position_std_too_large` when a class claims more than this many times
+    /// the position error found; 0 disables.
+    pub max_position_std_ratio: f64,
     /// `repeated_detections` after this many identical scans in a row; 0
     /// disables (a noise-free simulation repeats itself legitimately).
     pub repeated_scans: u32,
@@ -124,6 +129,7 @@ impl Default for HealthConfig {
             heading_errors_per_minute: 3,
             max_pose_delay_ms: 50.0,
             max_refused_share: 0.002,
+            max_position_std_ratio: 4.0,
             repeated_scans: 3,
             max_period_ratio: 1.5,
             pose_jump_m: 0.5,
@@ -180,6 +186,11 @@ impl HealthConfig {
             return Err(EngineError::config(
                 "health: rate_window_scans and rate_min_samples must be > 0, \
                  min_hit_rate, max_unmatched_share and max_refused_share in [0, 1]",
+            ));
+        }
+        if !(self.max_position_std_ratio.is_finite() && self.max_position_std_ratio >= 0.0) {
+            return Err(EngineError::config(
+                "health: max_position_std_ratio must be finite and >= 0",
             ));
         }
         let positive = |v: f64| v.is_finite() && v > 0.0;
@@ -306,6 +317,10 @@ pub struct FrameHealth {
     /// (`position_std_too_small`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub understated_position_std: Vec<UnderstatedPositionStd>,
+    /// Classes whose detections scatter far less than their covariance says
+    /// (`position_std_too_large`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overstated_position_std: Vec<OverstatedPositionStd>,
     /// Mean NIS of this scan's updates.
     pub scan_nis: Option<f64>,
     /// Moving average of `scan_nis` over scans.
@@ -358,6 +373,8 @@ pub(crate) struct ScanFacts {
     pub tracked: Vec<(u64, Vector3<f64>)>,
     /// What the association did with the detections of each class.
     pub associations: BTreeMap<Option<u32>, ClassAssociations>,
+    /// The detections that tracks took, in the tracking frame.
+    pub taken: Vec<TakenDetection>,
     /// Turn of the tracks with an error of the ego heading (degrees).
     pub heading_shift_deg: Option<f64>,
     pub corrected_delay_ms: Option<f64>,
@@ -384,6 +401,7 @@ pub(crate) struct HealthMonitor {
     /// The delay that the engine corrects has ended.
     delay_refuted: bool,
     refusals: RefusalMonitor,
+    spread: SpreadMonitor,
 }
 
 /// A track counts for `tracks_missed` while its last detection is at most
@@ -743,6 +761,7 @@ impl HealthMonitor {
             delay: PoseDelayMonitor::default(),
             delay_refuted: false,
             refusals: RefusalMonitor::default(),
+            spread: SpreadMonitor::default(),
         }
     }
 
@@ -769,6 +788,7 @@ impl HealthMonitor {
         self.heading = HeadingMonitor::default();
         self.delay = PoseDelayMonitor::default();
         self.refusals = RefusalMonitor::default();
+        self.spread = SpreadMonitor::default();
     }
 
     /// Whether the last scan showed that the corrected delay has ended.
@@ -843,6 +863,12 @@ impl HealthMonitor {
             },
             c.max_refused_share,
         );
+        if pose_jumped {
+            self.spread.interrupt();
+        }
+        let overstated_position_std =
+            self.spread
+                .update(facts.event_ns, &facts.taken, c.max_position_std_ratio);
 
         let mut faults: Vec<(&'static str, HealthStatus)> = Vec::new();
         if let Some(gap) = scan_gap_ns {
@@ -885,6 +911,10 @@ impl HealthMonitor {
             (
                 !understated_position_std.is_empty(),
                 "position_std_too_small",
+            ),
+            (
+                !overstated_position_std.is_empty(),
+                "position_std_too_large",
             ),
         ] {
             if raised {
@@ -931,6 +961,7 @@ impl HealthMonitor {
             pose_delay_std_ms: delay.map(|d| d.std_ms),
             pose_delay_corrected_ms: facts.corrected_delay_ms,
             understated_position_std,
+            overstated_position_std,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
             noise_scale: facts.noise_scale,
@@ -960,6 +991,7 @@ mod tests {
             pose: None,
             tracked: Vec::new(),
             associations: BTreeMap::new(),
+            taken: Vec::new(),
             heading_shift_deg: None,
             corrected_delay_ms: None,
             scan_nis: Some(3.0),

@@ -50,6 +50,7 @@ use crate::pose_delay::PoseDelay;
 use crate::pose_jump::{shift_output, PoseMonitor};
 use crate::refusals::{needed_std_m, ClassAssociations};
 use crate::reorder::{AsyncReorderBuffer, IngestOutcome, ReorderConfig};
+use crate::spread::TakenDetection;
 
 /// How close to a track a refused detection must be to count as the track's,
 /// when the tracker has no `max_association_distance_m` (m).
@@ -1214,6 +1215,20 @@ impl CameraAssistedLidarEngine {
                 let tracked = report.associations.iter();
                 tracked
                     .filter_map(|a| Some((a.track_id?.value(), position(a))))
+                    .collect()
+            },
+            taken: {
+                let taken = report.associations.iter();
+                taken
+                    .filter_map(|a| {
+                        let observation = &core_batch.observations[a.observation_index];
+                        Some(TakenDetection {
+                            track_id: a.track_id?.value(),
+                            class_label: observation.class_label.map(ClassLabel::value),
+                            position: observation.position,
+                            covariance: observation.covariance,
+                        })
+                    })
                     .collect()
             },
             heading_shift_deg: heading_shift
