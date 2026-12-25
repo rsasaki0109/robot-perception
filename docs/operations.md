@@ -9,9 +9,9 @@ for that. Everything here applies to the 3D LiDAR pipeline
 
 | Concern | What happens |
 | --- | --- |
-| [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics` and skips scans rather than falling behind ([overload](#overload)). |
+| [Failure detection](#failure-detection) | Every LiDAR frame carries `health`: `ok` / `degraded` / `failed` and the fault codes behind it. Some faults name the remedy: how late the poses are, which position error to configure. `stream --input-timeout-ms` reports silent input. The ROS 2 node publishes `/diagnostics` and skips scans rather than falling behind ([overload](#overload)). |
 | [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `robot-perception calibrate` fits the covariance to labelled data. |
-| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and survive outages of up to 5 s with their ids. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
+| [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and mostly keep their ids through outages of up to 5 s. [Late poses](#late-poses) can be corrected. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
 ## Failure detection
 
