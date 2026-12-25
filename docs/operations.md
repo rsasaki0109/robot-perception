@@ -903,8 +903,8 @@ What can go wrong:
 
   | delay before | corrected for | heading error (RMS) | without the rule above: corrected for |
   | --- | --- | --- | --- |
-  | 100 ms | 12 % | 0.38 deg | 34 % |
-  | 200 ms | 9 % | 0.71 deg | 36 % |
+  | 100 ms | 13 % | 0.39 deg | 34 % |
+  | 200 ms | 9 % | 0.70 deg | 36 % |
 
   A first version of the rule asked whether the windows agree instead of how much
   they say, so it needed at least five of them: 0.56 and 1.11 degrees. The new one
