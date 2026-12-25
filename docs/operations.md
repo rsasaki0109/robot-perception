@@ -370,7 +370,7 @@ the two time stamps of the input).
 The node was made lighter again later, by using the message objects of the last
 scan again, writing out the matrix products and waking up only while detections
 wait. CPU time of the node's process in % of one core, with crowded CrowdBot
-recordings (about 30 detections and 35 published tracks per scan, 20 scans/s,
+recordings (about 30 detections and 43 published tracks per scan, 20 scans/s,
 old and new at the same time, two pieces of 50 to 60 s):
 
 | | before | now |
