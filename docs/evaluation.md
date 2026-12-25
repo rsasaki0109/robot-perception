@@ -707,6 +707,31 @@ or 0.3 m per m/s) did not help either, not even with the truth velocity
 (IDF1 0.765-0.768). Velocities with 0.3 m/s noise would gain about 0.01 of
 IDF1 at best here, so this was dropped without a held-out tracking run.
 
+**Distance (negative result).** People further away change their id more often. On the
+eight windows with real detections and the pedestrian settings, counting only changes that last
+(the same id for most of the following second), by the distance from the LiDAR:
+
+| | 0-5 m | 5-10 m | 10-15 m | above 15 m |
+| --- | --- | --- | --- | --- |
+| changes per minute of a tracked person | 1.1 | 2.3 | 3.2 | 3.8 |
+| gaps above 0.25 s in the detections, per minute | 4 | 16 | 24 | 32 |
+| gaps after which the id changed | 11 % | 11 % | 10 % | 9 % |
+
+The tracker bridges a gap equally well at every distance; there are eight times as many of them far away.
+That leaves little for settings that depend on the distance. Changes beyond 10 m (151 now) when one
+setting is changed for everybody, with the 95 % interval of the difference over the windows:
+
+| setting | changes beyond 10 m |
+| --- | --- |
+| association distance 0.7 / 0.85 / 1.2 / 1.5 m (now 1.0) | 170 (+2 to +36) / 160 (-4 to +26) / 146 (-22 to +8) / 150 (-19 to +12) |
+| lost tracks deleted after 1 / 3 / 4 s (now 2) | 178 (+9 to +47) / 150 (-6 to +5) / 149 (-6 to +4) |
+| acceleration density 0.25 / 1 (now 0.5) | 145 (-15 to +2) / 160 (-6 to +28) |
+| `--reacquire` | 152 (-6 to +7) |
+
+None is clearly better than the present one, so nothing was made to depend on the distance. Fewer changes
+far away need a detector with fewer gaps there. Eight windows, of which four crowded ones have most of the
+changes, cannot show differences of a few per cent.
+
 ### Labels and poses of the CODa windows
 
 `scripts/eval/label_consistency.py --coda-root CODa` on the eight windows
