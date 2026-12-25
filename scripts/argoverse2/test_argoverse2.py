@@ -108,10 +108,35 @@ class DetectorTest(unittest.TestCase):
         np.testing.assert_allclose(joined, lidar.to_detector(seen[1], *poses[1], *poses[1]), atol=1e-9)
         np.testing.assert_allclose(lidar.to_world(joined[0], *poses[1]), place, atol=1e-9)
 
+    def test_a_box_is_turned_with_the_vehicle(self):
+        turn = sim.rotation(np.cos(0.2), 0, 0, np.sin(0.2))  # the vehicle heads 0.4 rad from x
+        # 4 by 2 m, heading along the detector's y: straight ahead, at 5 m/s.
+        record = lidar.box_record(np.array([0, 0, 0, 4, 2, 1.5, np.pi / 2, 0, 5.0]), turn)
+        ahead = np.array([np.cos(0.4), np.sin(0.4)])
+        np.testing.assert_allclose(record["velocity"], 5 * ahead, atol=1e-3)
+        corners = np.array(record["shape"]["corners"]).reshape(8, 3)
+        np.testing.assert_allclose(sorted(np.abs(corners[:, :2] @ ahead)), [2.0] * 8, atol=2e-3)
+        np.testing.assert_allclose(sorted(corners[:, 2]), [-0.75] * 4 + [0.75] * 4, atol=1e-3)
+
     def test_the_detector_looks_ahead_along_y(self):
         still = (np.eye(3), np.zeros(3))
         ahead = lidar.to_detector(np.array([[11.35, 0.0, 1.51]]), *still, *still)
         np.testing.assert_allclose(ahead, [[0, 10, 0]], atol=1e-9)
+
+
+class ObjectsTest(unittest.TestCase):
+    def test_an_object_tracked_as_two_classes_and_its_id_changes(self):
+        def track(number, label, x, confidence):
+            return {"track_id": number, "class_label": label, "position": [x, 0, 0], "confidence": confidence}
+
+        objects = [[7, 1, 0.0, 0.0, 0, 0], [8, 2, 0.5, 0.0, 0, 0], [9, 0, 0.0, 0.0, 0, 0]]
+        last = {}
+        first = measure_tracking.objects_shown(objects, [track(1, 1, 0.1, 0.6), track(2, 5, 0.2, 0.5)], last)
+        self.assertEqual(first.tolist(), [2, 1, 1, 0])  # nobody is found by the tracks of vehicles
+        second = measure_tracking.objects_shown(objects, [track(1, 1, 0.1, 0.4), track(2, 5, 0.2, 0.5)], last)
+        self.assertEqual(second.tolist(), [2, 1, 1, 1])
+        third = measure_tracking.objects_shown(objects, [track(2, 5, 0.2, 0.5), track(3, 2, 0.6, 0.9)], last)
+        self.assertEqual(third.tolist(), [2, 2, 0, 0])
 
 
 class SettingsTest(unittest.TestCase):
