@@ -832,8 +832,9 @@ instead.
   off, beyond two standard deviations), so not within the first 20 s or more. The
   applied delay changes by at most 100 ms per second, so that nothing jumps.
 - It ends when the estimate falls below half the limit, or as soon as the newest
-  windows (at most 10) say that the tracks move more evenly without it. The
-  estimate then starts anew.
+  windows (at most 10) say clearly that the tracks move more evenly without it:
+  by 120 times what a detection costs anyway because of its scatter. The estimate
+  then starts anew.
 - `pose_delay` stays raised, as the poses are still late.
   `pose_delay_corrected_ms` is the delay corrected at this scan (also in
   `/diagnostics`), and `pose_correction` of the frame is the transform.
@@ -857,7 +858,7 @@ counts. In two of them no delay was found, and nothing was corrected:
 
 CrowdBot has no labels, but the error of the poses is known, as the delay was
 added. Ten recordings not used to choose the limits, over their whole length
-(corrected 60 % of the time at 50 ms, 77 % at the others):
+(corrected 61 % of the time at 50 ms, 77 % at the others):
 
 | delay added | heading error (RMS) as is | corrected | position error (RMS) as is | corrected |
 | --- | --- | --- | --- | --- |
@@ -868,10 +869,18 @@ added. Ten recordings not used to choose the limits, over their whole length
 
 What can go wrong:
 
-- **The delay ends while it is corrected** (100 ms, ending half way): the
-  correction went on for 14 % of the second half and made the heading worse there:
-  0.61 degrees (RMS) over that half instead of 0. Without the check of the newest windows
-  it was 36 % on the recordings used to choose the check, and 16 % with it.
+- **The delay ends while it is corrected**: the correction goes on for a while and
+  makes the heading worse meanwhile, instead of leaving it right. 20 recordings
+  not used to choose the rule, with a delay that ends half way; the second half:
+
+  | delay before | corrected for | heading error (RMS) | without the rule above: corrected for |
+  | --- | --- | --- | --- |
+  | 100 ms | 12 % | 0.38 deg | 34 % |
+  | 200 ms | 9 % | 0.71 deg | 36 % |
+
+  A first version of the rule asked whether the windows agree instead of how much
+  they say, so it needed at least five of them: 0.56 and 1.11 degrees. The new one
+  gives up a delay that lasts slightly more often (0.46 against 0.44 degrees at 100 ms).
 - **Noisy poses without a delay** (1 degree, 2 cm at every scan): the correction
   was active 2 % of the time and did not make the poses worse.
 - **No delay**: it never started in the 98 CrowdBot recordings as recorded (216 min).
