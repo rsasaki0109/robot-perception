@@ -1128,19 +1128,31 @@ mod operations {
         assert_ne!(ids(&frames[19]), ids(&frames[39]));
     }
 
-    /// The robot looks along +y while it drives, far from the origin; its
-    /// LiDAR goes blind on the left (-x).
-    #[test]
-    fn a_blind_side_is_reported_in_the_direction_seen_from_the_lidar() {
+    /// The robot looks along +y while it drives, far from the origin. Three
+    /// people stand on its left (-x) and one on its right; its LiDAR is blind
+    /// on the left while `blind`. Afterwards the three are 1.3 m further away.
+    fn blind_side_frames(
+        hold_ns: i64,
+        scans: i64,
+        blind: std::ops::Range<i64>,
+    ) -> Vec<LidarFrameOutput> {
         use robot_perception_engine::io::EngineInputRecord;
-        let mut engine = engine();
-        for k in 0..30i64 {
+        let mut config = EngineConfig {
+            mode: TrackingMode::LidarOnly,
+            ..EngineConfig::default()
+        };
+        config.tracker.outage_hold_ns = hold_ns;
+        config.tracker.max_association_distance_m = Some(1.0);
+        let mut engine =
+            CameraAssistedLidarEngine::new(config, projection_calibration(), None).unwrap();
+        for k in 0..scans {
             let y = 50.0 + 0.1 * k as f64;
-            let detections: Vec<_> = [(-5.0, -2.0), (-5.0, 1.0), (-5.0, 4.0), (5.0, 0.0)]
+            let left = if k < blind.start { -5.0 } else { -6.3 };
+            let detections: Vec<_> = [(left, 48.0), (left, 51.0), (left, 54.0), (5.0, 50.0)]
                 .iter()
-                .filter(|(px, _)| k < 15 || *px > 0.0)
+                .filter(|(px, _)| !blind.contains(&k) || *px > 0.0)
                 .map(|(px, py)| {
-                    serde_json::json!({"position": [20.0 + px, y + py, 0.0], "score": 0.9,
+                    serde_json::json!({"position": [20.0 + px, py, 0.0], "score": 0.9,
                         "covariance": [0.02, 0, 0, 0, 0.02, 0, 0, 0, 0.02]})
                 })
                 .collect();
@@ -1154,12 +1166,34 @@ mod operations {
             engine.ingest(batch, arrival);
             engine.poll(arrival).unwrap();
         }
-        let frames = engine.take_lidar_frames();
+        engine.flush().unwrap();
+        engine.take_lidar_frames()
+    }
+
+    #[test]
+    fn a_blind_side_is_reported_in_the_direction_seen_from_the_lidar() {
+        let frames = blind_side_frames(3_000_000_000, 30, 15..30);
         let blind = |k: usize| frames[k].health.as_ref().unwrap().blind_direction_deg;
         assert!((0..19).all(|k| blind(k).is_none()));
         let direction = blind(19).unwrap();
         assert!((direction - 90.0).abs() <= 25.0, "{direction}");
         assert!(blind(29).is_some());
+    }
+
+    #[test]
+    fn ids_survive_a_blind_side() {
+        // Blind for 2.5 s, longer than a lost track is kept.
+        let kept = |hold_ns: i64| {
+            let frames = blind_side_frames(hold_ns, 45, 15..40);
+            let seen = |k: usize| {
+                let tracks = frames[k].tracks.iter().filter(|t| !t.prediction_only);
+                tracks.map(|t| t.track_id).collect::<Vec<_>>()
+            };
+            assert_eq!(seen(14).len(), 4);
+            seen(14).iter().filter(|id| seen(44).contains(id)).count()
+        };
+        assert_eq!(kept(3_000_000_000), 4);
+        assert_eq!(kept(0), 1, "turned off");
     }
 
     /// A pose that jitters is always far from its extrapolation, but the

@@ -697,6 +697,12 @@ struct Track3D {
     identity_risk: IdentityRisk,
     /// The tracker's `blind_ns` at the most recent observation.
     blind_at_observation: i64,
+    /// The sensor cannot see where the track is
+    /// ([`Cartesian3DTracker::set_hidden`]).
+    hidden: bool,
+    /// How long (ns, up to `outage_hold_ns`) it has been like that since the
+    /// most recent observation.
+    hidden_ns: i64,
 }
 
 /// Whether a track of the observation's class (or one of unknown class) is
@@ -969,6 +975,21 @@ impl Cartesian3DTracker {
         }
     }
 
+    /// Says which tracks the sensor cannot see now, as part of its view is
+    /// covered; all others are in view. Until they are seen again or said to
+    /// be in view they are treated as in an outage
+    /// ([`Cartesian3DTrackerConfig::outage_hold_ns`]).
+    pub fn set_hidden(&mut self, hidden: impl Fn(&Track3DSnapshot) -> bool) {
+        let flags: Vec<bool> = self
+            .tracks
+            .iter()
+            .map(|t| hidden(&self.snapshot_of(t)))
+            .collect();
+        for (track, hidden) in self.tracks.iter_mut().zip(flags) {
+            track.hidden = hidden && !track.updated_this_batch;
+        }
+    }
+
     /// Moves every track by `transform` within the tracking frame: use it
     /// when the frame itself jumped (the ego pose was corrected at once), so
     /// that the tracks stay where they were relative to the sensor.
@@ -1139,6 +1160,11 @@ impl Cartesian3DTracker {
                 .motion_of(track.class_label)
                 .max_association_distance_m
                 .map(|max| max + widening);
+            let hidden_widening = if track.hidden && widening == 0.0 {
+                OUTAGE_WIDENING_MPS * track.hidden_ns as f64 * 1.0e-9
+            } else {
+                0.0
+            };
             for (j, observation) in batch.observations.iter().enumerate() {
                 if !classes_compatible(track.class_label, observation.class_label) {
                     continue;
@@ -1183,6 +1209,13 @@ impl Cartesian3DTracker {
                         let predicted = track.filter.state();
                         let distance = (observation.position.x - predicted[0])
                             .hypot(observation.position.y - predicted[1]);
+                        // Scaled, so that such a track does not outbid the
+                        // ones in view for their detections.
+                        let distance = if hidden_widening > 0.0 {
+                            distance * max / (max + hidden_widening)
+                        } else {
+                            distance
+                        };
                         (distance <= max).then_some(distance)
                     }
                 });
@@ -1812,6 +1845,8 @@ impl Cartesian3DTracker {
         track.last_observed_position = observation.position;
         track.updated_this_batch = true;
         track.blind_at_observation = self.blind_ns;
+        track.hidden = false;
+        track.hidden_ns = 0;
         record_sensor(
             &mut track.contributing_sensors,
             batch.sensor_id,
@@ -1882,6 +1917,8 @@ impl Cartesian3DTracker {
             last_observed_position: observation.position,
             identity_risk: IdentityRisk::default(),
             blind_at_observation: self.blind_ns,
+            hidden: false,
+            hidden_ns: 0,
         });
         Ok(id)
     }
@@ -1913,8 +1950,14 @@ impl Cartesian3DTracker {
 
         let common = self.config.common.clone();
         let blind_ns = self.blind_ns + self.outage_ns(timestamp);
+        let hold_ns = self.config.outage_hold_ns;
         self.tracks.retain_mut(|track| {
-            let blind = blind_ns - track.blind_at_observation;
+            if let (true, Some(last)) = (track.hidden, track.lifecycle.last_observation_timestamp())
+            {
+                let age = timestamp.as_nanos().saturating_sub(last.as_nanos());
+                track.hidden_ns = age.clamp(0, hold_ns);
+            }
+            let blind = (blind_ns - track.blind_at_observation).max(track.hidden_ns);
             !track.lifecycle.advance_blind(timestamp, blind, &common)
         });
 
@@ -2779,6 +2822,34 @@ mod tests {
         assert!(!id_survives_a_move(HOLD, 2.2, false));
         assert!(!id_survives_a_move(0, 1.8, false), "turned off");
         assert!(!id_survives_a_move(HOLD, 1.8, true), "no outage");
+    }
+
+    #[test]
+    fn a_hidden_track_does_not_take_the_detection_of_one_in_view() {
+        let mut config = people_config(None);
+        config.max_association_distance_m = Some(1.0);
+        config.outage_hold_ns = 3_000_000_000;
+        let mut tracker = Cartesian3DTracker::new(config).unwrap();
+        for k in 0..=30_i64 {
+            let mut seen = vec![small(2.0, 0.0)];
+            if k <= 10 {
+                seen.push(small(0.0, 0.0));
+            } else if k == 30 {
+                // The one in view moved by 0.4 m, 1.6 m from the hidden one.
+                seen = vec![small(1.6, 0.0)];
+            }
+            let batch = batch(1, k as u64, k * 100_000_000, seen);
+            tracker.process_batch(&batch).unwrap();
+            tracker.set_hidden(|track| track.position.x < 1.0);
+        }
+        let snapshots = tracker.snapshots();
+        let updated: Vec<_> = snapshots
+            .iter()
+            .filter(|s| s.updated_in_last_batch)
+            .map(|s| s.position.x > 1.0 && s.track_id == TrackId::new(1))
+            .collect();
+        assert_eq!(updated, vec![true]);
+        assert_eq!(snapshots.len(), 2, "the hidden one is still there");
     }
 
     #[test]
