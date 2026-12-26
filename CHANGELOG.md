@@ -16,7 +16,7 @@ detector to objects with a stable id, position, velocity and covariance.
 
 - `health` with every frame: stalled, missing, repeated or one-sided detections, jumps, freezes and
   delays of the ego pose, heading errors, and position errors configured too small or too large.
-- `detection_gaps`: how often the detector loses objects, by distance.
+- `detection_gaps`: how often the detector loses objects, by class and distance.
 - Ids survive outages of the sensor, a covered side of the LiDAR and jumps of the localization.
 - Covariance, 95 % ellipse and `id_change_probability` of every track; calibration against labelled data.
 - Correction of late poses, re-acquisition of lost tracks and adaptive noise (optional).

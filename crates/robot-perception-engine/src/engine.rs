@@ -1218,13 +1218,16 @@ impl CameraAssistedLidarEngine {
             pose: raw_pose,
             tracked: {
                 let to_sensor = lidar_pose.rotation().transpose();
-                let position = |a: &ObservationAssociation| {
-                    let seen = core_batch.observations[a.observation_index].position;
-                    to_sensor * (seen - lidar_pose.translation())
-                };
                 let tracked = report.associations.iter();
                 tracked
-                    .filter_map(|a| Some((a.track_id?.value(), position(a))))
+                    .filter_map(|a| {
+                        let observation = &core_batch.observations[a.observation_index];
+                        Some((
+                            a.track_id?.value(),
+                            observation.class_label.map(ClassLabel::value),
+                            to_sensor * (observation.position - lidar_pose.translation()),
+                        ))
+                    })
                     .collect()
             },
             taken: {

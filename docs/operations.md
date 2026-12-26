@@ -325,16 +325,16 @@ detectors always miss far objects.
 
 ```json
 "detection_gaps": [
-  {"from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.6, "tracked_minutes": 1.9},
-  {"from_m": 15.0, "to_m": 20.0, "gaps_per_minute": 29.7, "tracked_minutes": 4.2}
+  {"class_label": 2, "from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.6, "tracked_minutes": 1.9},
+  {"class_label": 2, "from_m": 15.0, "to_m": 20.0, "gaps_per_minute": 29.7, "tracked_minutes": 4.2}
 ]
 ```
 
 `gaps_per_minute` are the pauses above 0.25 s for each minute that one object is
-tracked, over the last 5 minutes, by its distance from the LiDAR (ranges from 0,
-5, 10, 15, 20, 30 and 50 m). `tracked_minutes` is the time this is based on,
-summed over the objects; a range appears from 1 minute on. The ROS 2 node shows
-them in `/diagnostics` as `detection_gaps 15-20 m`.
+tracked, over the last 5 minutes, by the class of its detections and its distance
+from the LiDAR (ranges from 0, 5, 10, 15, 20, 30 and 50 m). `tracked_minutes` is the time this is based on,
+summed over the objects; a range of a class appears from 1 minute on. The ROS 2 node shows
+them in `/diagnostics` as `detection_gaps class 2 15-20 m`.
 
 How to read it, if ids change too often:
 
@@ -368,9 +368,21 @@ such as two people whose detections are swapped for a scan.)
   detection again, within 5 s. Where tracks are deleted or change their id
   before, the number is too low.
 - People hidden behind others count as well; the detector is not to blame then.
-- All classes count together.
+- An object whose detections change between two classes, such as car and truck,
+  counts for each while it has that class.
 - Scans that never came, a blind side and a detector that finds nobody at all do
   not count: they have [faults of their own](#frame-health).
+
+The classes are kept apart because they can differ a lot. On the 40 Argoverse
+recordings with a real detector, with detections of one class missing for 0.4 s
+in 10 % of the places, only the numbers of that class rise (gaps per minute):
+
+| class, distance | as it is | fewer cars | fewer people |
+| --- | --- | --- | --- |
+| car, 20 to 30 m | 6.7 | 18.8 | 6.7 |
+| car, 30 to 50 m | 17.4 | 27.3 | 17.4 |
+| pedestrian, 20 to 30 m | 14.1 | 14.1 | 21.8 |
+| pedestrian, 30 to 50 m | 19.4 | 19.4 | 27.9 |
 
 ### Silent input
 
