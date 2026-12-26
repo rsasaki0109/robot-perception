@@ -1476,6 +1476,7 @@ fn pauses_in_the_detections_are_reported_by_distance_without_a_fault() {
         panic!("{:?}", health.detection_gaps);
     };
     assert_eq!((near.from_m, near.gaps_per_minute), (0.0, 0.0));
+    assert_eq!((near.class_label, far.class_label), (Some(2), Some(2)));
     assert_eq!((far.from_m, far.to_m), (15.0, Some(20.0)));
     assert!((26.0..32.0).contains(&far.gaps_per_minute), "{far:?}");
 }

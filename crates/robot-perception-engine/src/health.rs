@@ -322,8 +322,8 @@ pub struct FrameHealth {
     /// (`position_std_too_large`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overstated_position_std: Vec<OverstatedPositionStd>,
-    /// How often the detections of tracked objects pause, by distance, over
-    /// the last 5 minutes. No fault: some detectors always miss far objects.
+    /// How often the detections of tracked objects pause, by class and
+    /// distance, over the last 5 minutes. No fault: some detectors always miss far objects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detection_gaps: Vec<DetectionGaps>,
     /// Mean NIS of this scan's updates.
@@ -373,9 +373,9 @@ pub(crate) struct ScanFacts {
     /// Sensor pose used for the scan, before any correction; `None` without
     /// ego poses.
     pub pose: Option<RigidTransform3D>,
-    /// Detections that belong to a track: its id and the position seen from
-    /// the sensor.
-    pub tracked: Vec<(u64, Vector3<f64>)>,
+    /// Detections that belong to a track: its id, their class and the position
+    /// seen from the sensor.
+    pub tracked: Vec<(u64, Option<u32>, Vector3<f64>)>,
     /// What the association did with the detections of each class.
     pub associations: BTreeMap<Option<u32>, ClassAssociations>,
     /// The detections that tracks took, in the tracking frame.
@@ -851,7 +851,7 @@ impl HealthMonitor {
         let detected = facts
             .tracked
             .iter()
-            .map(|(id, position)| (*id, position.xy().norm()))
+            .map(|(id, class_label, position)| (*id, (*class_label, position.xy().norm())))
             .collect();
         let detection_gaps = self.gaps.update(facts.event_ns, &established, &detected);
         let repeated = self.repeated.update(facts.positions);
@@ -871,7 +871,9 @@ impl HealthMonitor {
                 if change.jump.is_some() {
                     self.delay.interrupt();
                 }
-                delay = self.delay.update(facts.event_ns, &pose, facts.tracked);
+                let tracked = facts.tracked.into_iter();
+                let positions = tracked.map(|(id, _, position)| (id, position)).collect();
+                delay = self.delay.update(facts.event_ns, &pose, positions);
                 if facts
                     .corrected_delay_ms
                     .is_some_and(|applied| self.delay.refute(applied))
@@ -1386,7 +1388,7 @@ mod tests {
         let shift = error(k) - error(k - 1);
         let (sin, cos) = heading(0.1 * k as f64).to_radians().sin_cos();
         ScanFacts {
-            tracked: vec![(1, Vector3::new(8.0 * cos, -8.0 * sin, 0.0))],
+            tracked: vec![(1, None, Vector3::new(8.0 * cos, -8.0 * sin, 0.0))],
             heading_shift_deg: (shift.abs() > 1.5).then_some(shift),
             ..posed(k, 0.0, heading(0.1 * k as f64 - delay_ms / 1000.0))
         }

@@ -326,13 +326,13 @@ def test_a_class_map_that_knows_none_of_the_classes_is_a_warning():
     assert len(classes.names) == classes.MAX_NAMES
 
 
-def test_detection_gaps_are_listed_by_distance_without_a_fault():
+def test_detection_gaps_are_listed_by_class_and_distance_without_a_fault():
     level, _, values = convert.diagnostic_status({"status": "ok", "faults": [], "detection_gaps": [
-        {"from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.96, "tracked_minutes": 11.5},
-        {"from_m": 50.0, "to_m": None, "gaps_per_minute": 32.2, "tracked_minutes": 2.0}]})
+        {"class_label": 1, "from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.96, "tracked_minutes": 11.5},
+        {"class_label": 2, "from_m": 50.0, "to_m": None, "gaps_per_minute": 32.2, "tracked_minutes": 2.0}]})
     assert level == convert.DIAGNOSTIC_OK
-    assert ("detection_gaps 0-5 m", "4.0 per minute") in values
-    assert ("detection_gaps above 50 m", "32.2 per minute") in values
+    assert ("detection_gaps class 1 0-5 m", "4.0 per minute") in values
+    assert ("detection_gaps class 2 above 50 m", "32.2 per minute") in values
 
 
 def test_a_blind_direction_is_reported_with_the_fault():
