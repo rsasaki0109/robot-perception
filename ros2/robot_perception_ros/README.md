@@ -11,7 +11,7 @@ process); the node only converts messages and applies TF.
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
 | out | `tracks/markers` | `visualization_msgs/MarkerArray`, only while someone subscribes (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
-| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `detection_gaps 15-20 m`: how often the detections of tracked objects pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, no detections for `input_timeout` |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `detection_gaps 15-20 m`: how often the detections of tracked objects pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, `ignored_classes`: classes left out because `class_map` lacks them (a warning if that is all there is), no detections for `input_timeout` |
 | out | `tracks/pose_jump` | `geometry_msgs/TransformStamped`, only when the ego pose jumped in `tracking_frame`: the transform the tracks of this scan were moved by. Apply it to positions remembered from earlier scans |
 | out | `tracks/pose_correction` | `geometry_msgs/TransformStamped` just before the tracks of every scan, only with `follow_pose_delay` or `pose_correction`: what the ego pose from TF was corrected by, the identity if by nothing. TF itself is not changed: to get the tracks relative to the robot, use (this transform) x (TF from the robot to `tracking_frame` at the same stamp) as the robot's pose |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
@@ -37,6 +37,25 @@ cd ~/ros2_ws && colcon build --packages-select robot_perception_ros && source in
 ros2 launch robot_perception_ros tracker.launch.py \
     detections:=/your/detector/output \
     engine_executable:=/path/to/robot-perception/target/release/robot-perception
+```
+
+See the tracks with `ros2 topic echo /tracks` or the markers in RViz (fixed frame
+`odom`). If there are none, `ros2 topic echo /diagnostics` says why:
+
+| message | what to do |
+| --- | --- |
+| `no detections for X s` | check the topic name given as `detections` |
+| `no transform to odom` | publish TF from the detections' frame to `odom`; for a LiDAR that stands still, or detections already in a fixed frame, start with `tracking_frame:=<that frame>` |
+| `no detection has a class of class_map, only 'human'` | add the detector's names to `class_map`, in a parameter file, see below |
+
+Other parameters go into a file, given to the launch file as
+`params_file:=/path/to/params.yaml` (what it sets overrides the launch arguments):
+
+```yaml
+robot_perception_node:
+  ros__parameters:
+    class_map: ["human:2", "car:1"]
+    min_score: 0.4
 ```
 
 The detector is not included: any node publishing `Detection3DArray` works

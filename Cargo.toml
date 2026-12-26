@@ -13,7 +13,6 @@ edition = "2021"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rsasaki0109/robot-perception"
-homepage = "https://github.com/rsasaki0109/robot-perception"
 authors = ["rsasaki0109 <rsasaki0109@gmail.com>"]
 keywords = ["tracking", "sensor-fusion", "kalman-filter", "computer-vision", "robotics"]
 categories = ["computer-vision", "science", "algorithms"]

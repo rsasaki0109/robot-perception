@@ -311,6 +311,21 @@ def test_a_class_whose_position_std_is_too_large_is_named():
     assert ("position_std class 2", "0.27 m is enough (1.00 m given)") in values
 
 
+def test_a_class_map_that_knows_none_of_the_classes_is_a_warning():
+    classes = convert.IgnoredClasses()
+    assert classes.report() == ([], [])
+    assert classes.ignored("human") and not classes.ignored("human") and classes.ignored("0")
+    [(level, text)], values = classes.report()
+    assert level == convert.DIAGNOSTIC_WARN and "'human', '0'" in text
+    assert values == [("ignored_classes", "'human', '0'")]
+    # Once something is tracked, the others are left out on purpose.
+    classes.known()
+    assert classes.report() == ([], values)
+    for i in range(100):
+        classes.ignored(f"id {i}")
+    assert len(classes.names) == classes.MAX_NAMES
+
+
 def test_detection_gaps_are_listed_by_distance_without_a_fault():
     level, _, values = convert.diagnostic_status({"status": "ok", "faults": [], "detection_gaps": [
         {"from_m": 0.0, "to_m": 5.0, "gaps_per_minute": 3.96, "tracked_minutes": 11.5},

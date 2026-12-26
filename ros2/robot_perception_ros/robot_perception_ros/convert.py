@@ -324,6 +324,37 @@ class HealthSummary:
             return health, problems
 
 
+class IgnoredClasses:
+    """Detections left out because `class_map` does not know their class. Some
+    are meant to be, but when it knows none of the detector's names, nothing
+    is ever tracked."""
+
+    MAX_NAMES = 10
+
+    def __init__(self):
+        self.any_known = False
+        self.names = {}  # in the order they were first seen
+
+    def known(self):
+        self.any_known = True
+
+    def ignored(self, name):
+        """Whether the name is new."""
+        if name in self.names or len(self.names) >= self.MAX_NAMES:
+            return False
+        self.names[name] = None
+        return True
+
+    def report(self):
+        """(problems, values) for `diagnostic_status`."""
+        if not self.names:
+            return [], []
+        names = ", ".join(repr(name) for name in self.names)
+        problems = [] if self.any_known else [
+            (DIAGNOSTIC_WARN, f"no detection has a class of class_map, only {names}")]
+        return problems, [("ignored_classes", names)]
+
+
 class Backlog:
     """Scans sent to the engine whose tracks are not published yet, so that
     the node can skip scans instead of falling ever further behind.

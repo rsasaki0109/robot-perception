@@ -1,6 +1,6 @@
 //! JSONL I/O for engine inputs, outputs and evaluation ground truth.
 //!
-//! See `docs/camera-lidar.md` for the schema. Every record carries a
+//! See `docs/stream.md` for the schema. Every record carries a
 //! `schema_version` (currently `1`).
 
 use std::fs::File;

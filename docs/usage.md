@@ -82,6 +82,8 @@ they share the same LiDAR input, transforms, filter settings and evaluation
 interval. The camera does not update position, so position metrics are not
 expected to improve.
 
+To track your own detections, see [`docs/stream.md`](stream.md).
+
 Real KITTI data uses the same `replay`/`evaluate`/`report` path after
 `prepare`; see [`docs/datasets.md`](datasets.md) and
 [`docs/camera-lidar.md`](camera-lidar.md). `scripts/kitti/` converts the
@@ -92,6 +94,14 @@ detections. Real-data numbers are in [`evaluation.md`](evaluation.md);
 the demo numbers come from the synthetic fixture.
 
 ## Rust API
+
+The crates are not on crates.io; take them from Git:
+
+```toml
+[dependencies]
+robot-perception-core = { git = "https://github.com/rsasaki0109/robot-perception" }
+nalgebra = "0.35"
+```
 
 ```rust
 use nalgebra::Matrix4;

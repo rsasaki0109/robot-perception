@@ -219,6 +219,7 @@ class TrackerNode(Node):
         # with a NaN or infinity.
         self.untransformed = 0
         self.invalid = 0
+        self.ignored_classes = convert.IgnoredClasses()
         self.backlog = convert.Backlog(p("max_backlog", 2).value)
         self.last_message_time = None
         self.start_time = self.get_clock().now()
@@ -346,7 +347,10 @@ class TrackerNode(Node):
                 score = best.hypothesis.score
                 label = self.class_map.get(best.hypothesis.class_id)
                 if label is None and not self.keep_unmapped:
+                    if self.ignored_classes.ignored(best.hypothesis.class_id):
+                        self.get_logger().info(f"class {best.hypothesis.class_id!r} is not in class_map: ignored")
                     continue
+                self.ignored_classes.known()
             if score < self.min_score:
                 continue
             center = detection.bbox.center.position
@@ -437,6 +441,8 @@ class TrackerNode(Node):
         health, problems = self.health.take()
         overload, delay_values = self.backlog.take()
         problems.extend(overload)
+        unknown, class_values = self.ignored_classes.report()
+        problems.extend(unknown)
         if self.untransformed:
             problems.append((convert.DIAGNOSTIC_ERROR, f"no transform to {self.tracking_frame}: "
                              f"{self.untransformed} scans dropped"))
@@ -454,7 +460,7 @@ class TrackerNode(Node):
         level, message, values = convert.diagnostic_status(health, problems)
         status = DiagnosticStatus(level=bytes([level]), name=f"{self.get_name()}: tracking",
                                   message=message, hardware_id=self.hardware_id,
-                                  values=[KeyValue(key=k, value=v) for k, v in values + delay_values])
+                                  values=[KeyValue(key=k, value=v) for k, v in values + delay_values + class_values])
         array = DiagnosticArray(status=[status])
         array.header.stamp = now.to_msg()
         self.diagnostics_pub.publish(array)
