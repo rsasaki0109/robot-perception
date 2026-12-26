@@ -14,7 +14,15 @@ On this CODa clip, the AB3DMOT-style baseline made 25 ID switches with a median 
 
 ## Quick start
 
-Clone the repository with Rust 1.89 or newer. The synthetic examples run on CPU.
+**Without Rust:** the [releases](https://github.com/rsasaki0109/robot-perception/releases) have the program ready to run for Linux with glibc 2.28 or newer (Ubuntu 20.04, Debian 10, JetPack 5), for `x86_64` and `aarch64` (Jetson, 64-bit Raspberry Pi OS):
+
+```sh
+tar xzf robot-perception-0.1.0-linux-$(uname -m).tar.gz
+cd robot-perception-0.1.0-linux-$(uname -m)
+./robot-perception cam-demo --out-dir cam-demo-out
+```
+
+**From source:** Clone the repository with Rust 1.89 or newer. The synthetic examples run on CPU.
 
 ```sh
 git clone https://github.com/rsasaki0109/robot-perception.git
