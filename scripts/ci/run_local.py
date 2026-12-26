@@ -7,8 +7,9 @@
 
 The steps are read from the workflow, so they cannot differ from CI. Each job
 gets a clean checkout of the commit (uncommitted changes are not tested), and
-jobs with different Rust versions run at the same time. Build results are kept
-in target/local-ci for the next run.
+jobs with different Rust versions run at the same time. The ROS 2 jobs come after
+them, together: their tests mostly wait, but must not share the machine with a
+compiler. Build results are kept in target/local-ci for the next run.
 
 Differences from CI: nothing is installed with apt or pip, so ROS 2,
 numpy and PyYAML have to be there; `stable` is updated with rustup first, as
@@ -100,6 +101,12 @@ def missing(steps):
     return None
 
 
+def is_build(script):
+    """Whether a step only builds, so that jobs which share their build results
+    need it once."""
+    return re.fullmatch(r"cargo build [^\n;&|]*", script.strip()) is not None
+
+
 def ros_python(ros_directory, directory):
     """ROS is built for one Python version. If /usr/bin/python3 is another,
     puts wrappers for the right one into `directory`; returns its path, or
@@ -126,13 +133,15 @@ class Runner:
     def __init__(self, scratch, commit, threads):
         self.scratch, self.commit, self.threads = scratch, commit, threads
         self.print_lock = threading.Lock()
+        self.build_lock = threading.Lock()
+        self.built = {}
         self.results = {}
 
     def say(self, text):
         with self.print_lock:
             print(text, flush=True)
 
-    def run_job(self, job_id, toolchain, steps):
+    def run_job(self, job_id, toolchain, steps, extra_env=None):
         """Runs the steps until one fails."""
         checkout = self.scratch / job_id
         logs = ROOT / "target" / "local-ci" / "logs" / job_id
@@ -147,7 +156,8 @@ class Runner:
         runner_temp = self.scratch / f"{job_id}-temp"
         runner_temp.mkdir()
         env = {**os.environ, "RUSTUP_TOOLCHAIN": toolchain, "RUNNER_TEMP": str(runner_temp),
-               "CARGO_BUILD_JOBS": str(self.threads), "PYTHONDONTWRITEBYTECODE": "1"}
+               "CARGO_BUILD_JOBS": str(self.threads), "PYTHONDONTWRITEBYTECODE": "1",
+               **(extra_env or {})}
         env.pop("CARGO_TARGET_DIR", None)
         python = None
         if ros(steps):
@@ -160,9 +170,24 @@ class Runner:
                 script = re.sub(r"(?m)^(\s*source /opt/ros/\S+)$", rf'\1; export PATH="{wrappers}:$PATH"', script)
             log = logs / f"{number:02}.log"
             start = time.monotonic()
-            with log.open("w") as out:
-                code = subprocess.run(["bash", "-e", "-c", script], cwd=checkout, env={**env, **step_env},
-                                      stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
+
+            def execute():
+                with log.open("w") as out:
+                    return subprocess.run(["bash", "-e", "-c", script], cwd=checkout, env={**env, **step_env},
+                                          stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
+            if is_build(script):
+                # Same commit, same target directory: a second build would only
+                # replace the program while the other job is testing it.
+                key = (toolchain, script, tuple(sorted(step_env.items())))
+                with self.build_lock:
+                    if key in self.built:
+                        self.say(f"ok      {job_id}: {name} (as in {self.built[key]})")
+                        continue
+                    code = execute()
+                    if code == 0:
+                        self.built[key] = job_id
+            else:
+                code = execute()
             took = f"{time.monotonic() - start:.0f} s"
             if code:
                 tail = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
@@ -172,13 +197,21 @@ class Runner:
             self.say(f"ok      {job_id}: {name} ({took})")
         self.results[job_id] = "passed"
 
-    def run_group(self, jobs):
+    def run_group(self, jobs, extra_env=None):
         for job_id, toolchain, steps in jobs:
             try:
-                self.run_job(job_id, toolchain, steps)
+                self.run_job(job_id, toolchain, steps, extra_env)
             except Exception as error:  # a job without a result would look like a pass
                 self.results[job_id] = f"failed: {error}"
                 self.say(f"FAILED  {job_id}: {error}")
+
+
+def run_together(calls):
+    threads = [threading.Thread(target=call, args=args) for call, *args in calls]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 def main():
@@ -207,7 +240,7 @@ def main():
     if git("status", "--porcelain"):
         print("WARNING: uncommitted changes are not tested", flush=True)
 
-    skipped, groups = {}, {}
+    skipped, groups, ros_jobs, toolchains = {}, {}, [], []
     for job_id, (toolchain, components, steps) in plans.items():
         reason = missing(steps)
         if reason:
@@ -222,20 +255,21 @@ def main():
                 command = ["rustup", "component", "add", "--toolchain", toolchain, *components] if components else ["true"]
             subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Jobs with the same Rust version share their build results.
-        groups.setdefault(toolchain, []).append((job_id, toolchain, steps))
-    for toolchain in groups:
+        group = ros_jobs if ros(steps) else groups.setdefault(toolchain, [])
+        group.append((job_id, toolchain, steps))
+        if toolchain not in toolchains:
+            toolchains.append(toolchain)
+    for toolchain in toolchains:
         version = subprocess.run(["rustup", "run", toolchain, "rustc", "--version"], capture_output=True, text=True)
         print(f"Rust {toolchain}: {version.stdout.strip()}", flush=True)
 
     start = time.monotonic()
     scratch = Path(tempfile.mkdtemp(prefix="robot-perception-ci-"))
-    runner = Runner(scratch, commit, max(1, (os.cpu_count() or 1) // max(1, len(groups))))
+    runner = Runner(scratch, commit, os.cpu_count() or 1)
     try:
-        threads = [threading.Thread(target=runner.run_group, args=(group,)) for group in groups.values()]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        run_together([(runner.run_group, group) for group in groups.values()])
+        # Each in a ROS domain of its own, so that they do not hear each other.
+        run_together([(runner.run_group, [job], {"ROS_DOMAIN_ID": str(90 + i)}) for i, job in enumerate(ros_jobs)])
     finally:
         for checkout in scratch.iterdir():
             if (checkout / ".git").exists():
