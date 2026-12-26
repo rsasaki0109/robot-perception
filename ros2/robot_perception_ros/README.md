@@ -1,7 +1,8 @@
 # robot_perception_ros
 
 ROS 2 node for robot-perception: 3D detections in, tracked objects with
-position, velocity, covariance and a stable ID out. Tested on ROS 2 Jazzy.
+position, velocity, covariance and a stable ID out. Tested on ROS 2 Humble,
+Jazzy and Kilted.
 
 The tracking runs in `robot-perception stream` (started by the node as a child
 process); the node only converts messages and applies TF.
@@ -27,12 +28,15 @@ the tracks follow a jump (not when the detections already arrive in
 `tracking_frame`: the pose is unknown then). Arrays wait up to `tf_timeout`
 for their transform; without one they are dropped, and `/diagnostics` reports it.
 
+On Humble, `rclpy` does not say when a message was received, so the reported
+lateness of the tracks leaves out the time an array waited while the node was busy.
+
 ## Build and run
 
 ```bash
 cargo build --release -p robot-perception          # from the repository root
 cd ~/ros2_ws/src && ln -s /path/to/robot-perception/ros2/robot_perception_ros .
-sudo apt install ros-jazzy-vision-msgs ros-jazzy-derived-object-msgs
+sudo apt install ros-$ROS_DISTRO-vision-msgs ros-$ROS_DISTRO-derived-object-msgs
 cd ~/ros2_ws && colcon build --packages-select robot_perception_ros && source install/setup.bash
 ros2 launch robot_perception_ros tracker.launch.py \
     detections:=/your/detector/output \
@@ -99,7 +103,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 ## Tests
 
 ```bash
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/$ROS_DISTRO/setup.bash
 cd ros2/robot_perception_ros && python3 -m pytest test/
 ```
 
@@ -110,8 +114,8 @@ that `tracks/smoothed` trails `tracks` by five scans with the same IDs. It
 also makes the localization jump by 3 m, stops the detections for 2 s,
 stalls the engine and kills it, and checks the IDs and `/diagnostics`. Without ROS 2 or a
 release build of `robot-perception` these tests are skipped; with
-`REQUIRE_ROS_E2E=1` they fail instead. CI runs them on Jazzy, and
+`REQUIRE_ROS_E2E=1` they fail instead. CI runs them on Humble, Jazzy and Kilted, and
 `scripts/ci/ros_launch_check.sh` builds the package with colcon and starts and
 stops it with the launch file.
-Jazzy's `rclpy` is built for Python 3.12 (`python3.12 -m pytest test/` where
-`python3` is newer).
+`rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`
+where `python3` is newer).

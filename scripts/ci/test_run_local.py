@@ -17,6 +17,16 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plans["quality"][:2], ("stable", ["rustfmt", "clippy"]))
         self.assertEqual(plans["licenses"][2][0][1], "cargo deny check licenses")
 
+    def test_each_ros_job_uses_its_own_version(self):
+        jobs = yaml.safe_load(run_local.WORKFLOW.read_text())["jobs"]
+        found = {job_id: run_local.ros(run_local.plan(job)[2]) for job_id, job in jobs.items()}
+        self.assertEqual({job_id: path.name for job_id, path in found.items() if path},
+                         {"ros2-humble": "humble", "ros2": "jazzy", "ros2-kilted": "kilted"})
+
+    def test_a_ros_version_that_is_not_installed_is_reported(self):
+        steps = [("tests", "source /opt/ros/nosuch/setup.bash\n", {})]
+        self.assertEqual(run_local.missing(steps), "ROS 2 Nosuch is not installed")
+
     def test_installs_are_left_out_and_the_rest_is_kept(self):
         job = {"steps": [
             {"uses": "actions/checkout@v4"},

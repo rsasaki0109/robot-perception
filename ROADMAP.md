@@ -77,7 +77,7 @@ each group.
   `scripts/coda`), including CPU inference of the CODa PV-RCNN first stage
   and of a pedestrian detector fine-tuned from it
   (https://huggingface.co/rsasaki0109/coda-ped-centerpoint).
-- ROS 2 node (`ros2/robot_perception_ros`, Jazzy): `vision_msgs/Detection3DArray`
+- ROS 2 node (`ros2/robot_perception_ros`; Humble, Jazzy, Kilted): `vision_msgs/Detection3DArray`
   in, tracks with covariance out; the tracking runs in `robot-perception
   stream` as a child process.
 - WebAssembly build of the 2D tracker (`crates/robot-perception-wasm`) and a

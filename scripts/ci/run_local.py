@@ -10,9 +10,10 @@ gets a clean checkout of the commit (uncommitted changes are not tested), and
 jobs with different Rust versions run at the same time. Build results are kept
 in target/local-ci for the next run.
 
-Differences from CI: nothing is installed with apt or pip, so ROS 2 Jazzy,
+Differences from CI: nothing is installed with apt or pip, so ROS 2,
 numpy and PyYAML have to be there; `stable` is updated with rustup first, as
-CI does (--no-update keeps the installed one).
+CI does (--no-update keeps the installed one). A ROS 2 version that is not
+installed leaves its job out.
 
 Exit code: 0 everything passed, 1 something failed, 2 nothing failed but a job
 could not run here.
@@ -34,7 +35,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-ROS = Path("/opt/ros/jazzy")
+ROS_ROOT = Path("/opt/ros")
 # Actions that a local run does not need.
 IGNORED_ACTIONS = ("actions/checkout", "Swatinem/rust-cache")
 
@@ -72,7 +73,7 @@ def plan(job):
             script = step["run"]
         if "${{" in script or any("${{" in value for value in env.values()):
             raise Unsupported(f"an expression in step {name!r}")
-        if "apt-get install" in script:
+        if "apt-get install" in script or "ros_install.sh" in script:
             continue  # checked by missing()
         script = re.sub(r"(?m)^\s*(/usr/bin/)?python3 -m pip install .*\n?", "", script)
         if script.strip():
@@ -80,21 +81,30 @@ def plan(job):
     return toolchain, components, steps
 
 
+def ros(steps):
+    """The directory of the ROS 2 version that the steps use, or None."""
+    names = {name for _, script, _ in steps for name in re.findall(rf"{ROS_ROOT}/(\w+)/", script)}
+    if len(names) > 1:
+        raise Unsupported(f"several ROS 2 versions in one job: {', '.join(sorted(names))}")
+    return ROS_ROOT / names.pop() if names else None
+
+
 def missing(steps):
     """What the steps need and this machine lacks, or None."""
     scripts = "\n".join(script for _, script, _ in steps)
-    if str(ROS) in scripts and not (ROS / "setup.bash").exists():
-        return "ROS 2 Jazzy is not installed"
+    directory = ros(steps)
+    if directory and not (directory / "setup.bash").exists():
+        return f"ROS 2 {directory.name.capitalize()} is not installed"
     if "cargo deny" in scripts and not shutil.which("cargo-deny"):
         return "cargo-deny is not installed (cargo install --locked cargo-deny)"
     return None
 
 
-def ros_python(directory):
+def ros_python(ros_directory, directory):
     """ROS is built for one Python version. If /usr/bin/python3 is another,
     puts wrappers for the right one into `directory`; returns its path, or
     None when nothing is needed."""
-    versions = [p.name for p in (ROS / "lib").glob("python3.*")]
+    versions = [p.name for p in (ros_directory / "lib").glob("python3.*")]
     default = Path("/usr/bin/python3").resolve().name
     if not versions or default == versions[0]:
         return None
@@ -104,7 +114,7 @@ def ros_python(directory):
     directory.mkdir()
     (directory / "python3").symlink_to(python)
     for tool in ("colcon", "ros2"):
-        path = shutil.which(tool, path=f"{ROS}/bin:{os.environ['PATH']}")
+        path = shutil.which(tool, path=f"{ros_directory}/bin:{os.environ['PATH']}")
         if path:
             wrapper = directory / tool
             wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(python)} {shlex.quote(path)} \"$@\"\n")
@@ -140,9 +150,9 @@ class Runner:
                "CARGO_BUILD_JOBS": str(self.threads), "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("CARGO_TARGET_DIR", None)
         python = None
-        if any(str(ROS) in script for _, script, _ in steps):
+        if ros(steps):
             wrappers = self.scratch / f"{job_id}-bin"
-            python = ros_python(wrappers)
+            python = ros_python(ros(steps), wrappers)
         for number, (name, script, step_env) in enumerate(steps, 1):
             if python:
                 # After setup.bash, which puts ROS's own tools first.
