@@ -508,6 +508,18 @@ scans that came out) and CPU time of the node's process:
 
 (30 people: one run.)
 
+The markers for RViz cost little since the node lets `rclpy` serialize those of
+one track, and writes the values of the others into a copy of the result
+(`markers.py`; if that does not work out, `rclpy` serializes all of them). With
+200 people they take 1.0 ms per scan instead of 9.7 ms. CPU time of the node's
+process with a subscriber to the markers, two runs of 7 s each:
+
+| People, scans/s | before | now | without a subscriber |
+| --- | --- | --- | --- |
+| 30, 20 Hz | 13 % | 9 % | 8 % |
+| 200, 10 Hz | 26 % | 17 % | 15 % |
+| 400, 10 Hz | 49 % | 30 % | 29 % |
+
 ## Uncertainty output
 
 Each track in a `lidar_frame` carries:
