@@ -117,5 +117,7 @@ release build of `robot-perception` these tests are skipped; with
 `REQUIRE_ROS_E2E=1` they fail instead. CI runs them on Humble, Jazzy and Kilted, and
 `scripts/ci/ros_launch_check.sh` builds the package with colcon and starts and
 stops it with the launch file.
+`scripts/soak/soak.py` runs the node for minutes or hours, stops its engine now and then,
+and checks memory, delays and ids (`docs/operations.md`, "Long runs").
 `rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`
 where `python3` is newer).

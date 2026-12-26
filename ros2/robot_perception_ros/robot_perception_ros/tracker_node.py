@@ -203,17 +203,19 @@ class TrackerNode(Node):
             # Counted in periods: a pause of the whole computer is no hang.
             before, since = since, self.backlog.unanswered()
             silent = silent + period if since is not None and since == before else 0.0
-            if silent < self.engine_timeout:
-                continue
-            silent = 0.0
-            engine = self.engine  # without the lock, which a blocked write holds
-            if engine.poll() is not None:
-                continue
-            text = f"engine did not answer for {self.engine_timeout:.1f} s"
-            self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
-            self.get_logger().error(text + "; " + ("killing it" if self.restart_engine else "restart_engine is off"))
-            if self.restart_engine:
-                engine.kill()
+            if silent >= self.engine_timeout:
+                silent = 0.0
+                self.engine_hangs()
+
+    def engine_hangs(self):
+        engine = self.engine  # without the lock, which a blocked write holds
+        if engine.poll() is not None:
+            return
+        text = f"engine did not answer for {self.engine_timeout:.1f} s"
+        self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
+        self.get_logger().error(text + "; " + ("killing it" if self.restart_engine else "restart_engine is off"))
+        if self.restart_engine:
+            engine.kill()
 
     def engine_running(self):
         with self.engine_lock:
