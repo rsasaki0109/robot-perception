@@ -946,10 +946,30 @@ not reached. Same id / someone else's, 1 s after:
   detections are of the 110 other recordings.
 - After 4 s more cars are kept, but in the simulated data twice as many moving
   ones have the id of another car. `id_change_probability` marks about 70 % of such changes then.
-- A car that stands and drives off meanwhile has no course and still gets a new id.
+- A car that stands and drives off meanwhile has no course. It keeps its id only while it is
+  within the usual limit; see below.
 - People do not have a distance of their own in the ROS 2 node's settings and are
   tracked as before. Without an outage nothing changes: 198 recordings (CODa, Argoverse 2) give
   the same output to the byte.
+
+**Standing cars that drive off (negative result).** Of the cars that stood before an outage,
+3 % moved more than 1.5 m within 2 s and 8 % within 4 s; 0.9 and 3.7 % went further than the
+limit reaches. The heading of their boxes tells where they can have gone, so the limit
+was made longer along it, by the way that a constant acceleration gives. Tried on the first scan
+after the outage of the 40 recordings with the real detector, with the headings of the labels, so
+with better ones than a detector has:
+
+| cars with the right id | 2 s: stayed (1023) | 2 s: drove off (38) | 4 s: stayed (572) | 4 s: drove off (65) |
+| --- | --- | --- | --- | --- |
+| as it is | 962 | 30 | 502 | 25 |
+| 1 m/s² along the heading | 964 | 35 | 476 | 38 |
+| 2 m/s² | 951 | 35 | 452 | 43 |
+| 1 m/s², only for tracks and detections left over | 962 | 34 | 503 | 31 |
+
+Parked cars stand in rows along their heading, so a longer limit reaches the next one: after 4 s it loses
+more ids than it saves. With the left-overs only, 4 (2 s) and 7 (4 s) more cars keep their id, and
+0 and 3 more tracks go to another car. That is too little for a second assignment step that needs the
+boxes, so it was not added.
 
 ### One side blind
 
