@@ -657,3 +657,49 @@ fn calibrate_writes_a_calibration_that_replay_applies() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("detection_noise_scale"));
 }
+
+/// The first code block of `language` in a document.
+fn code_block(document: &str, language: &str) -> String {
+    let (_, rest) = document.split_once(&format!("```{language}\n")).unwrap();
+    rest.split_once("```").unwrap().0.to_string()
+}
+
+#[test]
+fn the_examples_of_the_stream_guide_work() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guide = std::fs::read_to_string(root.join("docs/stream.md")).unwrap();
+    let dir = temp_dir("guide");
+    std::fs::write(dir.join("setup.json"), code_block(&guide, "json")).unwrap();
+    std::fs::write(dir.join("detections.jsonl"), code_block(&guide, "jsonl")).unwrap();
+
+    let command = code_block(&guide, "sh");
+    let flags = command.replace("\\\n", " ");
+    let flags = flags.split('<').next().unwrap().split_whitespace().skip(1);
+    let output = cli()
+        .args(flags)
+        .current_dir(&dir)
+        .stdin(std::fs::File::open(dir.join("detections.jsonl")).unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    let frames = String::from_utf8(output.stdout).unwrap();
+    let last: Value = serde_json::from_str(frames.lines().last().unwrap()).unwrap();
+    assert_eq!(frames.lines().count(), 4);
+    assert_eq!(last["tracks"][0]["lifecycle"], "confirmed");
+    assert_eq!(last["health"]["status"], "ok");
+
+    std::fs::write(dir.join("track.py"), code_block(&guide, "python")).unwrap();
+    let python = Command::new("python3")
+        .arg("track.py")
+        .arg(env!("CARGO_BIN_EXE_robot-perception"))
+        .current_dir(&dir)
+        .output();
+    let Ok(output) = python else {
+        return; // no Python here
+    };
+    let printed = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    // One line for each scan but the first, always the same id.
+    assert_eq!(printed.lines().count(), 9, "{printed}");
+    assert!(printed.lines().all(|l| l.starts_with("1 [")), "{printed}");
+}

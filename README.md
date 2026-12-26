@@ -29,7 +29,7 @@ cargo run --release -p robot-perception -- stream --setup cam-demo-out/setup.jso
   < cam-demo-out/inputs.jsonl > cam-demo-out/live-tracks.jsonl
 ```
 
-Use the same stdin/stdout interface from a simulator or a detector process. Robot Native Engine's Go2 people example uses it in a closed-loop simulation. See the [stream schema and camera modes](docs/camera-lidar.md) and the [Go2 integration](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md).
+Use the same stdin/stdout interface from a simulator or a detector process. Robot Native Engine's Go2 people example uses it in a closed-loop simulation. See [how to track your own detections](docs/stream.md), the [camera modes](docs/camera-lidar.md) and the [Go2 integration](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md).
 
 For standalone 2D and 3D tracking examples, run `cargo run -p robot-perception -- demo --out-dir demo-out` and open the generated HTML views.
 
@@ -187,6 +187,7 @@ flowchart TD
 ## Documentation
 
 - [`docs/usage.md`](docs/usage.md): CLI, Rust API, input/output, algorithm overview
+- [`docs/stream.md`](docs/stream.md): tracking your own detections, step by step
 - [`docs/operations.md`](docs/operations.md): failure detection, uncertainty output, recovery, vehicles
 - [`docs/architecture.md`](docs/architecture.md): design, scope, assumptions, limitations, references
 - [`docs/algorithms.md`](docs/algorithms.md), [`docs/data-format.md`](docs/data-format.md), [`docs/camera-lidar.md`](docs/camera-lidar.md)

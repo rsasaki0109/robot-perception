@@ -15,14 +15,23 @@ cd "$workspace"
 colcon build --packages-select robot_perception_ros
 source install/setup.bash
 
+cat > params.yaml <<'YAML'
+robot_perception_node:
+  ros__parameters:
+    class_map: ["human:2", "car:1"]
+    diagnostics_hardware_id: from_params_file
+YAML
+
 # Job control: without it a background process ignores the SIGINT below.
 set -m
-ros2 launch robot_perception_ros tracker.launch.py "engine_executable:=$engine" > launch.log 2>&1 &
+ros2 launch robot_perception_ros tracker.launch.py "engine_executable:=$engine" \
+    "params_file:=$PWD/params.yaml" > launch.log 2>&1 &
 launch=$!
 set +m
 trap 'kill -KILL -- -$launch 2>/dev/null || true; cat launch.log' EXIT
 timeout 30 ros2 topic echo --no-daemon --once /diagnostics diagnostic_msgs/msg/DiagnosticArray | tee diagnostics.txt
 grep -q "robot_perception_node: tracking" diagnostics.txt
+grep -q "from_params_file" diagnostics.txt
 # Nothing is published to it, and it must say so rather than "ok".
 grep -q "no tracking output yet\|no detections" diagnostics.txt
 

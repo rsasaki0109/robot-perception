@@ -317,6 +317,16 @@ def test_a_missing_transform_is_an_error():
     assert any("no transform to odom" in m for m in errors), scene.messages()
 
 
+def test_a_class_map_without_the_detectors_classes_is_a_warning():
+    def human(message):
+        for detection in message.detections:
+            detection.results[0].hypothesis.class_id = "human"
+
+    scene = run_scene(scans=15, changes={scan: human for scan in range(15)})
+    warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
+    assert any("no detection has a class of class_map, only 'human'" in m for m in warnings), scene.messages()
+
+
 def test_a_nan_costs_only_its_detection():
     def nan(message):
         broken = Detection3D(results=message.detections[0].results)

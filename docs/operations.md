@@ -420,6 +420,8 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value
   `processing_delay_ms` is the longest delay since the last message.
+- "no detection has a class of class_map" → WARN: every detection so far was left
+  out. Otherwise `ignored_classes` just lists the classes left out.
 - STALE before the first frame.
 
 ### Overload
