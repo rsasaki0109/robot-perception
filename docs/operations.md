@@ -493,6 +493,21 @@ The tracks and markers are the same up to rounding (1e-13). What is left is
 mostly ROS's own conversion of messages and reading the engine's JSON. The table
 above and the [long runs](#long-runs) were measured before this change.
 
+Later still, the node stopped turning every detection into message objects and
+reads the values it needs straight from the serialized array (`detections.py`;
+an array laid out otherwise is read the old way). With the faster engine on both
+sides, two runs of 7 s each, delay as in the first table (median / maximum in ms,
+scans that came out) and CPU time of the node's process:
+
+| People, scans/s | before | now |
+| --- | --- | --- |
+| 30, 20 Hz | 6 / 20, all, 11 % | 5 / 19, all, 8 % |
+| 200, 10 Hz | 28 / 43, all, 24 % | 19 / 42, all, 15 % |
+| 400, 10 Hz | 59 / 82, all, 46 % | 43 / 59, all, 29 % |
+| 800, 10 Hz | 286 / 370, 90 %, 100 % | 158 / 209, all, 56 % |
+
+(30 people: one run.)
+
 ## Uncertainty output
 
 Each track in a `lidar_frame` carries:

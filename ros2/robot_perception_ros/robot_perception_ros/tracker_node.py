@@ -40,21 +40,17 @@ import rclpy
 from derived_object_msgs.msg import ObjectWithCovariance, ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Point, TransformStamped
+from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.serialization import deserialize_message
 from rclpy.subscription import Subscription
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
 from visualization_msgs.msg import Marker, MarkerArray
 
-from robot_perception_ros import convert
-
-
-def stamp_to_ns(stamp):
-    return stamp.sec * 1_000_000_000 + stamp.nanosec
+from robot_perception_ros import convert, detections
 
 
 def ns_to_stamp(ns):
@@ -303,11 +299,11 @@ class TrackerNode(Node):
                 return
             msg, received = self.queue[0]
             if isinstance(msg, bytes):
-                msg = deserialize_message(msg, Detection3DArray)
+                msg = detections.read(msg)
                 self.queue[0] = (msg, received)
             transform = self.lookup(msg)
             if transform is None:
-                age = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds
+                age = self.get_clock().now().nanoseconds - msg.stamp_ns
                 # A stamp far ahead of the clock never gets old: it must not
                 # hold up the arrays behind it.
                 ahead = age < 0 and (time.monotonic() - received) * 1e9 > self.tf_timeout.nanoseconds
@@ -316,7 +312,7 @@ class TrackerNode(Node):
                 self.queue.popleft()
                 self.untransformed += 1
                 self.get_logger().warning(
-                    f"detections dropped: no transform {msg.header.frame_id} -> {self.tracking_frame} "
+                    f"detections dropped: no transform {msg.frame_id} -> {self.tracking_frame} "
                     f"within {self.tf_timeout.nanoseconds * 1e-9:.2f} s", throttle_duration_sec=2.0)
                 continue
             self.queue.popleft()
@@ -326,61 +322,53 @@ class TrackerNode(Node):
     def lookup(self, msg):
         """(rotation, translation) from the array's frame to the tracking
         frame at its stamp, or None when TF cannot answer yet."""
-        if msg.header.frame_id == self.tracking_frame:
+        if msg.frame_id == self.tracking_frame:
             return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0]
         try:
-            tf = self.tf_buffer.lookup_transform(self.tracking_frame, msg.header.frame_id,
-                                                 Time.from_msg(msg.header.stamp))
+            tf = self.tf_buffer.lookup_transform(self.tracking_frame, msg.frame_id,
+                                                 Time(nanoseconds=msg.stamp_ns, clock_type=ClockType.ROS_TIME))
         except TransformException:
             return None
         q, t = tf.transform.rotation, tf.transform.translation
         return convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z]
 
     def on_detections(self, msg, received, rotation, translation):
-        detections, landmarks = [], []
-        for detection in msg.detections:
-            best = max(detection.results, key=lambda r: r.hypothesis.score, default=None)
-            if best is not None and best.hypothesis.class_id in self.landmark_classes:
-                center = detection.bbox.center.position
-                position = [center.x, center.y, center.z]
-                if best.hypothesis.score >= self.min_score and convert.is_finite(position):
+        accepted, landmarks = [], []
+        for name, score, covariance, position, orientation, size in msg.items:
+            if name is not None and name in self.landmark_classes:
+                if score >= self.min_score and convert.is_finite(position):
                     landmarks.append(convert.transform_point(rotation, translation, position))
                 continue
-            label, score = None, 1.0
-            if best is not None:
-                score = best.hypothesis.score
-                label = self.class_map.get(best.hypothesis.class_id)
+            label = None
+            if name is not None:
+                label = self.class_map.get(name)
                 if label is None and not self.keep_unmapped:
-                    if self.ignored_classes.ignored(best.hypothesis.class_id):
-                        self.get_logger().info(f"class {best.hypothesis.class_id!r} is not in class_map: ignored")
+                    if self.ignored_classes.ignored(name):
+                        self.get_logger().info(f"class {name!r} is not in class_map: ignored")
                     continue
                 self.ignored_classes.known()
             if score < self.min_score:
                 continue
-            center = detection.bbox.center.position
-            covariance = convert.position_covariance(
-                best.pose.covariance.tolist() if best is not None else [0.0] * 36,
-                self.class_std.get(label, self.default_std))
-            position = [center.x, center.y, center.z]
+            covariance = convert.position_covariance(covariance, self.class_std.get(label, self.default_std))
             if not convert.is_finite(position, covariance, score):
                 self.invalid += 1
                 continue
-            detections.append({
+            accepted.append({
                 "position": convert.transform_point(rotation, translation, position),
                 "covariance": convert.rotate_covariance(rotation, covariance),
                 "class_label": label,
                 "score": score,
-                "shape": self.box_shape(detection.bbox, rotation),
+                "shape": self.box_shape(orientation, size, rotation),
             })
 
         self.sequence += 1
-        line = convert.lidar_batch_record(detections, self.tracking_frame, self.sequence,
-                                          stamp_to_ns(msg.header.stamp),
+        line = convert.lidar_batch_record(accepted, self.tracking_frame, self.sequence,
+                                          msg.stamp_ns,
                                           self.get_clock().now().nanoseconds, landmarks,
                                           # Unknown when the detector already uses the tracking frame.
-                                          None if msg.header.frame_id == self.tracking_frame
+                                          None if msg.frame_id == self.tracking_frame
                                           else (rotation, translation))
-        self.backlog.sent(stamp_to_ns(msg.header.stamp), received, time.monotonic())
+        self.backlog.sent(msg.stamp_ns, received, time.monotonic())
         try:
             with self.engine_lock:
                 self.engine.stdin.write(line + "\n")
@@ -390,12 +378,10 @@ class TrackerNode(Node):
                                     throttle_duration_sec=2.0)
 
     @staticmethod
-    def box_shape(bbox, rotation):
-        q, size = bbox.center.orientation, bbox.size
-        if q.x == q.y == q.z == q.w == 0.0:
-            return None  # an orientation never set
-        return convert.box_shape((size.x, size.y, size.z), convert.matmul(
-            rotation, convert.quaternion_to_matrix(q.x, q.y, q.z, q.w)))
+    def box_shape(orientation, size, rotation):
+        if not any(orientation):
+            return None  # never set
+        return convert.box_shape(size, convert.matmul(rotation, convert.quaternion_to_matrix(*orientation)))
 
     def handle_output(self, line):
         record = convert.parse_output(line)
