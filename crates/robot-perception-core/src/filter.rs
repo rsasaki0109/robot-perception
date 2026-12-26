@@ -184,13 +184,45 @@ where
         ensure_finite_vector(z, "measurement")?;
         ensure_finite_matrix(h, "measurement matrix")?;
         validate_covariance(r, "measurement covariance")?;
-        let innovation = z - h * self.state;
-        let innovation_cov = symmetrize(&(h * self.covariance * h.transpose() + r));
-        Ok(crate::math::linalg::squared_mahalanobis(
-            &innovation,
-            &innovation_cov,
+        Ok(self.predicted_measurement(h).squared_mahalanobis(z, r)?)
+    }
+
+    /// The part of [`Self::squared_mahalanobis`] that is the same for every
+    /// measurement.
+    pub(crate) fn predicted_measurement<const K: usize>(
+        &self,
+        h: &SMatrix<f64, K, N>,
+    ) -> PredictedMeasurement<K> {
+        PredictedMeasurement {
+            mean: h * self.state,
+            covariance: h * self.covariance * h.transpose(),
+        }
+    }
+}
+
+/// Where a measurement is expected, `H x`, and how certainly, `H P H^T`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PredictedMeasurement<const M: usize> {
+    mean: SVector<f64, M>,
+    covariance: SMatrix<f64, M, M>,
+}
+
+impl<const M: usize> PredictedMeasurement<M>
+where
+    Const<M>: DimName,
+{
+    /// As [`KalmanFilter::squared_mahalanobis`], for a finite `z` and a valid
+    /// covariance `r`: they are not checked again.
+    pub(crate) fn squared_mahalanobis(
+        &self,
+        z: &SVector<f64, M>,
+        r: &SMatrix<f64, M, M>,
+    ) -> Result<f64, NumericError> {
+        crate::math::linalg::squared_mahalanobis(
+            &(z - self.mean),
+            &symmetrize(&(self.covariance + r)),
             "innovation covariance",
-        )?)
+        )
     }
 }
 

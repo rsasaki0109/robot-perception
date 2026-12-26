@@ -1221,24 +1221,25 @@ impl Cartesian3DTracker {
                     gate + widening + hidden_widening,
                 );
             }
+            let predicted = track.filter.predicted_measurement(&h);
             for (j, observation) in batch.observations.iter().enumerate() {
                 if !classes_compatible(track.class_label, observation.class_label) {
                     continue;
                 }
-                let mahalanobis = |covariance| {
-                    track
-                        .filter
-                        .squared_mahalanobis(&observation.position, &h, covariance)
-                };
-                let (squared_distance, scaled_nis) = match (
-                    mahalanobis(&declared.observations[j].covariance),
-                    mahalanobis(&observation.covariance),
-                ) {
-                    (Ok(declared), Ok(scaled)) => (declared.min(scaled), scaled),
-                    _ => {
-                        failed[i] = true;
-                        break;
-                    }
+                // `validate_batch` checked the observations.
+                let mahalanobis =
+                    |covariance| predicted.squared_mahalanobis(&observation.position, covariance);
+                let distances = mahalanobis(&observation.covariance).and_then(|scaled| {
+                    let declared = if total == NoiseScale::ONE {
+                        scaled
+                    } else {
+                        mahalanobis(&declared.observations[j].covariance)?
+                    };
+                    Ok((declared.min(scaled), scaled))
+                });
+                let Ok((squared_distance, scaled_nis)) = distances else {
+                    failed[i] = true;
+                    break;
                 };
                 nis[i][j] = scaled_nis;
                 let appearance_distance = if self.config.appearance_weight > 0.0 {
