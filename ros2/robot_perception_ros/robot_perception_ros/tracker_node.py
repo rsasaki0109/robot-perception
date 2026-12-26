@@ -37,7 +37,7 @@ import time
 from collections import deque
 
 import rclpy
-from derived_object_msgs.msg import ObjectWithCovariance, ObjectWithCovarianceArray
+from derived_object_msgs.msg import ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import TransformStamped
 from rclpy.clock import ClockType
@@ -50,34 +50,12 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
 from visualization_msgs.msg import MarkerArray
 
-from robot_perception_ros import convert, detections, markers
+from robot_perception_ros import convert, detections, markers, tracks
+from robot_perception_ros.templates import ArrayWriter
 
 
 def ns_to_stamp(ns):
     return Time(nanoseconds=ns).to_msg()
-
-
-class TrackObject:
-    """The message of one track. Building the nested messages costs far more
-    than filling them, so they are kept for the next scan."""
-
-    def __init__(self):
-        self.message = ObjectWithCovariance(detection_level=ObjectWithCovariance.OBJECT_TRACKED)
-        pose, twist = self.message.pose, self.message.twist
-        pose.covariance = twist.covariance = convert.COVARIANCE_36
-        self.linear = ((pose.pose.position, pose.covariance, "position", "position_covariance"),
-                       (twist.twist.linear, twist.covariance, "velocity", "velocity_covariance"))
-
-    def fill(self, header, track):
-        message = self.message
-        message.header = header
-        message.id = track["id"] % (1 << 31)  # also a Marker id (int32)
-        message.object_classified = track["classification"] != convert.CLASSIFICATION_UNKNOWN
-        message.classification = track["classification"]
-        for vector, covariance, value, block in self.linear:
-            vector.x, vector.y, vector.z = track[value]
-            covariance[0:3], covariance[6:9], covariance[12:15] = track[block]
-        return message
 
 
 class TrackerNode(Node):
@@ -169,8 +147,8 @@ class TrackerNode(Node):
             engine_args += ["--emit-diagnostics"]
         self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
         self.sequence = 0
-        self.objects = []  # used again for every scan
-        self.markers = markers.MarkerWriter(self.tracking_frame)
+        self.objects = ArrayWriter(tracks.Objects(), self.tracking_frame)
+        self.markers = ArrayWriter(markers.Markers(), self.tracking_frame)
         self.last_marker_ids = set()
         self.last_markers_time = float("-inf")
         self.ids = convert.IdRemapper()
@@ -359,10 +337,10 @@ class TrackerNode(Node):
         if frame is None:
             return
         for track in frame["tracks"]:
-            track["id"] = self.ids(track["id"])
+            track["id"] = self.ids(track["id"]) % (1 << 31)  # also a Marker id (int32)
         if frame["smoothed"]:
             if self.smoothed_pub is not None:
-                self.smoothed_pub.publish(self.tracks_message(frame))
+                self.publish_tracks(self.smoothed_pub, frame)
         else:
             self.engine_failures = 0
             if frame["health"] is not None:
@@ -430,31 +408,26 @@ class TrackerNode(Node):
         q.x, q.y, q.z, q.w = convert.matrix_to_quaternion(matrix)
         return msg
 
-    def tracks_message(self, frame):
-        """Valid until the next call: the objects in it are used again."""
-        tracks = frame["tracks"]
-        while len(self.objects) < len(tracks):
-            self.objects.append(TrackObject())
-        array = ObjectWithCovarianceArray()
-        array.header.stamp = ns_to_stamp(frame["timestamp_ns"])
-        array.header.frame_id = self.tracking_frame
-        array.objects = [obj.fill(array.header, track) for obj, track in zip(self.objects, tracks)]
-        return array
+    def publish_tracks(self, publisher, frame):
+        """Returns the time stamp of the message."""
+        stamp = ns_to_stamp(frame["timestamp_ns"])
+        publisher.publish(self.objects.array(stamp, [tracks.values(t["id"], t) for t in frame["tracks"]]))
+        return stamp
 
     def publish(self, frame):
-        array = self.tracks_message(frame)
-        self.tracks_pub.publish(array)
+        stamp = self.publish_tracks(self.tracks_pub, frame)
         # Only for someone who looks at them, and once per second while behind.
         now = time.monotonic()
         if self.markers_pub.get_subscription_count() and (
                 not self.backlog.behind() or now - self.last_markers_time >= 1.0):
             self.last_markers_time = now
-            self.publish_markers(frame, array)
+            self.publish_markers(stamp, frame)
 
-    def publish_markers(self, frame, array):
-        tracks = [markers.values(obj.id, track) for obj, track in zip(array.objects, frame["tracks"])]
-        ids = {track[0] for track in tracks}
-        self.markers_pub.publish(self.markers.array(array.header.stamp, tracks, self.last_marker_ids - ids))
+    def publish_markers(self, stamp, frame):
+        ids = {track["id"] for track in frame["tracks"]}
+        shown = [markers.values(t["id"], t) for t in frame["tracks"]]
+        shown += [markers.gone(track_id) for track_id in self.last_marker_ids - ids]
+        self.markers_pub.publish(self.markers.array(stamp, shown))
         self.last_marker_ids = ids
 
     def destroy_node(self):

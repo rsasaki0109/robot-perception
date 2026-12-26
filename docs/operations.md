@@ -442,7 +442,7 @@ A tracker that is slower than its detector falls further behind with every
 scan, and its output looks fine: only old. The ROS 2 node therefore has at
 most `max_backlog` (2) scans in the engine; while these are not published, only
 the newest detections wait and older ones are skipped, which the diagnostics
-report. `tracks/markers` cost more than all other output, so they are built
+report. `tracks/markers` are built
 only while someone subscribes, and once per second while the node is behind.
 
 Delay from publishing the detections to receiving the tracks, 10 Hz, simulated
@@ -508,17 +508,18 @@ scans that came out) and CPU time of the node's process:
 
 (30 people: one run.)
 
-The markers for RViz cost little since the node lets `rclpy` serialize those of
-one track, and writes the values of the others into a copy of the result
-(`markers.py`; if that does not work out, `rclpy` serializes all of them). With
-200 people they take 1.0 ms per scan instead of 9.7 ms. CPU time of the node's
-process with a subscriber to the markers, two runs of 7 s each:
+Finally, the node lets `rclpy` serialize the message and the markers of one
+track only, and writes the values of the others into copies of the result
+(`templates.py`; if that does not work out, `rclpy` serializes all of them). With
+200 people the tracks take 0.75 ms per scan instead of 3.3 ms, and the markers
+1.0 ms instead of 9.7 ms. CPU time of the node's process, two runs of 7 s each:
 
-| People, scans/s | before | now | without a subscriber |
-| --- | --- | --- | --- |
-| 30, 20 Hz | 13 % | 9 % | 8 % |
-| 200, 10 Hz | 26 % | 17 % | 15 % |
-| 400, 10 Hz | 49 % | 30 % | 29 % |
+| People, scans/s | before | now | before, with a subscriber to the markers | now |
+| --- | --- | --- | --- | --- |
+| 30, 20 Hz | 9 % | 7 % | 13 % | 8 % |
+| 200, 10 Hz | 16 % | 12 % | 26 % | 14 % |
+| 400, 10 Hz | 29 % | 22 % | 49 % | 25 % |
+| 800, 10 Hz | 63 % | 48 % | | |
 
 ## Uncertainty output
 
