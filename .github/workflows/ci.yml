@@ -48,6 +48,7 @@ jobs:
           python3 -m unittest discover -s scripts/argoverse2 -v
           python3 -m unittest discover -s scripts/eval -v
           python3 -m unittest discover -s scripts/ci -v
+          python3 -m unittest discover -s scripts/release -v
       - name: Run the camera+LiDAR demo
         run: cargo run -p robot-perception -- cam-demo --out-dir cam-demo-out
       - name: Run the camera+LiDAR demo with injected faults

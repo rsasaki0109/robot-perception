@@ -1,0 +1,71 @@
+# A tag v* builds the programs and prepares a draft release; publishing it is
+# up to a person (docs/releasing.md). Started by hand, it only builds and tries.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag, the versions and the changelog
+        if: github.ref_type == 'tag'
+        run: python3 scripts/release/release.py notes --tag "$GITHUB_REF_NAME"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+      - name: Build and pack
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          PATH="$RUNNER_TEMP/zig/bin:$PATH" scripts/release/package.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  try:
+    name: try on ${{ matrix.runner }}
+    needs: build
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Check the sums
+        run: cd dist && sha256sum -c SHA256SUMS
+      - name: Run on the oldest supported Ubuntu
+        run: docker run --rm --network none -v "$PWD:/repo:ro" ubuntu:20.04 sh /repo/scripts/release/try.sh /repo/dist
+
+  draft:
+    needs: try
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Prepare the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/release/release.py notes --tag "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "robot-perception $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

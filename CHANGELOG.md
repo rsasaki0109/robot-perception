@@ -1,0 +1,35 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first release: multi-object tracking for robots, from the detections of a LiDAR or camera
+detector to objects with a stable id, position, velocity and covariance.
+
+**Tracking**
+
+- 3D tracking of LiDAR detections in a fixed frame, with camera detections as evidence for the class.
+  2D tracking of image boxes.
+- Motion and association settings per class, for people, bicycles and vehicles in one run.
+- Fixed-lag smoothing and re-association, and the correction of jittery ego poses with landmarks (optional).
+
+**Operation on a robot**
+
+- `health` with every frame: stalled, missing, repeated or one-sided detections, jumps, freezes and
+  delays of the ego pose, heading errors, and position errors configured too small or too large.
+- `detection_gaps`: how often the detector loses objects, by distance.
+- Ids survive outages of the sensor, a covered side of the LiDAR and jumps of the localization.
+- Covariance, 95 % ellipse and `id_change_probability` of every track; calibration against labelled data.
+- Correction of late poses, re-acquisition of lost tracks and adaptive noise (optional).
+
+**Interfaces**
+
+- `robot-perception stream`: JSON lines in, tracks out; `replay`, `evaluate`, `calibrate` and more for recordings.
+- Rust crates, a ROS 2 node (tested on Jazzy) and a browser demo.
+
+**Installing**
+
+The archives below hold the command line program for Linux with glibc 2.28 or newer (Ubuntu 20.04,
+Debian 10, JetPack 5): `x86_64` for PCs, `aarch64` for Jetson or a 64-bit Raspberry Pi OS. Unpack one and
+run `./robot-perception --help`. How to feed it with your detections is described in
+[docs/stream.md](https://github.com/rsasaki0109/robot-perception/blob/main/docs/stream.md). The ROS 2 node takes the
+program as `engine_executable`.
