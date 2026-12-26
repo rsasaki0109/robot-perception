@@ -1,6 +1,9 @@
 """python3 -m unittest discover -s scripts/ci"""
 
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -26,6 +29,27 @@ class PlanTest(unittest.TestCase):
     def test_a_ros_version_that_is_not_installed_is_reported(self):
         steps = [("tests", "source /opt/ros/nosuch/setup.bash\n", {})]
         self.assertEqual(run_local.missing(steps), "ROS 2 Nosuch is not installed")
+
+    def test_only_a_plain_build_is_shared_between_jobs(self):
+        self.assertTrue(run_local.is_build("cargo build --release -p robot-perception\n"))
+        for script in ("cargo test --workspace", "cargo build --release && ./run", "cargo build\n./run",
+                       "source x\ncargo build"):
+            self.assertFalse(run_local.is_build(script), script)
+
+    def test_jobs_with_the_same_build_do_it_once(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            runner = run_local.Runner(Path(scratch), "HEAD", 1)
+            said, runner.say = [], lambda text: said.append(text)
+            runner.built = {("stable", "cargo build --nonsense", ()): "other"}
+            with mock.patch.object(run_local.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                with mock.patch.object(Path, "symlink_to"), mock.patch.object(run_local, "ROOT", Path(scratch)):
+                    (Path(scratch) / "job").mkdir()
+                    runner.run_job("job", "stable", [("build", "cargo build --nonsense", {}), ("test", "true", {})])
+            scripts = [call.args[0][-1] for call in run.call_args_list if call.args[0][0] == "bash"]
+        self.assertEqual(scripts, ["true"])
+        self.assertEqual(said[0], "ok      job: build (as in other)")
+        self.assertEqual(runner.results, {"job": "passed"})
 
     def test_installs_are_left_out_and_the_rest_is_kept(self):
         job = {"steps": [
