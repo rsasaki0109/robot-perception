@@ -226,7 +226,7 @@ scripts/ci/run_local.py      # --list shows the steps, --job ID runs one job
 It reads the steps from `ci.yml`, runs them on a clean checkout of `HEAD`, and
 updates the stable Rust first, because CI always uses the newest. It installs
 nothing else: it needs `rustup`, Python with `numpy` and `pyyaml`, `cargo-deny`
-(`cargo install --locked cargo-deny`) and, for the node, ROS 2 Jazzy with the
-packages listed in `ci.yml`. A job that cannot run is listed as `NOT RUN`, and
+(`cargo install --locked cargo-deny`) and, for the node, ROS 2 Jazzy and Kilted with the
+packages listed in `scripts/ci/ros_install.sh` (Humble needs Ubuntu 22.04). A job that cannot run is listed as `NOT RUN`, and
 the exit code is then 2 instead of 0. Logs and build results are in
 `target/local-ci` (several GB; safe to delete).

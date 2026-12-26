@@ -44,6 +44,7 @@ from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.serialization import deserialize_message
+from rclpy.subscription import Subscription
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
@@ -196,7 +197,9 @@ class TrackerNode(Node):
         self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
         # Short, so that old arrays do not pile up unseen before `on_message`.
         # Raw, so that the arrays skipped under overload are not decoded.
-        self.create_subscription(Detection3DArray, "detections", self.on_message, 3, raw=True)
+        # Humble's rclpy cannot tell when an array was received.
+        on_message = self.on_message if hasattr(Subscription, "CallbackType") else lambda msg: self.on_message(msg, {})
+        self.create_subscription(Detection3DArray, "detections", on_message, 3, raw=True)
 
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
@@ -280,7 +283,8 @@ class TrackerNode(Node):
     def on_message(self, msg, info):
         self.last_message_time = self.get_clock().now()
         # When it reached this process, which is earlier if the node is busy.
-        waited = max(time.time() - info["received_timestamp"] * 1e-9, 0.0) if info["received_timestamp"] else 0.0
+        received = info.get("received_timestamp")
+        waited = max(time.time() - received * 1e-9, 0.0) if received else 0.0
         self.queue.append((msg, time.monotonic() - waited))
         self.drain_queue()
         if self.queue and self.queue_timer.is_canceled():
@@ -311,7 +315,7 @@ class TrackerNode(Node):
                     return
                 self.queue.popleft()
                 self.untransformed += 1
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"detections dropped: no transform {msg.header.frame_id} -> {self.tracking_frame} "
                     f"within {self.tf_timeout.nanoseconds * 1e-9:.2f} s", throttle_duration_sec=2.0)
                 continue
