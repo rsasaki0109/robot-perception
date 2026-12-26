@@ -464,6 +464,18 @@ the Python node. `robot-perception stream` itself skips nothing: a program that
 pipes detections into it has to watch its own delay (`latency_ns` compares only
 the two time stamps of the input).
 
+The engine became faster since, with the same output to the byte: what is the
+same for every pair of a track and a detection is calculated once. Time per scan
+of `stream` on the same kind of computer (median in ms, simulated people as
+above on a moving robot, one core):
+
+| People | before | now |
+| --- | --- | --- |
+| 50 | 0.9 | 0.5 |
+| 100 | 2.9 | 1.3 |
+| 200 | 10.3 | 3.5 |
+| 500 | 59 | 17 |
+
 The node was made lighter again later, by using the message objects of the last
 scan again, writing out the matrix products and waking up only while detections
 wait. CPU time of the node's process in % of one core, with crowded CrowdBot
