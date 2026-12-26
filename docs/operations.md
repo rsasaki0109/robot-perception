@@ -1561,16 +1561,16 @@ cars are then reported as trucks
 
 The 98 CrowdBot recordings were joined into one stream and sent to a single
 `stream` process seven times over, with the ROS 2 node's settings: 25.6 h,
-1.77 million scans, in 30 min.
+1.77 million scans, in 16 min.
 
 | | first round (3.7 h) | last round |
 | --- | --- | --- |
-| memory (RSS), mean / largest | 18.5 / 32.2 MB | 20.1 / 32.4 MB |
-| CPU time per scan | 0.91 ms | 0.96 ms |
+| memory (RSS), mean / largest | 17.8 / 28.3 MB | 18.8 / 32.5 MB |
+| CPU time per scan | 0.54 ms | 0.54 ms |
 | `tracks_missed`, share of the scans | 0.27 % | 0.28 % |
 | `unmatched_detections` | 0.08 % | 0.08 % |
 
-- The mean rises during the first three rounds and then stays. One recording
+- The mean rises until the second round and then stays. One recording
   repeated 120 times shows no growth of the memory that is allocated, also with
   `--smooth-lag 5 --smooth-realtime --reacquire --adaptive-noise --follow-pose-delay`.
 - **Bad input**: with those options and about 1,000 disturbances at random in the
@@ -1588,15 +1588,21 @@ over ROS topics and TF, markers included (4 cores, both at once):
 | | 20 scans/s, engine killed every 5 min | 80 scans/s, with the options above |
 | --- | --- | --- |
 | recorded time | 1 h | 4 h |
-| memory of the node, first / last 10 min | 76.9 / 78.1 MB | 78.8 / 79.3 MB |
-| memory of the engine, largest | 6.5 MB | 7.4 MB |
-| detection to track, median / worst | 11 to 18 / 124 ms | 23 to 50 / 201 ms |
-| scans with tracks | 99.8 % | 75 % |
+| memory of the node, first / last 10 min | 76.9 / 78.4 MB | 78.0 / 79.2 MB |
+| memory of the engine, largest | 6.6 MB | 7.7 MB |
+| CPU time of the node, share of a core | 11 % | 60 % |
+| detection to track, median / worst | 4 to 10 / 56 ms | 4 to 14 / 145 ms |
+| scans with tracks | 99.8 % | 99.95 % |
 
-- After each of the 11 kills tracks came again within 0.62 s, and no old id was
+- After each of the 11 kills tracks came again within 0.7 s, and no old id was
   used again. 49 kills within 150 s do not add to the node's memory.
-- 80 scans/s are more than the node can handle: it uses a whole core and skips
-  every fourth scan, but does not fall behind.
+- The node's memory still rises by 0.2 MB per 10 min at the end of the slower
+  run, but stays the same during the last half hour of the faster one, which had
+  four times as many scans.
+- The median delays are the smallest and largest of those of 20 s each, measured
+  by a listener that only reads the time stamps. A Python node that decodes every
+  message cannot keep up with 80 scans/s and sees tracks up to 1 s late, from its
+  own queue; `processing_delay_ms` in `/diagnostics` stayed below 54 ms.
 - A hanging engine used to stop the tracks for good. It is now
   [restarted](#engine-process-supervision-ros-2): stopped on purpose twice,
   tracks came again after 5.7 s.
