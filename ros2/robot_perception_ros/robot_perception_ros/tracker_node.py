@@ -39,7 +39,7 @@ from collections import deque
 import rclpy
 from derived_object_msgs.msg import ObjectWithCovariance, ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
-from geometry_msgs.msg import Point, TransformStamped
+from geometry_msgs.msg import TransformStamped
 from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
@@ -48,9 +48,9 @@ from rclpy.subscription import Subscription
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
-from visualization_msgs.msg import Marker, MarkerArray
+from visualization_msgs.msg import MarkerArray
 
-from robot_perception_ros import convert, detections
+from robot_perception_ros import convert, detections, markers
 
 
 def ns_to_stamp(ns):
@@ -78,42 +78,6 @@ class TrackObject:
             vector.x, vector.y, vector.z = track[value]
             covariance[0:3], covariance[6:9], covariance[12:15] = track[block]
         return message
-
-
-class TrackMarkers:
-    """The markers of one track, kept for the next scan like `TrackObject`."""
-
-    def __init__(self):
-        def marker(ns, kind, scale, color):
-            out = Marker(ns=ns, type=kind, action=Marker.ADD)
-            out.pose.orientation.w = 1.0
-            out.scale.x, out.scale.y, out.scale.z = scale
-            out.color.r, out.color.g, out.color.b, out.color.a = color
-            return out
-
-        self.body = marker("position", Marker.CYLINDER, (0.5, 0.5, 1.7), (0.2, 0.6, 1.0, 0.6))
-        self.arrow = marker("velocity", Marker.ARROW, (0.08, 0.16, 0.2), (1.0, 0.5, 0.0, 1.0))
-        self.arrow.points = [Point(), Point()]
-        self.label = marker("label", Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.3), (1.0, 1.0, 1.0, 1.0))
-        # Horizontal 95 % position ellipse, flat on the ground.
-        self.disc = marker("covariance", Marker.CYLINDER, (0.0, 0.0, 0.02), (1.0, 1.0, 0.2, 0.35))
-        self.all = [self.body, self.arrow, self.label, self.disc]
-
-    def fill(self, header, track_id, track):
-        (x, y, z), (vx, vy, vz) = track["position"], track["velocity"]
-        for marker in self.all:
-            marker.header, marker.id = header, track_id
-        tail, tip = self.arrow.points
-        for point, height in ((self.body.pose.position, z), (self.label.pose.position, z + 1.1),
-                              (self.disc.pose.position, z - 0.85), (tail, z)):
-            point.x, point.y, point.z = x, y, height
-        tip.x, tip.y, tip.z = x + vx, y + vy, z + vz
-        self.label.text = convert.track_label(track_id, track["id_change_probability"])
-        major, minor, yaw = track["ellipse_95"]
-        turn, scale = self.disc.pose.orientation, self.disc.scale
-        turn.z, turn.w = math.sin(yaw / 2), math.cos(yaw / 2)
-        scale.x, scale.y = max(2 * major, 0.01), max(2 * minor, 0.01)
-        return self.all
 
 
 class TrackerNode(Node):
@@ -205,7 +169,8 @@ class TrackerNode(Node):
             engine_args += ["--emit-diagnostics"]
         self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
         self.sequence = 0
-        self.objects, self.markers = [], []  # reused for every scan
+        self.objects = []  # used again for every scan
+        self.markers = markers.MarkerWriter(self.tracking_frame)
         self.last_marker_ids = set()
         self.last_markers_time = float("-inf")
         self.ids = convert.IdRemapper()
@@ -479,8 +444,7 @@ class TrackerNode(Node):
     def publish(self, frame):
         array = self.tracks_message(frame)
         self.tracks_pub.publish(array)
-        # Markers cost more than all the rest: only for someone who looks at
-        # them, and once per second while behind.
+        # Only for someone who looks at them, and once per second while behind.
         now = time.monotonic()
         if self.markers_pub.get_subscription_count() and (
                 not self.backlog.behind() or now - self.last_markers_time >= 1.0):
@@ -488,20 +452,10 @@ class TrackerNode(Node):
             self.publish_markers(frame, array)
 
     def publish_markers(self, frame, array):
-        tracks = frame["tracks"]
-        while len(self.markers) < len(tracks):
-            self.markers.append(TrackMarkers())
-        markers = MarkerArray()
-        ids = set()
-        for obj, own, track in zip(array.objects, self.markers, tracks):
-            ids.add(obj.id)
-            markers.markers += own.fill(array.header, obj.id, track)
-        for stale in self.last_marker_ids - ids:
-            for ns in ("position", "velocity", "label", "covariance"):
-                marker = Marker(header=array.header, ns=ns, id=stale, action=Marker.DELETE)
-                markers.markers.append(marker)
+        tracks = [markers.values(obj.id, track) for obj, track in zip(array.objects, frame["tracks"])]
+        ids = {track[0] for track in tracks}
+        self.markers_pub.publish(self.markers.array(array.header.stamp, tracks, self.last_marker_ids - ids))
         self.last_marker_ids = ids
-        self.markers_pub.publish(markers)
 
     def destroy_node(self):
         self.shutting_down = True
