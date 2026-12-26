@@ -7,6 +7,8 @@
 4. The [release workflow](../.github/workflows/release.yml) builds the program for Linux on x86-64
    and ARM64, runs it on Ubuntu 20.04 on both, and prepares a **draft** release. Nobody else sees it.
 5. Read the draft on GitHub and publish it there.
+6. After the first release, tell in the README's quick start where to download the program
+   (the text was in commit 3140239).
 
 To rehearse step 4 without a release, start the workflow by hand on GitHub ("Run workflow"), or
 build the archives locally:

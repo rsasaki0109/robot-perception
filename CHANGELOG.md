@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (2026-12-26)
+## 0.1.0 (unreleased)
 
 The first release: multi-object tracking for robots, from the detections of a LiDAR or camera
 detector to objects with a stable id, position, velocity and covariance.
