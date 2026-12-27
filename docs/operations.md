@@ -1620,13 +1620,14 @@ scripts/soak/soak.py --minutes 100 --people 200 --hz 10 --fault-every 300 \
   -- -p smooth_lag:=5 -p reacquire:=true              # options of the node
 ```
 
-It exits with 1 if a check fails:
+It exits with 1 if a check fails. "Before" is the second fifth of the run, after the
+warm-up, and "end" its last fifth:
 
 | check | limit |
 | --- | --- |
-| memory of the node, from the first minutes to the end | +5 MB (`--max-growth-mb`) |
-| threads and open files | no more than at first |
-| CPU time per scan | 1.5 times that of the first minutes |
+| memory of the node, end against before | +5 MB (`--max-growth-mb`) |
+| threads and open files | no more than before |
+| CPU time per scan | 1.5 times that before |
 | scans with tracks, without those around a stopped engine | 99 % |
 | detections to tracks, 99 % of the scans | 0.25 s |
 | tracks after the engine was killed / hangs | 2 s / 7 s |
@@ -1640,8 +1641,8 @@ Two runs of 100 min at once, with the engine stopped 19 times in each (4 cores):
 
 | | 40 people, 20 scans/s | 200 people, 10 scans/s, `smooth_lag`, `reacquire`, `adaptive_noise`, `follow_pose_delay` |
 | --- | --- | --- |
-| memory of the node, first minutes / end | 77.1 / 77.3 MB | 81.3 / 81.4 MB |
-| CPU time per scan, first minutes / end | 4.7 / 5.6 ms | 19.3 / 23.1 ms |
+| memory of the node, before / end | 77.1 / 77.3 MB | 81.3 / 81.4 MB |
+| CPU time per scan, before / end | 4.7 / 5.6 ms | 19.3 / 23.1 ms |
 | detections to tracks, median / 99 % / worst | 5 / 9 / 53 ms | 24 / 56 / 94 ms |
 | scans with tracks, without those around a stopped engine | all 118,194 | all 59,098 |
 | tracks after a kill / a hang, at most | 0.7 / 5.9 s | 0.6 / 5.8 s |
