@@ -168,6 +168,15 @@ def test_ids_stay_unique_across_engine_restarts():
     assert remap(1) == 11
 
 
+def test_ids_of_a_node_that_is_started_again_are_new():
+    first, second = convert.IdRemapper(1000.0, 1000.5), convert.IdRemapper(1000.0, 1060.0)
+    assert first(1) == 51 and second(1) == 6001
+    second.engine_restarted()
+    assert second(1) == 6002
+    # Started without the launch file, or with a time of before the computer's restart.
+    assert convert.IdRemapper(0.0, 1000.0)(1) == convert.IdRemapper(2000.0, 1000.0)(1) == 1
+
+
 def test_restart_delay_backs_off():
     assert [convert.restart_delay(n) for n in (1, 2, 3, 10)] == [0.5, 1.0, 2.0, 10.0]
 

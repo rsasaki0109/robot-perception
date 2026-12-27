@@ -1,5 +1,8 @@
 """Starts the tracker node. Remap `detections` to your detector's topic; other
-parameters go into a YAML file given as `params_file`."""
+parameters go into a YAML file given as `params_file`. A node that ends is started
+again after a second (not after Ctrl-C), unless `respawn:=false`."""
+
+import time
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -9,6 +12,7 @@ from launch_ros.actions import Node
 
 def tracker_node(context):
     params_file = LaunchConfiguration("params_file").perform(context)
+    respawn = LaunchConfiguration("respawn").perform(context).lower() in ("true", "1")
     return [Node(
         package="robot_perception_ros",
         executable="tracker_node",
@@ -17,9 +21,13 @@ def tracker_node(context):
         parameters=[{
             "tracking_frame": LaunchConfiguration("tracking_frame"),
             "engine_executable": LaunchConfiguration("engine_executable"),
+            # The same for every start of the node, so that it does not use ids again.
+            "ids_since": time.monotonic(),
         }] + ([params_file] if params_file else []),
         remappings=[("detections", LaunchConfiguration("detections"))],
         output="screen",
+        respawn=respawn,
+        respawn_delay=1.0,
     )]
 
 
@@ -29,5 +37,6 @@ def generate_launch_description():
         DeclareLaunchArgument("tracking_frame", default_value="odom", description="a fixed frame"),
         DeclareLaunchArgument("engine_executable", default_value="robot-perception"),
         DeclareLaunchArgument("params_file", default_value="", description="YAML file with node parameters"),
+        DeclareLaunchArgument("respawn", default_value="true", description="start the node again when it ends"),
         OpaqueFunction(function=tracker_node),
     ])
