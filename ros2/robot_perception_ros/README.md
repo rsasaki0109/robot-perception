@@ -96,9 +96,14 @@ of 30 and 80 ms, 20 s each (Python, Jazzy):
 - In C++ (Jazzy) it is the same with a callback of 80 ms: the oldest tracks were 55 ms old with
   a queue of 1, 118 ms with 2, 721 ms with 10 and 5.1 s, still growing, with 100.
 - Why 2 in C++: with a queue of 1 on Humble, 8 of 40 starts of the program got only 40 % of the
-  arrays, up to 0.45 s late, for as long as they ran, although the program did nothing. With 2 none of 40
-  did, nor with 1 and `best_effort`, which may lose arrays instead. It was not seen in Python
-  (25 starts) nor on Jazzy and Kilted (14 each). Measured with the conda packages of Humble and its default middleware.
+  arrays, up to 0.45 s late, for as long as they ran, although the program did nothing; started
+  while this node was running, 3 of 56 got about half. With 2 none did (of 40 and 28), nor with 1
+  and `best_effort` (40), which may lose arrays instead. It was not seen in Python (25 starts)
+  nor on Jazzy and Kilted (14 each). Measured with the conda packages of Humble and its default
+  middleware.
+- This node receives the detections with a queue of 3 and does not have the problem: in 165
+  starts on Humble and 35 on Jazzy, with detections from Python and C++ programs and started
+  before and after them, no detections stayed away or came late.
 - A longer queue is right only for a program that needs every scan, such as a recorder, and
   keeps up on average. `tracks/pose_jump` needs one (10) in any case: each message counts.
 - In Python, decoding an array alone takes about 5 ms with 40 tracks and 16 to 20 ms with 200;
