@@ -14,12 +14,15 @@ def run(minutes=5, hz=10):
         "samples": [{"t": float(t), "node_mb": 75.0, "threads": 16, "files": 18, "cpu_s": 0.04 * t}
                     for t in range(end)],
         "sent": sent,
-        # The engine is killed at 100 s and hangs at 200 s.
-        "delays": [(t, 0.005) for t in sent if not (100 <= t < 100.7 or 200 <= t < 205.7)],
+        # The engine is killed at 100 s and hangs at 200 s; the node pauses at 250 s.
+        "delays": [(t, 0.005) for t in sent if not (100 <= t < 100.7 or 200 <= t < 205.7 or 250 <= t < 250.4)],
         "faults": [{"t": 100.0, "kind": "killed", "recovered_s": 0.7, "old_id": 40, "new_id": 41},
-                   {"t": 200.0, "kind": "hanging", "recovered_s": 5.7, "old_id": 80, "new_id": 81}],
+                   {"t": 200.0, "kind": "hanging", "recovered_s": 5.7, "old_id": 80, "new_id": 81},
+                   {"t": 250.0, "kind": "paused", "recovered_s": 0.45, "old_id": 90, "new_id": None, "kept_ids": 0.95}],
         "people": {"true": 20, "tracks": [19, 20, 21]},
         "max_growth_mb": 5.0,
+        "speed": [(float(t), 0.007) for t in range(end)],
+        "untransformed": 0,
     }
 
 
@@ -47,11 +50,29 @@ class JudgeTest(unittest.TestCase):
 
         def cpu(m):
             for s in m["samples"]:
-                s["cpu_s"] = 0.04 * s["t"] * (1 + s["t"] / 300)
+                s["cpu_s"] = 0.04 * s["t"] * (1 + s["t"] / 900)  # +31 % from the second fifth to the last
 
         self.only(leak, "memory")
         self.only(files, "open files")
         self.only(cpu, "CPU time")
+
+    def test_a_computer_that_becomes_slower_is_not_the_nodes_fault(self):
+        def slower(m):
+            for s in m["samples"]:
+                s["cpu_s"] = 0.04 * s["t"] + 0.02 * max(s["t"] - 150, 0)
+            m["speed"] = [(t, 0.007 if t < 150 else 0.0105) for t, _ in m["speed"]]
+
+        def faster(m):  # and hides that the node becomes slower
+            m["speed"] = [(t, 0.007 if t < 150 else 0.0050) for t, _ in m["speed"]]
+
+        self.assertEqual(self.failed(slower), [])
+        self.only(faster, "CPU time")
+        self.only(lambda m: m.update(speed=[]), "CPU time")
+
+    def test_what_a_pause_costs_is_found(self):
+        self.only(lambda m: m.update(untransformed=1), "scans dropped")
+        self.only(lambda m: m["faults"][2].update(recovered_s=2.0), "node paused")
+        self.only(lambda m: m["faults"][2].update(kept_ids=0.3), "ids kept")
 
     def test_the_start_may_grow(self):
         def change(m):
