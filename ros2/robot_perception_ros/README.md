@@ -68,6 +68,7 @@ The detector is not included: any node publishing `Detection3DArray` works
 
 ## Using the tracks in your program
 
+For Nav2 there is a ready [costmap layer](../robot_perception_nav2). For your own program,
 [`examples/track_receiver.py`](examples/track_receiver.py) and, in C++,
 [`robot_perception_examples`](../robot_perception_examples/src/track_receiver.cpp) are the same small
 node to copy: it takes the newest tracks, moves them on to the present, notices when none arrive and says where the

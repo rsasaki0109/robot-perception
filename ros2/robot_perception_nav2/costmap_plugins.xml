@@ -1,0 +1,5 @@
+<library path="robot_perception_nav2">
+  <class type="robot_perception_nav2::TracksLayer" base_class_type="nav2_costmap_2d::Layer">
+    <description>Marks tracked people where they are now and where they will be in the next seconds.</description>
+  </class>
+</library>

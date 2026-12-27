@@ -26,6 +26,8 @@ def version(root=ROOT):
                           (package / "package.xml", r"<version>([^<]+)</version>"),
                           (package.parent / "robot_perception_examples" / "package.xml",
                            r"<version>([^<]+)</version>"),
+                          (package.parent / "robot_perception_nav2" / "package.xml",
+                           r"<version>([^<]+)</version>"),
                           (package / "setup.py", r'version="([^"]+)"')):
         match = re.search(pattern, path.read_text())
         found[str(path.relative_to(root))] = match[1] if match else None

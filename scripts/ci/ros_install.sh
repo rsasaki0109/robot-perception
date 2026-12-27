@@ -16,7 +16,8 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-a
 # Without the option a list that cannot be downloaded is only a warning. If one
 # stays away it may be of a server that is not needed: the next step decides.
 "$retry" sudo apt-get -o APT::Update::Error-Mode=any update || echo "some package lists are missing" >&2
-packages=(ros-base tf2-ros-py vision-msgs visualization-msgs diagnostic-msgs derived-object-msgs)
+packages=(ros-base tf2-ros-py vision-msgs visualization-msgs diagnostic-msgs derived-object-msgs
+    nav2-costmap-2d)
 install=(sudo apt-get install -y --no-install-recommends "${packages[@]/#/ros-$distro-}"
     python3-pytest python3-setuptools python3-colcon-common-extensions)
 # Packages that are not in the lists fail here at once, without being tried again.
