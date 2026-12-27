@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10  # the default of 3 gives up within seconds
 
 jobs:
   quality:
@@ -20,7 +21,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the browser tracker (WebAssembly)
         run: |
-          rustup target add wasm32-unknown-unknown
+          scripts/ci/retry.sh rustup target add wasm32-unknown-unknown
           cargo build --release --target wasm32-unknown-unknown -p robot-perception-wasm
       - name: Format check
         run: cargo fmt --all -- --check
@@ -41,7 +42,7 @@ jobs:
         run: cargo run -p robot-perception -- demo --out-dir demo-out
       - name: Script unit tests
         run: |
-          python3 -m pip install --quiet numpy scipy pyyaml
+          scripts/ci/retry.sh python3 -m pip install --quiet numpy scipy pyyaml
           python3 -m unittest discover -s scripts/kitti -v
           python3 -m unittest discover -s scripts/coda -v
           python3 -m unittest discover -s scripts/crowdbot -v

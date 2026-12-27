@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_NET_RETRY: 10  # the default of 3 gives up within seconds
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -24,7 +27,7 @@ jobs:
       - name: Build and pack
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"
-          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          scripts/ci/retry.sh "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
           PATH="$RUNNER_TEMP/zig/bin:$PATH" scripts/release/package.sh dist
       - uses: actions/upload-artifact@v4
         with:
