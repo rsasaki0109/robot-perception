@@ -451,7 +451,12 @@ A tracker that is slower than its detector falls further behind with every
 scan, and its output looks fine: only old. The ROS 2 node therefore has at
 most `max_backlog` (2) scans in the engine; while these are not published, only
 the newest detections wait and older ones are skipped, which the diagnostics
-report. `tracks/markers` are built
+report. That includes detections that arrive while the node itself stands still:
+of up to 50 it uses the newest three and counts the others. Before, a queue of 3
+in the middleware dropped them unseen: with six pauses of 0.4 s at 20 Hz, 32 of
+240 scans were missing and 2 of them reported, now all of them; with pauses of
+1.5 s 1 of 138, now 334 of 336 in three runs. More than 50 in one pause (2.5 s at 20 Hz) are
+lost without being counted. `tracks/markers` are built
 only while someone subscribes, and once per second while the node is behind.
 
 Delay from publishing the detections to receiving the tracks, 10 Hz, simulated

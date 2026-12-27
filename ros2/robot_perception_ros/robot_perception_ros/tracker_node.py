@@ -59,6 +59,9 @@ def ns_to_stamp(ns):
 
 
 class TrackerNode(Node):
+    MAX_WAITING = 50  # arrays in the subscription; more in one pause are lost without being counted
+    MAX_ARRIVED = 3  # of those the newest that are used, unless `max_backlog` is 0
+
     def __init__(self, **kwargs):
         super().__init__("robot_perception_node", **kwargs)
         p = self.declare_parameter
@@ -134,11 +137,13 @@ class TrackerNode(Node):
         self.correction_pub = (self.create_publisher(TransformStamped, "tracks/pose_correction", 10)
                                if corrects else None)
         self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
-        # Short, so that old arrays do not pile up unseen before `on_message`.
-        # Raw, so that the arrays skipped under overload are not decoded.
+        # Long, so that `on_message` can count what came while the node was
+        # busy; it leaves out all but the newest. Raw, so that those are not
+        # decoded.
         # Humble's rclpy cannot tell when an array was received.
         on_message = self.on_message if hasattr(Subscription, "CallbackType") else lambda msg: self.on_message(msg, {})
-        self.create_subscription(Detection3DArray, "detections", on_message, 3, raw=True)
+        self.detections = self.create_subscription(Detection3DArray, "detections", on_message, self.MAX_WAITING,
+                                                   raw=True)
 
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
@@ -163,7 +168,8 @@ class TrackerNode(Node):
         self.untransformed = 0
         self.invalid = 0
         self.ignored_classes = convert.IgnoredClasses()
-        self.backlog = convert.Backlog(p("max_backlog", 2).value)
+        self.max_backlog = p("max_backlog", 2).value
+        self.backlog = convert.Backlog(self.max_backlog)
         self.last_message_time = None
         self.start_time = self.get_clock().now()
         self.start_engine()
@@ -224,13 +230,25 @@ class TrackerNode(Node):
 
     def on_message(self, msg, info):
         self.last_message_time = self.get_clock().now()
-        # When it reached this process, which is earlier if the node is busy.
-        received = info.get("received_timestamp")
-        waited = max(time.time() - received * 1e-9, 0.0) if received else 0.0
-        self.queue.append((msg, time.monotonic() - waited, self.waiting.read(time.monotonic())))
+        arrays = [(msg, info), *self.arrived()]
+        keep = self.MAX_ARRIVED if self.max_backlog else len(arrays)
+        self.backlog.skip(max(len(arrays) - keep, 0))
+        for msg, info in arrays[-keep:]:
+            # When it reached this process, which is earlier if the node is busy.
+            received = info.get("received_timestamp")
+            waited = max(time.time() - received * 1e-9, 0.0) if received else 0.0
+            self.queue.append((msg, time.monotonic() - waited, self.waiting.read(time.monotonic())))
         self.drain_queue()
         if self.queue and self.queue_timer.is_canceled():
             self.queue_timer.reset()
+
+    def arrived(self):
+        """Takes the arrays that wait in the subscription: [(serialized, info)]."""
+        arrays, handle = [], self.detections.handle
+        with handle:
+            while len(arrays) < self.MAX_WAITING and (taken := handle.take_message(Detection3DArray, True)):
+                arrays.append(taken)
+        return arrays
 
     def drain_queue(self):
         """Processes queued arrays in arrival order while their transform is
