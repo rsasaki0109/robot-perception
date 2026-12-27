@@ -14,7 +14,9 @@ domain of its own. Every --fault-every seconds the engine is killed or, every
 second time, made to hang.
 
 A leak shows only if it adds up to --max-growth-mb between the first minutes and
-the end, so a change that may leak needs a run of hours.
+the end, so a change that may leak needs a run of hours. The CPU time also follows
+the speed of the computer: if that check fails, repeat the run with nothing else
+running.
 
 Exit code: 0 all checks passed, 1 one failed, 2 it could not run.
 """
@@ -108,7 +110,7 @@ def judge(samples, delays, faults, sent, people, max_growth_mb):
 
     growth, apart = mean(last, "node_mb") - mean(first, "node_mb"), mean(last, "t") - mean(first, "t")
     check(growth <= max_growth_mb, f"memory of the node: {mean(first, 'node_mb'):.1f} MB, at the end "
-          f"{mean(last, 'node_mb'):.1f} MB ({growth / apart * 3600:+.1f} MB per hour)")
+          f"{mean(last, 'node_mb'):.1f} MB ({growth:+.1f} MB in {apart / 60:.0f} min)")
     for key, name in (("threads", "threads"), ("files", "open files")):
         a, b = max(s[key] for s in first), max(s[key] for s in last)
         check(b <= a, f"{name} of the node: {a}, at the end {b}")

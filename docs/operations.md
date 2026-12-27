@@ -1597,9 +1597,8 @@ over ROS topics and TF, markers included (4 cores, both at once):
 
 - After each of the 11 kills tracks came again within 0.7 s, and no old id was
   used again. 49 kills within 150 s do not add to the node's memory.
-- The node's memory still rises by 0.2 MB per 10 min at the end of the slower
-  run, but stays the same during the last half hour of the faster one, which had
-  four times as many scans.
+- The node's memory still rose by 0.2 MB per 10 min at the end of the slower
+  run. That is no leak: it stays the same in the longer runs below.
 - The median delays are the smallest and largest of those of 20 s each, measured
   by a listener that only reads the time stamps. A Python node that decodes every
   message cannot keep up with 80 scans/s and sees tracks up to 1 s late, from its
@@ -1607,6 +1606,51 @@ over ROS topics and TF, markers included (4 cores, both at once):
 - A hanging engine used to stop the tracks for good. It is now
   [restarted](#engine-process-supervision-ros-2): stopped on purpose twice,
   tracks came again after 5.7 s.
+
+#### Repeating a long run
+
+`scripts/soak/soak.py` runs the ROS 2 node with simulated people and stops its engine
+now and then, by turns killed and made to hang. It needs no recordings:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cargo build --release
+scripts/soak/soak.py                                  # 5 min, 40 people, 20 scans/s
+scripts/soak/soak.py --minutes 100 --people 200 --hz 10 --fault-every 300 \
+  -- -p smooth_lag:=5 -p reacquire:=true              # options of the node
+```
+
+It exits with 1 if a check fails:
+
+| check | limit |
+| --- | --- |
+| memory of the node, from the first minutes to the end | +5 MB (`--max-growth-mb`) |
+| threads and open files | no more than at first |
+| CPU time per scan | 1.5 times that of the first minutes |
+| scans with tracks, without those around a stopped engine | 99 % |
+| detections to tracks, 99 % of the scans | 0.25 s |
+| tracks after the engine was killed / hangs | 2 s / 7 s |
+| old ids used again | none |
+| tracks per simulated person | 0.8 to 1.2 |
+
+Nodes broken on purpose fail it: one that leaks, one that becomes slower, one
+that drops scans and one that reuses ids. A slowdown of less than half passes.
+
+Two runs of 100 min at once, with the engine stopped 19 times in each (4 cores):
+
+| | 40 people, 20 scans/s | 200 people, 10 scans/s, `smooth_lag`, `reacquire`, `adaptive_noise`, `follow_pose_delay` |
+| --- | --- | --- |
+| memory of the node, first minutes / end | 77.1 / 77.3 MB | 81.3 / 81.4 MB |
+| CPU time per scan, first minutes / end | 4.7 / 5.6 ms | 19.3 / 23.1 ms |
+| detections to tracks, median / 99 % / worst | 5 / 9 / 53 ms | 24 / 56 / 94 ms |
+| scans with tracks, without those around a stopped engine | all 118,194 | all 59,098 |
+| tracks after a kill / a hang, at most | 0.7 / 5.9 s | 0.6 / 5.8 s |
+
+- The CPU time rose in both runs in the same minutes, after an hour, and nodes
+  started afterwards were as slow at first (5.4 and 22.2 ms) and then faster. So
+  it was the computer that became slower, not the node.
+- The people are simulated and the network is the computer itself: this finds
+  what gets worse with time, not errors in tracking.
 
 ### Engine process supervision (ROS 2)
 
