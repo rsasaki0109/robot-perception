@@ -540,11 +540,15 @@ def diagnostic_status(health, problems=()):
 class IdRemapper:
     """Keeps published ids unique when the engine process restarts (its ids
     start again from 1): ids of each new engine run are shifted past every id
-    published before."""
+    published before.
 
-    def __init__(self):
-        self.offset = 0
-        self.max_published = 0
+    A node that is started again knows no old ids. With `since`, a time before
+    its first start, it begins at 100 ids for every second since then, which is
+    more than it gives to new objects."""
+
+    def __init__(self, since=0.0, now=0.0):
+        self.offset = int(100 * max(now - since, 0.0)) if since > 0 else 0
+        self.max_published = self.offset
 
     def __call__(self, engine_id):
         published = engine_id + self.offset

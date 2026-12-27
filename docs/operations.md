@@ -1700,6 +1700,14 @@ the node publishes no tracks. The engine reacts to a scan it rejects, too, so ba
 input does not cause a restart. With `restart_engine` off the hang is only
 reported.
 
+If the node itself ends, for example killed for lack of memory, the launch file
+starts it again after a second. The tracks start afresh, with ids above the old
+ones: they begin at 100 for every second since the launch file was started
+(`ids_since`), so the first ids are not 1. After a restart of the launch file
+itself, ids begin again. A node with a wrong parameter is started again and
+again, too; its error is in the log. While the node is down nobody publishes
+`/diagnostics`: watch for silence there, or on `tracks`.
+
 ### Restarting programs (ROS 2)
 
 How long tracks are missing after a restart depends mostly on how the old

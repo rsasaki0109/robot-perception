@@ -157,7 +157,7 @@ class TrackerNode(Node):
         self.markers = ArrayWriter(markers.Markers(), self.tracking_frame)
         self.last_marker_ids = set()
         self.last_markers_time = float("-inf")
-        self.ids = convert.IdRemapper()
+        self.ids = convert.IdRemapper(p("ids_since", 0.0).value, time.monotonic())
         self.engine_lock = threading.Lock()
         self.shutting_down = False
         self.engine_failures = 0

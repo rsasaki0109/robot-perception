@@ -37,11 +37,15 @@ grep -q "from_params_file" diagnostics.txt
 # Nothing is published to it, and it must say so rather than "ok".
 grep -q "no tracking output yet\|no detections" diagnostics.txt
 
-# Ctrl-C ends the node and its engine.
+# A node that is killed comes back.
+python3 "$packages/../scripts/ci/respawn_check.py" launch.log
+lines=$(wc -l < launch.log)
+
+# Ctrl-C ends the node and its engine, for good.
 kill -INT -- "-$launch"
 for _ in $(seq 20); do
     if ! kill -0 -- "-$launch" 2>/dev/null; then
-        if grep -q "Traceback\|process has died" launch.log; then
+        if tail -n "+$((lines + 1))" launch.log | grep -q "Traceback\|process has died"; then
             echo "the node did not stop cleanly"
             exit 1
         fi

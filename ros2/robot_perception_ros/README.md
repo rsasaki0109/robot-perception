@@ -52,7 +52,8 @@ See the tracks with `ros2 topic echo /tracks` or the markers in RViz (fixed fram
 | `no transform to odom` | publish TF from the detections' frame to `odom`; for a LiDAR that stands still, or detections already in a fixed frame, start with `tracking_frame:=<that frame>` |
 | `no detection has a class of class_map, only 'human'` | add the detector's names to `class_map`, in a parameter file, see below |
 
-Other parameters go into a file, given to the launch file as
+If the node ends for any reason but Ctrl-C, the launch file starts it again after a second
+(`respawn:=false`: it does not). Other parameters go into a file, given to the launch file as
 `params_file:=/path/to/params.yaml` (what it sets overrides the launch arguments):
 
 ```yaml
@@ -154,6 +155,7 @@ computers with synchronized clocks.
 | `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time; more than 50 arrays that arrive while the node is busy are still lost) |
 | `engine_timeout` | `5.0` | seconds without a reaction to a scan before the engine counts as hung and is restarted (0 disables) |
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
+| `ids_since` | `0.0` | a time (`time.monotonic()`) before the first start of the node, set by the launch file: ids then begin at 100 for every second since, so that a node that is started again does not use old ids (0: begin at 1) |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
 | `class_accel_spectral_density` | 10 for vehicles and bicycles | motion noise (m²/s³) of single engine classes, as `class=value`; other classes use the value in `engine_args`. `[""]`: none (also for the next three) |
 | `class_initial_velocity_variance` | 100 for vehicles, 25 for bicycles | the same for the velocity variance (m²/s²) of a new track |
