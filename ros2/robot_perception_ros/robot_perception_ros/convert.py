@@ -355,6 +355,21 @@ class IgnoredClasses:
         return problems, [("ignored_classes", names)]
 
 
+class AwakeClock:
+    """A clock that stands still while its program does. It has to be read
+    more often than every `MAX_STEP_S` to go on at full speed."""
+
+    MAX_STEP_S = 0.04  # the node reads it every 0.02 s while an array waits
+
+    def __init__(self):
+        self.time, self.last = 0.0, float("-inf")
+
+    def read(self, now):
+        self.time += min(now - self.last, self.MAX_STEP_S)
+        self.last = now
+        return self.time
+
+
 class Backlog:
     """Scans sent to the engine whose tracks are not published yet, so that
     the node can skip scans instead of falling ever further behind.

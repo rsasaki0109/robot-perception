@@ -131,7 +131,7 @@ computers with synchronized clocks.
 | `default_position_std` | `0.15` | position std (m) when the detection carries no covariance |
 | `class_position_std` | 0.3 for vehicles and bicycles | the same per class id, as `["1=0.3", ...]`; `[""]` uses `default_position_std` for all. Too small a value makes ids change, even of parked cars; `/diagnostics` then says `position_std_too_small` and which value is needed. Far too large a value mixes up objects next to each other (`position_std_too_large`) |
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
-| `tf_timeout` | `0.1` | seconds an array may wait for its transform |
+| `tf_timeout` | `0.1` | seconds an array may wait for its transform, from when the node got to it; time when the node stood still does not count |
 | `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |
 | `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time) |
 | `engine_timeout` | `5.0` | seconds without a reaction to a scan before the engine counts as hung and is restarted (0 disables) |
