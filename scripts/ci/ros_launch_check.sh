@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the ROS 2 packages with colcon, tests the C++ example, starts the node
+# Builds the ROS 2 packages with colcon, tests the C++ example and the Nav2 layer, starts the node
 # with its launch file as a user would, and waits for its first /diagnostics
 # message.
 #
@@ -11,11 +11,12 @@ workspace=$2
 packages=$(realpath "$(dirname "$0")/../../ros2")
 
 mkdir -p "$workspace/src"
-ln -sfn "$packages"/robot_perception_{ros,examples} "$workspace/src/"
+ln -sfn "$packages"/robot_perception_{ros,examples,nav2} "$workspace/src/"
 cd "$workspace"
-colcon build --packages-select robot_perception_ros robot_perception_examples
+colcon build --packages-select robot_perception_ros robot_perception_examples robot_perception_nav2
 source install/setup.bash
 python3 -m pytest -v -p no:cacheprovider "$packages/robot_perception_examples/test"
+build/robot_perception_nav2/test_tracks_layer
 
 cat > params.yaml <<'YAML'
 robot_perception_node:
