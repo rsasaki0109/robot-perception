@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Builds the ROS 2 package with colcon, starts it with its launch file as a user
-# would, and waits for its first /diagnostics message.
+# Builds the ROS 2 packages with colcon, tests the C++ example, starts the node
+# with its launch file as a user would, and waits for its first /diagnostics
+# message.
 #
 # usage: ros_launch_check.sh <robot-perception binary> <empty workspace directory>
 # Needs a sourced ROS 2 and colcon.
 set -eo pipefail
 engine=$(realpath "$1")
 workspace=$2
-package=$(realpath "$(dirname "$0")/../../ros2/robot_perception_ros")
+packages=$(realpath "$(dirname "$0")/../../ros2")
 
 mkdir -p "$workspace/src"
-ln -sfn "$package" "$workspace/src/robot_perception_ros"
+ln -sfn "$packages"/robot_perception_{ros,examples} "$workspace/src/"
 cd "$workspace"
-colcon build --packages-select robot_perception_ros
+colcon build --packages-select robot_perception_ros robot_perception_examples
 source install/setup.bash
+python3 -m pytest -v -p no:cacheprovider "$packages/robot_perception_examples/test"
 
 cat > params.yaml <<'YAML'
 robot_perception_node:

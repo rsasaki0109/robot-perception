@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>robot_perception_examples</name>
+  <version>0.1.0</version>
+  <description>Example of a C++ program that uses the tracks of robot_perception_ros.</description>
+  <maintainer email="rsasaki0109@gmail.com">rsasaki0109</maintainer>
+  <license>MIT OR Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>derived_object_msgs</depend>
+  <depend>diagnostic_msgs</depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

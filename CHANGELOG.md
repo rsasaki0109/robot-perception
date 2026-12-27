@@ -24,7 +24,8 @@ detector to objects with a stable id, position, velocity and covariance.
 **Interfaces**
 
 - `robot-perception stream`: JSON lines in, tracks out; `replay`, `evaluate`, `calibrate` and more for recordings.
-- Rust crates, a ROS 2 node (tested on Humble, Jazzy and Kilted) and a browser demo.
+- Rust crates, a ROS 2 node (tested on Humble, Jazzy and Kilted) with example programs that use
+  its tracks in Python and C++, and a browser demo.
 
 **Installing**
 

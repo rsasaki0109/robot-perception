@@ -24,6 +24,8 @@ def version(root=ROOT):
     found = {}
     for path, pattern in ((root / "Cargo.toml", r'(?m)^version = "([^"]+)"'),
                           (package / "package.xml", r"<version>([^<]+)</version>"),
+                          (package.parent / "robot_perception_examples" / "package.xml",
+                           r"<version>([^<]+)</version>"),
                           (package / "setup.py", r'version="([^"]+)"')):
         match = re.search(pattern, path.read_text())
         found[str(path.relative_to(root))] = match[1] if match else None
