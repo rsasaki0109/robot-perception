@@ -1699,3 +1699,32 @@ has not reacted to a scan for `engine_timeout` (5 s; 0 disables), and
 the node publishes no tracks. The engine reacts to a scan it rejects, too, so bad
 input does not cause a restart. With `restart_engine` off the hang is only
 reported.
+
+### Restarting programs (ROS 2)
+
+How long tracks are missing after a restart depends mostly on how the old
+program ended. From starting the process to the first tracks, detections at
+20 Hz, 8 to 12 restarts per case, with the default middleware (Fast DDS), in s
+(range of the medians / longest, on Humble and Jazzy; Kilted agrees where it was
+measured):
+
+| Restarted | ended by SIGINT or SIGTERM | killed (`kill -9`, a crash) |
+| --- | --- | --- |
+| this node | 0.4 to 0.5 / 2.4 | 1.0 / 1.6 |
+| a receiver in Python | 0.3 to 0.6 / 3.6 | 2.1 to 2.7 / 4.8 |
+
+A killed program cannot tell the others that it is gone, and the next one then
+finds them late. The engine is not a ROS program: when it crashes, the node stays
+and [restarts it](#engine-process-supervision-ros-2).
+
+- End programs with SIGINT or SIGTERM and let them shut down, as this node and
+  both example receivers do. A supervisor should wait before it sends SIGKILL.
+- The wait comes from the shared memory of Fast DDS. With
+  `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` in the environment of all programs, a
+  killed receiver was back after 0.3 s (median; 3 of 30 took 2 to 2.5 s) and a
+  killed node after 0.4 to 0.5 s (longest 0.6 s). In exchange every scan is
+  later: with 200 people at 10 Hz the tracks came after 28 ms instead of 18 ms.
+  This package does not set it, because it concerns the whole robot.
+- Cyclone DDS (Humble only, 10 restarts) needed 0.35 s after a kill.
+- Until the first tracks arrive, a program knows nothing about people: treat it
+  like an outage, not like an empty scene.

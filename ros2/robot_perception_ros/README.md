@@ -112,6 +112,8 @@ of 30 and 80 ms, 20 s each (Python, Jazzy):
   velocity x (now - stamp), as the example does; at 1.5 m/s, 0.2 s are 0.3 m.
 - An empty array means that nobody is tracked. No array at all means that something is wrong:
   do not take it for "nobody there", but stop using the last tracks after a time limit.
+- A program that was killed instead of ended gets its first tracks 2 to 5 s after its restart, otherwise
+  mostly within 0.6 s: see "Restarting programs" in [`docs/operations.md`](../../docs/operations.md).
 
 **Where does the time go?** The age of the tracks when your program gets to them has three parts.
 `track_age_ms` in `/diagnostics`, the largest of the last second, has the first two:
