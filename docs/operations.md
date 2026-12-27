@@ -1659,20 +1659,22 @@ With faults every 30 s for 8 min, five of each kind, the node passes with 40 peo
 20 scans/s and with 200 at 10 scans/s and the options above. After a pause of 0.4 s tracks
 came within 0.1 s of its end, with at least 88 % of the ids.
 
-Two runs of 100 min at once, with the engine stopped 19 times in each (4 cores), before
-the pauses and the fixed calculation were added:
+Two runs of 100 min at once with a fault every 200 s (4 cores) pass, too:
 
 | | 40 people, 20 scans/s | 200 people, 10 scans/s, `smooth_lag`, `reacquire`, `adaptive_noise`, `follow_pose_delay` |
 | --- | --- | --- |
-| memory of the node, before / end | 77.1 / 77.3 MB | 81.3 / 81.4 MB |
-| CPU time per scan, before / end | 4.7 / 5.6 ms | 19.3 / 23.1 ms |
-| detections to tracks, median / 99 % / worst | 5 / 9 / 53 ms | 24 / 56 / 94 ms |
-| scans with tracks, without those around a stopped engine | all 118,194 | all 59,098 |
-| tracks after a kill / a hang, at most | 0.7 / 5.9 s | 0.6 / 5.8 s |
+| memory of the node, before / end | 76.6 / 76.7 MB | 82.1 / 82.4 MB |
+| CPU time per scan, before / end | 4.8 / 5.0 ms | 20.9 / 21.5 ms |
+| the same without the change of the computer's speed | -1 % | 0 % |
+| detections to tracks, median / 99 % / worst | 5 / 9 / 35 ms | 26 / 47 / 99 ms |
+| scans with tracks, without those around a fault | all 117,725 | all 58,828 |
+| scans dropped for want of a transform | 0 | 0 |
+| tracks after 10 kills / 10 hangs / 9 pauses, at most | 0.6 / 5.8 / 0.4 s | 0.7 / 5.9 / 0.4 s |
+| ids kept in a pause, at least | 93 % | 97 % |
 
-- The CPU time rose in both runs in the same minutes, after an hour, and nodes
-  started afterwards were as slow at first (5.4 and 22.2 ms) and then faster. So
-  it was the computer that became slower, not the node.
+- In parts of 10 min, the CPU time per scan went from 4.1 up to 5.3 ms and from 17.8 up to
+  23.7 ms, in both runs in the same minutes. The fixed calculation did the same, so it was the
+  computer that became slower, not the node.
 - The people are simulated and the network is the computer itself: this finds
   what gets worse with time, not errors in tracking.
 
