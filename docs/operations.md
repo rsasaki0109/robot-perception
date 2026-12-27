@@ -1618,8 +1618,9 @@ over ROS topics and TF, markers included (4 cores, both at once):
 
 #### Repeating a long run
 
-`scripts/soak/soak.py` runs the ROS 2 node with simulated people and stops its engine
-now and then, by turns killed and made to hang. It needs no recordings:
+`scripts/soak/soak.py` runs the ROS 2 node with simulated people. Now and then it kills
+the engine, makes it hang or lets the whole node stand still for 0.4 s, by turns. It
+needs no recordings:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -1636,17 +1637,30 @@ warm-up, and "end" its last fifth:
 | --- | --- |
 | memory of the node, end against before | +5 MB (`--max-growth-mb`) |
 | threads and open files | no more than before |
-| CPU time per scan | 1.5 times that before |
-| scans with tracks, without those around a stopped engine | 99 % |
+| CPU time per scan, without the change of the computer's speed | 1.25 times that before |
+| scans with tracks, without those around a fault | 99 % |
+| scans dropped for want of a transform | none |
 | detections to tracks, 99 % of the scans | 0.25 s |
-| tracks after the engine was killed / hangs | 2 s / 7 s |
-| old ids used again | none |
+| tracks after the engine was killed / hangs / the node paused | 2 s / 7 s / 1.4 s |
+| old ids used again after a stop of the engine | none |
+| ids kept in a pause of the node | 50 %, since people come and go |
 | tracks per simulated person | 0.8 to 1.2 |
 
 Nodes broken on purpose fail it: one that leaks, one that becomes slower, one
-that drops scans and one that reuses ids. A slowdown of less than half passes.
+that drops scans and one that reuses ids; so does the node that dropped scans after a
+pause. A slowdown of 32 % is found, one of less than a quarter passes.
 
-Two runs of 100 min at once, with the engine stopped 19 times in each (4 cores):
+The speed of the computer is measured with a fixed calculation next to the node, 20 times
+per second. In ten runs of 2 to 8 min of nodes that do not become slower, one with three
+other busy programs in the second half, the node's CPU time changed by -10 to +13 %, and by
+-5 to +5 % after this correction.
+
+With faults every 30 s for 8 min, five of each kind, the node passes with 40 people at
+20 scans/s and with 200 at 10 scans/s and the options above. After a pause of 0.4 s tracks
+came within 0.1 s of its end, with at least 88 % of the ids.
+
+Two runs of 100 min at once, with the engine stopped 19 times in each (4 cores), before
+the pauses and the fixed calculation were added:
 
 | | 40 people, 20 scans/s | 200 people, 10 scans/s, `smooth_lag`, `reacquire`, `adaptive_noise`, `follow_pose_delay` |
 | --- | --- | --- |

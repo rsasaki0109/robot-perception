@@ -10,13 +10,15 @@ now and then, and checks that nothing gets worse.
 
 What follows `--` goes to the node. It runs from the source tree with the engine
 in target/release (or $ROBOT_PERCEPTION), on this computer only and in a ROS
-domain of its own. Every --fault-every seconds the engine is killed or, every
-second time, made to hang.
+domain of its own. Every --fault-every seconds something is stopped, by turns:
+the engine is killed, the engine is made to hang, the whole node stands still
+for a moment.
 
 The last fifth of the run is compared with its second fifth, after the warm-up.
 A leak shows only if it adds up to --max-growth-mb between them, so a change
 that may leak needs a run of hours. The CPU time also follows the speed of the
-computer: if that check fails, repeat the run with nothing else running.
+computer: a fixed calculation that runs next to the node takes that out, to
+about 15 %.
 
 Exit code: 0 all checks passed, 1 one failed, 2 it could not run.
 """
@@ -29,6 +31,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import signal
 import statistics
 import struct
@@ -42,13 +45,16 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path(os.environ.get("SOAK_PACKAGE", ROOT / "ros2" / "robot_perception_ros"))  # another copy to compare
 LOOP_S = 120.0  # the simulated scene repeats after this time
 WARM_UP = 0.2  # share of the run that is not compared with its end
-MAX_CPU_GROWTH = 1.5
+MAX_CPU_GROWTH = 1.25  # on a computer that stays as fast
 MIN_ANSWERED = 0.99
 MAX_P99_S = 0.25
 # Until tracks come again after the engine is gone (the node waits 0.5 s before
 # it starts another), and until the node kills an engine that hangs.
 MAX_RECOVERY_S = 2.0
 ENGINE_TIMEOUT_S = 5.0
+FAULTS = ("killed", "hanging", "paused")
+PAUSE_S = 0.4
+MIN_KEPT_IDS = 0.5  # some people come and go in the meantime, of few people a large share
 
 
 def scene(people, hz, seconds=LOOP_S, seed=0):
@@ -83,18 +89,40 @@ def scene(people, hz, seconds=LOOP_S, seed=0):
     return scans
 
 
+def reference():
+    """Prints every second when it is and how much CPU time a fixed calculation
+    took, of the kind the node does. It is done in small pieces 20 times per
+    second, as the node works: a piece takes up to twice as long as another,
+    depending on what the processor did before. Ends with the program that
+    reads it."""
+    r = random.Random(0)
+    line = json.dumps([{"id": i, "position": [r.random() for _ in range(3)],
+                        "covariance": [[r.random() for _ in range(6)] for _ in range(6)]} for i in range(40)])
+    while True:
+        start = time.thread_time()
+        for _ in range(20):
+            time.sleep(0.05)
+            tracks = json.loads(line)
+            [2.0 * x for track in tracks for row in track["covariance"] for x in row]
+            json.dumps(tracks)
+        print(time.monotonic(), time.thread_time() - start, flush=True)
+
+
 def percentile(values, share):
     ordered = sorted(values)
     return ordered[min(int(len(ordered) * share), len(ordered) - 1)]
 
 
-def judge(samples, delays, faults, sent, people, max_growth_mb):
+def judge(samples, delays, faults, sent, people, max_growth_mb, speed, untransformed):
     """[(ok, text)] of a run.
 
     samples: per second {"t", "node_mb", "threads", "files", "cpu_s"}
     delays: [(t of the scan, s until its tracks)]; sent: [t] of all scans
-    faults: [{"t", "kind", "recovered_s" or None, "old_id", "new_id"}]
+    faults: [{"t", "kind", "recovered_s" or None, "old_id", "new_id"}], with
+        "kept_ids" (a share) in place of the ids for a pause of the node
     people: {"true": number of simulated people, "tracks": [numbers of tracks]}
+    speed: [(t, CPU time of the fixed calculation)]
+    untransformed: scans that the node dropped for want of a transform
     """
     results = []
 
@@ -115,34 +143,46 @@ def judge(samples, delays, faults, sent, people, max_growth_mb):
         a, b = max(s[key] for s in first), max(s[key] for s in last)
         check(b <= a, f"{name} of the node: {a}, at the end {b}")
 
-    def cpu(part):
-        scans = bisect(sent, part[-1]["t"]) - bisect(sent, part[0]["t"])
-        return (part[-1]["cpu_s"] - part[0]["cpu_s"]) / max(scans, 1) * 1e3
-
-    a, b = cpu(first), cpu(last)
-    check(b <= MAX_CPU_GROWTH * a, f"CPU time of the node per scan: {a:.1f} ms, at the end {b:.1f} ms")
-
-    # Scans while the engine is away have no tracks, or late ones.
+    # Scans while the engine is away have no tracks, or late ones, and cost less.
     def undisturbed(t):
         return t > 2.0 and not any(-0.5 <= t - f["t"] <= (f["recovered_s"] or math.inf) + 1.0 for f in faults)
+
+    def cpu(part):
+        steps = [(a, b) for a, b in zip(part, part[1:]) if undisturbed(a["t"]) and undisturbed(b["t"])]
+        scans = sum(bisect(sent, b["t"]) - bisect(sent, a["t"]) for a, b in steps)
+        return sum(b["cpu_s"] - a["cpu_s"] for a, b in steps) / max(scans, 1) * 1e3
+
+    def fixed(part):
+        return statistics.fmean([s for t, s in speed if part[0]["t"] <= t <= part[-1]["t"]] or [math.nan])
+
+    a, b, slower = cpu(first), cpu(last), fixed(last) / fixed(first)
+    check(b <= MAX_CPU_GROWTH * slower * a, f"CPU time of the node per scan: {a:.1f} ms, at the end {b:.1f} ms; "
+          f"{100 * (b / a / slower - 1):+.0f} % without the change of the computer's speed ({100 * (slower - 1):+.0f} %)")
 
     expected = sum(map(undisturbed, sent))
     kept = [d for t, d in delays if undisturbed(t)]
     check(len(kept) >= MIN_ANSWERED * expected and expected,
-          f"scans with tracks: {len(kept)} of {expected} (without those around a stopped engine)")
+          f"scans with tracks: {len(kept)} of {expected} (without those around a fault)")
+    check(untransformed == 0, f"scans dropped for want of a transform: {untransformed}")
     if kept:
         p99 = percentile(kept, 0.99)
         check(p99 <= MAX_P99_S, f"detections to tracks: median {statistics.median(kept) * 1e3:.0f} ms, "
               f"99 % within {p99 * 1e3:.0f} ms, worst {max(kept) * 1e3:.0f} ms")
-    for kind, limit in (("killed", MAX_RECOVERY_S), ("hanging", MAX_RECOVERY_S + ENGINE_TIMEOUT_S)):
+    for name, kind, limit in (("engine", "killed", MAX_RECOVERY_S),
+                              ("engine", "hanging", MAX_RECOVERY_S + ENGINE_TIMEOUT_S),
+                              ("node", "paused", 1.0 + PAUSE_S)):
         times = [f["recovered_s"] for f in faults if f["kind"] == kind]
         if times:
             back = [t for t in times if t is not None]
             check(len(back) == len(times) and max(back) <= limit,
-                  f"engine {kind}: tracks again {len(back)} of {len(times)} times"
+                  f"{name} {kind}: tracks again {len(back)} of {len(times)} times"
                   + (f", after at most {max(back):.1f} s" if back else ""))
-    reused = [f for f in faults if f["new_id"] is not None and f["new_id"] <= f["old_id"]]
-    check(not reused, f"old ids used again after {len(reused)} of {len(faults)} stops of the engine")
+    stops = [f for f in faults if f["kind"] != "paused"]
+    reused = [f for f in stops if f["new_id"] is not None and f["new_id"] <= f["old_id"]]
+    check(not reused, f"old ids used again after {len(reused)} of {len(stops)} stops of the engine")
+    kept_ids = [f["kept_ids"] for f in faults if f.get("kept_ids") is not None]
+    if kept_ids:
+        check(min(kept_ids) >= MIN_KEPT_IDS, f"ids kept in a pause of the node: at least {100 * min(kept_ids):.0f} %")
     share = statistics.median(people["tracks"]) / people["true"] if people["tracks"] else 0.0
     check(0.8 <= share <= 1.2, f"tracks per simulated person (median): {share:.2f}")
     return results
@@ -172,6 +212,7 @@ class Run:
     def __init__(self, args, node_process):
         import rclpy
         from derived_object_msgs.msg import ObjectWithCovarianceArray
+        from diagnostic_msgs.msg import DiagnosticArray
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.node import Node
         from tf2_ros import TransformBroadcaster
@@ -182,6 +223,7 @@ class Run:
         self.waiting, self.delays, self.sent = {}, [], []
         self.samples, self.faults, self.track_counts = [], [], []
         self.fault, self.highest_id, self.received = None, 0, 0
+        self.ids, self.untransformed, self.speed, self.start = set(), 0, [], math.inf
         self.lock = threading.Lock()
         rclpy.init()
         self.node = Node("soak")
@@ -191,9 +233,21 @@ class Run:
         # delay of this program would count as the node's.
         self.node.create_subscription(ObjectWithCovarianceArray, "tracks", self.on_tracks, 50, raw=True)
         self.node.create_subscription(MarkerArray, "tracks/markers", lambda data: None, 10, raw=True)
+        self.node.create_subscription(DiagnosticArray, "/diagnostics", self.on_diagnostics, 10)
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         threading.Thread(target=self.executor.spin, daemon=True).start()
+
+    def on_diagnostics(self, message):
+        if time.monotonic() - self.start > 3.0:  # the first transforms may come late
+            for found in re.findall(r"no transform to \S+: (\d+)", " ".join(s.message for s in message.status)):
+                self.untransformed += int(found)
+
+    def read_speed(self, lines):
+        for line in lines:
+            now, seconds = map(float, line.split())
+            if now > self.start:
+                self.speed.append((now - self.start, seconds))
 
     def on_tracks(self, data):
         from derived_object_msgs.msg import ObjectWithCovarianceArray
@@ -214,11 +268,16 @@ class Run:
         if restarted:
             if not ids:
                 return
-            fault.update(recovered_s=now - self.start - fault["t"], new_id=min(ids))
+            fault["recovered_s"] = now - self.start - fault["t"]
+            if fault["kind"] == "paused":
+                fault["kept_ids"] = len(self.ids.intersection(ids)) / max(len(self.ids), 1)
+            else:
+                fault["new_id"] = min(ids)
             self.fault = None
         elif fault is None and ids:
             self.track_counts.append(len(ids))
         self.highest_id = max([self.highest_id, *ids])
+        self.ids = set(ids)
 
     def messages(self):
         """The scans of `scene`: (pose, serialized detections), to be stamped."""
@@ -238,14 +297,18 @@ class Run:
             out.append(((x, y, yaw), bytearray(serialize_message(array))))
         return out
 
-    def stop_engine(self, t):
+    def cause_fault(self, t):
         engine = child(self.process.pid)
         if engine is None:
             return
-        kind = "hanging" if len(self.faults) % 2 else "killed"
+        kind = FAULTS[len(self.faults) % len(FAULTS)]
         self.fault = {"t": t, "kind": kind, "recovered_s": None, "old_id": self.highest_id, "new_id": None}
         self.faults.append(self.fault)
-        os.kill(engine, signal.SIGSTOP if kind == "hanging" else signal.SIGKILL)
+        if kind == "paused":
+            self.process.send_signal(signal.SIGSTOP)
+            threading.Timer(PAUSE_S, self.process.send_signal, [signal.SIGCONT]).start()
+        else:
+            os.kill(engine, signal.SIGSTOP if kind == "hanging" else signal.SIGKILL)
 
     def feed(self):
         from geometry_msgs.msg import TransformStamped
@@ -288,7 +351,7 @@ class Run:
             # Long enough before the end to see the tracks come again.
             if t >= next_fault and t < end - 2 * (ENGINE_TIMEOUT_S + MAX_RECOVERY_S):
                 next_fault += self.args.fault_every
-                self.stop_engine(t)
+                self.cause_fault(t)
             if t >= next_line:
                 next_line += 60.0
                 print(f"{t / 60:.0f} min: {self.samples[-1]['node_mb']:.1f} MB, {len(self.delays)} of "
@@ -324,7 +387,7 @@ def main():
     parser.add_argument("--people", type=int, default=40)
     parser.add_argument("--hz", type=float, default=20.0, help="scans per second")
     parser.add_argument("--fault-every", type=float, default=60.0, metavar="SECONDS",
-                        help="stop the engine this often; 0: never")
+                        help="kill or stop the engine or pause the node this often; 0: never")
     parser.add_argument("--max-growth-mb", type=float, default=5.0)
     parser.add_argument("--json", type=Path, help="write the measurements to this file")
     parser.add_argument("node_args", nargs="*", metavar="-- -p name:=value")
@@ -351,6 +414,9 @@ def main():
         node = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True,
                                 env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)})
         run = Run(args, node)
+        fixed = subprocess.Popen([sys.executable, "-c", "import soak; soak.reference()"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, cwd=Path(__file__).parent)
+        threading.Thread(target=run.read_speed, args=[fixed.stdout], daemon=True).start()
         try:
             run.feed()
             ended = shut_down(node)
@@ -362,16 +428,19 @@ def main():
             if node.poll() is None:
                 node.kill()
                 node.wait()
+            fixed.kill()
+            fixed.wait()
             run.close()
         results = [ended]
         if len(run.samples) >= 30:
             results += judge(run.samples, run.delays, run.faults, run.sent,
-                             {"true": args.people, "tracks": run.track_counts}, args.max_growth_mb)
+                             {"true": args.people, "tracks": run.track_counts}, args.max_growth_mb,
+                             run.speed, run.untransformed)
         for ok, text in results:
             print("ok    " if ok else "FAILED", text)
         if args.json:
             args.json.write_text(json.dumps({"results": results, "samples": run.samples, "faults": run.faults,
-                                             "delays": run.delays, "tracks": run.track_counts}))
+                                             "delays": run.delays, "tracks": run.track_counts, "speed": run.speed}))
         if all(ok for ok, _ in results):
             return 0
         log.seek(0)
