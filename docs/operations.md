@@ -427,7 +427,10 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
 - "engine process not running" and, once, "engine exited with code X" → ERROR.
 - "no detections for X s" → ERROR, after `input_timeout`.
 - "no transform to odom: N scans dropped" → ERROR: TF did not know the frame or
-  the time of the detections within `tf_timeout`.
+  the time of the detections within `tf_timeout`. The time runs from when the node got
+  to the detections and only while it runs: after a pause (a busy computer) the transforms
+  are there but not read yet. It used to run from their time stamp, and each of 6 pauses
+  of 0.2 or 0.4 s cost a scan that could be used.
 - "N invalid detections left out" → WARN: they had a NaN or an infinity.
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value

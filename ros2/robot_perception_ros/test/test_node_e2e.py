@@ -310,6 +310,20 @@ def test_the_age_of_the_tracks_includes_the_time_before_the_node():
     assert slow and all(v["track_age_ms"] - v["processing_delay_ms"] > 280.0 for v in slow), values
 
 
+def test_a_pause_of_the_node_costs_no_scan_that_it_still_gets():
+    # Afterwards the transforms wait to be read, as the detections do.
+    with running() as (tracker, scene):
+        start = time.monotonic()
+        for tick in range(150):
+            time.sleep(max(start + 0.02 * tick - time.monotonic(), 0.0))
+            scene.step(tick % 5 == 4)
+            if tick in (60, 100):
+                tracker.executor.create_task(time.sleep, 0.35)
+    assert not any("no transform" in m for _, m in scene.messages()), scene.messages()
+    # The subscription keeps three arrays, so one of the four may go.
+    assert len(scene.tracks) >= 27, len(scene.tracks)
+
+
 def test_a_stamp_far_in_the_future_costs_only_its_scan():
     def hour_ahead(message):
         message.header.stamp.sec += 3600

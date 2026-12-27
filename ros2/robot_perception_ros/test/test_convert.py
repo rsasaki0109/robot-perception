@@ -233,6 +233,14 @@ def test_health_summary_keeps_problems_through_an_engine_restart():
     assert summary.take() == (None, [])
 
 
+def test_awake_clock_leaves_out_the_time_the_program_stood_still():
+    clock = convert.AwakeClock()
+    start = clock.read(5.0)
+    assert clock.read(5.02) - start == pytest.approx(0.02)
+    assert clock.read(6.0) - start == pytest.approx(0.06)
+    assert clock.read(6.03) - start == pytest.approx(0.09)
+
+
 def test_backlog_is_busy_until_the_tracks_are_published():
     backlog = convert.Backlog(limit=2)
     backlog.sent(100, received=0.0, now=0.01)

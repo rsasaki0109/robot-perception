@@ -120,7 +120,8 @@ class TrackerNode(Node):
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.queue = deque()
+        self.queue = deque()  # (array, when it was received, `self.waiting` at that time)
+        self.waiting = convert.AwakeClock()
         # Runs only while an array waits.
         self.queue_timer = self.create_timer(0.02, self.drain_queue)
         self.queue_timer.cancel()
@@ -226,7 +227,7 @@ class TrackerNode(Node):
         # When it reached this process, which is earlier if the node is busy.
         received = info.get("received_timestamp")
         waited = max(time.time() - received * 1e-9, 0.0) if received else 0.0
-        self.queue.append((msg, time.monotonic() - waited))
+        self.queue.append((msg, time.monotonic() - waited, self.waiting.read(time.monotonic())))
         self.drain_queue()
         if self.queue and self.queue_timer.is_canceled():
             self.queue_timer.reset()
@@ -234,7 +235,9 @@ class TrackerNode(Node):
     def drain_queue(self):
         """Processes queued arrays in arrival order while their transform is
         available; drops the oldest once it has waited longer than
-        `tf_timeout`. While the engine or this node is behind, only the
+        `tf_timeout`. That is counted from when this node got to it, without
+        times when the node stood still: after those its transform may have
+        arrived but not been read yet. While the engine or this node is behind, only the
         newest array waits; the older ones are skipped."""
         while self.queue:
             if self.backlog.busy(time.monotonic()):
@@ -242,17 +245,13 @@ class TrackerNode(Node):
                 while len(self.queue) > 1:
                     self.queue.popleft()
                 return
-            msg, received = self.queue[0]
+            msg, received, since = self.queue[0]
             if isinstance(msg, bytes):
                 msg = detections.read(msg)
-                self.queue[0] = (msg, received)
+                self.queue[0] = (msg, received, since)
             transform = self.lookup(msg)
             if transform is None:
-                age = self.get_clock().now().nanoseconds - msg.stamp_ns
-                # A stamp far ahead of the clock never gets old: it must not
-                # hold up the arrays behind it.
-                ahead = age < 0 and (time.monotonic() - received) * 1e9 > self.tf_timeout.nanoseconds
-                if age < self.tf_timeout.nanoseconds and not ahead:
+                if self.waiting.read(time.monotonic()) - since < self.tf_timeout.nanoseconds * 1e-9:
                     return
                 self.queue.popleft()
                 self.untransformed += 1
