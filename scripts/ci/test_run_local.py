@@ -56,7 +56,9 @@ class PlanTest(unittest.TestCase):
             {"uses": "actions/checkout@v4"},
             {"uses": "dtolnay/rust-toolchain@1.89.0"},
             {"name": "ROS", "run": "sudo apt-get install -y ros"},
-            {"name": "tests", "run": "python3 -m pip install --quiet numpy\npython3 -m unittest\n", "env": {"A": 1}},
+            {"name": "tests",
+             "run": "python3 -m pip install --quiet numpy\nscripts/ci/retry.sh python3 -m pip install scipy\n"
+                    "python3 -m unittest\n", "env": {"A": 1}},
         ]}
         self.assertEqual(run_local.plan(job), ("1.89.0", [], [("tests", "python3 -m unittest\n", {"A": "1"})]))
 

@@ -76,7 +76,7 @@ def plan(job):
             raise Unsupported(f"an expression in step {name!r}")
         if "apt-get install" in script or "ros_install.sh" in script:
             continue  # checked by missing()
-        script = re.sub(r"(?m)^\s*(/usr/bin/)?python3 -m pip install .*\n?", "", script)
+        script = re.sub(r"(?m)^\s*(scripts/ci/retry\.sh )?(/usr/bin/)?python3 -m pip install .*\n?", "", script)
         if script.strip():
             steps.append((name, script, env))
     return toolchain, components, steps
