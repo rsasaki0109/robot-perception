@@ -13,10 +13,10 @@ in target/release (or $ROBOT_PERCEPTION), on this computer only and in a ROS
 domain of its own. Every --fault-every seconds the engine is killed or, every
 second time, made to hang.
 
-The last fifth of the run is compared with its second fifth, after the warm-up. A
-leak shows only if it adds up to --max-growth-mb between them, so a change that may leak needs a run of hours. The CPU time also follows
-the speed of the computer: if that check fails, repeat the run with nothing else
-running.
+The last fifth of the run is compared with its second fifth, after the warm-up.
+A leak shows only if it adds up to --max-growth-mb between them, so a change
+that may leak needs a run of hours. The CPU time also follows the speed of the
+computer: if that check fails, repeat the run with nothing else running.
 
 Exit code: 0 all checks passed, 1 one failed, 2 it could not run.
 """
