@@ -29,7 +29,7 @@ class TrackReceiver(Node):
         # Older tracks are not used, and no tracks for so long are an error (s).
         self.max_age = self.declare_parameter("max_age", 0.5).value
         self.worst = None  # (age, wait and decoding here, or None) since the last report
-        self.tracker_delay = None
+        self.published_age = None
         self.last_array = time.monotonic()
         # Humble's rclpy cannot tell when a message arrived.
         on_tracks = self.on_tracks if hasattr(Subscription, "CallbackType") else lambda m: self.on_tracks(m, {})
@@ -61,8 +61,8 @@ class TrackReceiver(Node):
     def on_diagnostics(self, message):
         for status in message.status:
             for value in status.values:
-                if value.key == "processing_delay_ms":
-                    self.tracker_delay = float(value.value) * 1e-3
+                if value.key == "track_age_ms":
+                    self.published_age = float(value.value) * 1e-3
 
     def report(self):
         silent = time.monotonic() - self.last_array
@@ -73,9 +73,8 @@ class TrackReceiver(Node):
         (age, wait), self.worst = self.worst, None
         text = f"tracks up to {age:.2f} s old: "
         text += "wait in this program unknown" if wait is None else f"{wait:.2f} s waiting for this program"
-        if self.tracker_delay is not None:
-            text += f", at most {self.tracker_delay:.2f} s in the tracker"
-        text += ", the rest before the tracker or on the way"
+        if self.published_age is not None:
+            text += f", up to {self.published_age:.2f} s old when published"
         # One statement each: rclpy ties the level to the line.
         if age > self.max_age:
             self.get_logger().warning(text + "; not used")

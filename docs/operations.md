@@ -432,6 +432,10 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value
   `processing_delay_ms` is the longest delay since the last message.
+- "tracks X s old when published" → WARN: more than 0.5 s after the time stamp of the
+  detections, though the node needed less. The value `track_age_ms`, the largest since the
+  last message, adds what came before the node: the detector and the network. It compares
+  the time stamps with this computer's clock; a negative value means that they are ahead of it.
   Tracks can be old in the program that receives them all the same, see
   [Using the tracks in your program](../ros2/robot_perception_ros/README.md#using-the-tracks-in-your-program).
 - "no detection has a class of class_map" → WARN: every detection so far was left

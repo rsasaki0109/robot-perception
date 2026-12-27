@@ -373,7 +373,7 @@ class Backlog:
         self.progress = float("-inf")
         self.reading = False
         self.unanswered_since = None
-        self.skipped, self.worst_delay = 0, None
+        self.skipped, self.worst_delay, self.worst_age = 0, None, None
 
     def clear(self):
         """The engine was restarted."""
@@ -404,10 +404,11 @@ class Backlog:
         with self.lock:
             return self.unanswered_since
 
-    def published(self, stamp_ns, now):
-        """The tracks of the scan are out; so are those of all scans before
-        it, or they were rejected."""
+    def published(self, stamp_ns, now, age):
+        """The tracks of the scan are out, `age` seconds after its stamp; so
+        are those of all scans before it, or they were rejected."""
         with self.lock:
+            self.worst_age = age if self.worst_age is None else max(self.worst_age, age)
             if all(stamp != stamp_ns for stamp, _ in self.scans):
                 return
             while True:
@@ -435,8 +436,8 @@ class Backlog:
     def take(self):
         """(problems, values) for `diagnostic_status` since the last call."""
         with self.lock:
-            skipped, delay = self.skipped, self.worst_delay
-            self.skipped, self.worst_delay = 0, None
+            skipped, delay, age = self.skipped, self.worst_delay, self.worst_age
+            self.skipped, self.worst_delay, self.worst_age = 0, None, None
         problems, values = [], []
         if skipped:
             problems.append((DIAGNOSTIC_WARN, f"overloaded: {skipped} scans skipped"))
@@ -444,6 +445,10 @@ class Backlog:
             values.append(("processing_delay_ms", f"{delay * 1e3:.1f}"))
             if delay > self.LATE_S:
                 problems.append((DIAGNOSTIC_WARN, f"tracks published {delay:.1f} s late"))
+        if age is not None:
+            values.append(("track_age_ms", f"{age * 1e3:.1f}"))
+            if age > self.LATE_S and (delay or 0.0) <= self.LATE_S:
+                problems.append((DIAGNOSTIC_WARN, f"tracks {age:.1f} s old when published"))
         return problems, values
 
 

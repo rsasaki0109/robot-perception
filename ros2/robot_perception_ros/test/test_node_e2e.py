@@ -33,6 +33,7 @@ else:
 from derived_object_msgs.msg import ObjectWithCovarianceArray  # noqa: E402
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus  # noqa: E402
 from geometry_msgs.msg import TransformStamped  # noqa: E402
+from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
@@ -296,6 +297,17 @@ def test_a_slow_engine_costs_scans_but_the_tracks_catch_up():
     assert abs(stamps[-1] - last_scan) < 0.15
     warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
     assert any("scans skipped" in m for m in warnings) and any("late" in m for m in warnings), scene.messages()
+
+
+def test_the_age_of_the_tracks_includes_the_time_before_the_node():
+    def seen_earlier(message):  # a detector that takes 0.3 s
+        message.header.stamp = (Time.from_msg(message.header.stamp) - Duration(seconds=0.3)).to_msg()
+
+    scene = run_scene(changes=dict.fromkeys(range(5, 40), seen_earlier))
+    values = [{v.key: float(v.value) for v in s.values if v.key in ("processing_delay_ms", "track_age_ms")}
+              for a in scene.diagnostics for s in a.status]
+    slow = [v for v in values if v.get("track_age_ms", 0.0) >= 300.0]
+    assert slow and all(v["track_age_ms"] - v["processing_delay_ms"] > 280.0 for v in slow), values
 
 
 def test_a_stamp_far_in_the_future_costs_only_its_scan():
