@@ -239,11 +239,11 @@ def test_backlog_is_busy_until_the_tracks_are_published():
     assert not backlog.busy(0.02) and not backlog.behind()
     backlog.sent(200, received=0.1, now=0.11)
     assert backlog.busy(0.12) and backlog.behind()
-    backlog.published(150, 0.2)  # unknown stamp
+    backlog.published(150, 0.2, age=0.25)  # unknown stamp
     assert backlog.busy(0.2)
-    backlog.published(200, 0.3)  # 100 was rejected
+    backlog.published(200, 0.3, age=0.22)  # 100 was rejected
     assert not backlog.busy(0.3)
-    assert backlog.take() == ([], [("processing_delay_ms", "200.0")])
+    assert backlog.take() == ([], [("processing_delay_ms", "200.0"), ("track_age_ms", "250.0")])
     assert backlog.take() == ([], [])
 
 
@@ -251,10 +251,20 @@ def test_backlog_reports_skipped_scans_and_late_tracks():
     backlog = convert.Backlog(limit=1)
     backlog.sent(100, received=0.0, now=0.0)
     backlog.skip(3)
-    backlog.published(100, 0.7)
+    backlog.published(100, 0.7, age=0.8)
     problems, _ = backlog.take()
     assert problems == [(convert.DIAGNOSTIC_WARN, "overloaded: 3 scans skipped"),
                         (convert.DIAGNOSTIC_WARN, "tracks published 0.7 s late")]
+
+
+def test_backlog_reports_old_tracks_though_the_node_was_quick():
+    backlog = convert.Backlog(limit=1)
+    for age in (0.4, 0.6):  # below and above the limit of 0.5 s
+        backlog.sent(100, received=0.0, now=0.0)
+        backlog.published(100, 0.01, age)
+        problems, values = backlog.take()
+        assert ("track_age_ms", f"{age * 1e3:.1f}") in values
+        assert problems == ([(convert.DIAGNOSTIC_WARN, "tracks 0.6 s old when published")] if age > 0.5 else [])
 
 
 def test_backlog_does_not_wait_forever_for_rejected_scans():

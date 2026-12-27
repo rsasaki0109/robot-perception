@@ -353,7 +353,9 @@ class TrackerNode(Node):
                 self.correction_pub.publish(
                     self.transform_message(frame, frame["pose_correction"] or convert.IDENTITY_4X4))
             self.publish(frame)
-            self.backlog.published(frame["timestamp_ns"], time.monotonic())
+            stamp_ns = frame["timestamp_ns"]
+            self.backlog.published(stamp_ns, time.monotonic(),
+                                   (self.get_clock().now().nanoseconds - stamp_ns) * 1e-9)
 
     def read_engine(self, engine):
         for line in engine.stdout:

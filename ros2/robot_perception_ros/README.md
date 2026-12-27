@@ -12,7 +12,7 @@ process); the node only converts messages and applies TF.
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
 | out | `tracks/markers` | `visualization_msgs/MarkerArray`, only while someone subscribes (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
-| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `detection_gaps class N 15-20 m`: how often the detections of tracked objects of a class pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, `ignored_classes`: classes left out because `class_map` lacks them (a warning if that is all there is), no detections for `input_timeout` |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `detection_gaps class N 15-20 m`: how often the detections of tracked objects of a class pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, `processing_delay_ms`: how long the node needed at most, `track_age_ms`: how old the tracks were at most when published, `ignored_classes`: classes left out because `class_map` lacks them (a warning if that is all there is), no detections for `input_timeout` |
 | out | `tracks/pose_jump` | `geometry_msgs/TransformStamped`, only when the ego pose jumped in `tracking_frame`: the transform the tracks of this scan were moved by. Apply it to positions remembered from earlier scans |
 | out | `tracks/pose_correction` | `geometry_msgs/TransformStamped` just before the tracks of every scan, only with `follow_pose_delay` or `pose_correction`: what the ego pose from TF was corrected by, the identity if by nothing. TF itself is not changed: to get the tracks relative to the robot, use (this transform) x (TF from the robot to `tracking_frame` at the same stamp) as the robot's pose |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
@@ -28,8 +28,8 @@ the tracks follow a jump (not when the detections already arrive in
 `tracking_frame`: the pose is unknown then). Arrays wait up to `tf_timeout`
 for their transform; without one they are dropped, and `/diagnostics` reports it.
 
-On Humble, `rclpy` does not say when a message was received, so the reported
-lateness of the tracks leaves out the time an array waited while the node was busy.
+On Humble, `rclpy` does not say when a message was received, so `processing_delay_ms`
+leaves out the time an array waited while the node was busy. `track_age_ms` has it on every version.
 
 ## Build and run
 
@@ -97,13 +97,14 @@ of 30 and 80 ms, 20 s each (Python, Jazzy):
 - An empty array means that nobody is tracked. No array at all means that something is wrong:
   do not take it for "nobody there", but stop using the last tracks after a time limit.
 
-**Where does the time go?** The age of the tracks when your program gets to them has three parts:
+**Where does the time go?** The age of the tracks when your program gets to them has three parts.
+`track_age_ms` in `/diagnostics`, the largest of the last second, has the first two:
 
 | part | how to see it | if it is large |
 | --- | --- | --- |
-| before the tracker: sensor, detector, network | `ros2 topic delay /detections` | look at the detector |
+| before the tracker: sensor, detector, network | `track_age_ms` - `processing_delay_ms`, or `ros2 topic delay /detections` | look at the detector |
 | the tracker | `processing_delay_ms` in `/diagnostics` (the longest of the last second) | see "Overload" in [`docs/operations.md`](../../docs/operations.md) |
-| your program: waiting in its queue, decoding | now - `received_timestamp` of the message info, as in the example (not in Python on Humble) | queue of 1, a shorter callback |
+| your program: waiting in its queue, decoding | now - `received_timestamp` of the message info, as in the example; in Python on Humble, compare the age in your program with `track_age_ms` | queue of 1, a shorter callback |
 
 `ros2 topic delay /tracks` shows the age outside your program. If it is small there and large in
 your program, the time is lost in your program. It includes the time that this command needs to decode
