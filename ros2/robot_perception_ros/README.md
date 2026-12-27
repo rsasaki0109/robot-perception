@@ -101,7 +101,7 @@ of 30 and 80 ms, 20 s each (Python, Jazzy):
   and `best_effort` (40), which may lose arrays instead. It was not seen in Python (25 starts)
   nor on Jazzy and Kilted (14 each). Measured with the conda packages of Humble and its default
   middleware.
-- This node receives the detections with a queue of 3 and does not have the problem: in 165
+- This node did not have the problem when it received the detections with a queue of 3 (now 50): in 165
   starts on Humble and 35 on Jazzy, with detections from Python and C++ programs and started
   before and after them, no detections stayed away or came late.
 - A longer queue is right only for a program that needs every scan, such as a recorder, and
@@ -149,7 +149,7 @@ computers with synchronized clocks.
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
 | `tf_timeout` | `0.1` | seconds an array may wait for its transform, from when the node got to it; time when the node stood still does not count |
 | `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |
-| `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time) |
+| `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time; more than 50 arrays that arrive while the node is busy are still lost) |
 | `engine_timeout` | `5.0` | seconds without a reaction to a scan before the engine counts as hung and is restarted (0 disables) |
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |

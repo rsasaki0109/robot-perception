@@ -320,8 +320,25 @@ def test_a_pause_of_the_node_costs_no_scan_that_it_still_gets():
             if tick in (60, 100):
                 tracker.executor.create_task(time.sleep, 0.35)
     assert not any("no transform" in m for _, m in scene.messages()), scene.messages()
-    # The subscription keeps three arrays, so one of the four may go.
+    # The node uses the newest three arrays, so one of the four may go.
     assert len(scene.tracks) >= 27, len(scene.tracks)
+
+
+@pytest.mark.parametrize("max_backlog", [2, 0])
+def test_scans_that_come_during_a_long_pause_are_counted(max_backlog):
+    with running(Parameter("max_backlog", value=max_backlog)) as (tracker, scene):
+        start = time.monotonic()
+        for tick in range(150):
+            time.sleep(max(start + 0.02 * tick - time.monotonic(), 0.0))
+            scene.step(tick % 5 == 4)
+            if tick == 60:
+                tracker.executor.create_task(time.sleep, 0.95)
+    skipped = sum(int(m.split("overloaded: ")[1].split()[0]) for a in scene.diagnostics for s in a.status
+                  for m in [s.message] if "overloaded: " in m)
+    assert skipped + len(scene.tracks) == 30, (skipped, len(scene.tracks))
+    assert skipped >= 5 if max_backlog else skipped == 0, skipped
+    stamps = [m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec for m in scene.tracks]
+    assert stamps == sorted(stamps)
 
 
 def test_a_stamp_far_in_the_future_costs_only_its_scan():
