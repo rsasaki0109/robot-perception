@@ -20,6 +20,11 @@ detector to objects with a stable id, position, velocity and covariance.
 - Ids survive outages of the sensor, a covered side of the LiDAR and jumps of the localization.
 - Covariance, 95 % ellipse and `id_change_probability` of every track; calibration against labelled data.
 - Correction of late poses, re-acquisition of lost tracks and adaptive noise (optional).
+- The ROS 2 node starts an engine that ends or hangs again, skips scans rather than fall behind, and
+  tells in `/diagnostics` how long it needs and how old the tracks are when it publishes them.
+- Tested for 100 minutes with simulated people and an engine that is killed or made to hang 20 times:
+  200 people at 10 scans/s come out 26 ms after their detections (median, 4 cores), and the memory of
+  the node does not grow. `scripts/soak/soak.py` repeats that.
 
 **Interfaces**
 
@@ -33,4 +38,5 @@ The archives below hold the command line program for Linux with glibc 2.28 or ne
 Debian 10, JetPack 5): `x86_64` for PCs, `aarch64` for Jetson or a 64-bit Raspberry Pi OS. Unpack one and
 run `./robot-perception --help`. How to feed it with your detections is described in
 [docs/stream.md](https://github.com/rsasaki0109/robot-perception/blob/main/docs/stream.md). The ROS 2 node takes the
-program as `engine_executable`.
+program as `engine_executable`; the node itself is built from source with colcon
+([its README](https://github.com/rsasaki0109/robot-perception/blob/main/ros2/robot_perception_ros/README.md)).
