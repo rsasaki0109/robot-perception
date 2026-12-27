@@ -39,7 +39,7 @@ For standalone 2D and 3D tracking examples, run `cargo run -p robot-perception -
 | --- | --- |
 | [CLI](docs/usage.md) | Live JSONL tracking, deterministic replay, evaluation, and HTML reports |
 | [Rust crates](docs/architecture.md) | Embed the CPU-only tracker in a Rust application. The core depends on `nalgebra` and `thiserror`. |
-| [ROS 2 node](ros2/robot_perception_ros) | Consume detections with TF and publish live tracks and optional delayed smoothed tracks |
+| [ROS 2 node](ros2/robot_perception_ros) | Consume detections with TF and publish live tracks and optional delayed smoothed tracks; with an [example program](ros2/robot_perception_ros#using-the-tracks-in-your-program) that uses them |
 | [Browser demo](https://rsasaki0109.github.io/robot-perception/) | Track people in image coordinates with the WebAssembly 2D tracker |
 
 ## Tracking options

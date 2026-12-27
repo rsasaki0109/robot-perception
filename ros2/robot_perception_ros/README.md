@@ -65,6 +65,51 @@ robot_perception_node:
 The detector is not included: any node publishing `Detection3DArray` works
 (for the Mid-360 see `docs/mid360.md`).
 
+## Using the tracks in your program
+
+[`examples/track_receiver.py`](examples/track_receiver.py) is a small node to copy: it takes
+the newest tracks, moves them on to the present, notices when none arrive and says where the
+time went when they are old.
+
+```bash
+python3 ros2/robot_perception_ros/examples/track_receiver.py
+```
+
+**Use a queue of 1** if your program needs to know where people are now. Every array has all
+tracks and the ids stay the same, so a skipped array costs nothing. If your callback takes longer
+than the time between two scans, a longer queue is always full, and the program works on old
+tracks although the tracker is on time. Measured with 40 people at 20 scans/s and callbacks
+of 30 and 80 ms, 20 s each (Python, Jazzy):
+
+| callback | queue | age of the tracks, median / worst | arrays used | delay of the tracker, median |
+| --- | --- | --- | --- | --- |
+| 30 ms | 1 | 9 / 31 ms | all | 5 ms |
+| 30 ms | 10 | 8 / 28 ms | all | 5 ms |
+| 80 ms | 1 | 32 / 70 ms | 60 % | 5 ms |
+| 80 ms | 10 | 484 / 848 ms | 62 % | 5 ms |
+| 80 ms | 100 | 4.6 / 5.4 s, still growing | 62 % | 5 ms |
+
+- A longer queue is right only for a program that needs every scan, such as a recorder, and
+  keeps up on average. `tracks/pose_jump` needs one (10) in any case: each message counts.
+- In Python, decoding an array alone takes about 5 ms with 40 tracks and 16 to 20 ms with 200.
+- `header.stamp` is the time of the detections, not of publishing. For the position now, add
+  velocity x (now - stamp), as the example does; at 1.5 m/s, 0.2 s are 0.3 m.
+- An empty array means that nobody is tracked. No array at all means that something is wrong:
+  do not take it for "nobody there", but stop using the last tracks after a time limit.
+
+**Where does the time go?** The age of the tracks when your program gets to them has three parts:
+
+| part | how to see it | if it is large |
+| --- | --- | --- |
+| before the tracker: sensor, detector, network | `ros2 topic delay /detections` | look at the detector |
+| the tracker | `processing_delay_ms` in `/diagnostics` (the longest of the last second) | see "Overload" in [`docs/operations.md`](../../docs/operations.md) |
+| your program: waiting in its queue, decoding | now - `received_timestamp` of the message info, as in the example (not in Python on Humble) | queue of 1, a shorter callback |
+
+`ros2 topic delay /tracks` shows the age outside your program. If it is small there and large in
+your program, the time is lost in your program. It includes the time that this command needs to decode
+an array (with 200 people it showed 30 ms, the tracker took about 15). Compare ages only between
+computers with synchronized clocks.
+
 ## Parameters
 
 | name | default | meaning |
@@ -119,5 +164,6 @@ release build of `robot-perception` these tests are skipped; with
 stops it with the launch file.
 `scripts/soak/soak.py` runs the node for minutes or hours, stops its engine now and then,
 and checks memory, delays and ids (`docs/operations.md`, "Long runs").
+`test_track_receiver.py` tests the example for programs that use the tracks.
 `rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`
 where `python3` is newer).
