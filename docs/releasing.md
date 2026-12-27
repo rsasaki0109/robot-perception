@@ -1,7 +1,8 @@
 # Making a release
 
 1. Set the version in `Cargo.toml` (twice more there, for the crates that depend on each
-   other), `ros2/robot_perception_ros/package.xml` and `setup.py`.
+   other), `ros2/robot_perception_ros/package.xml` and `setup.py`, and
+   `ros2/robot_perception_examples/package.xml`.
 2. In `CHANGELOG.md`, replace "(unreleased)" by the date, e.g. `## 0.1.0 (2026-12-31)`.
 3. Merge that, and push a tag on the merge commit: `git tag v0.1.0 && git push origin v0.1.0`.
 4. The [release workflow](../.github/workflows/release.yml) builds the program for Linux on x86-64

@@ -67,15 +67,19 @@ The detector is not included: any node publishing `Detection3DArray` works
 
 ## Using the tracks in your program
 
-[`examples/track_receiver.py`](examples/track_receiver.py) is a small node to copy: it takes
-the newest tracks, moves them on to the present, notices when none arrive and says where the
+[`examples/track_receiver.py`](examples/track_receiver.py) and, in C++,
+[`robot_perception_examples`](../robot_perception_examples/src/track_receiver.cpp) are the same small
+node to copy: it takes the newest tracks, moves them on to the present, notices when none arrive and says where the
 time went when they are old.
 
 ```bash
 python3 ros2/robot_perception_ros/examples/track_receiver.py
+# or, with ros2/robot_perception_examples in the workspace:
+colcon build --packages-select robot_perception_examples && source install/setup.bash
+ros2 run robot_perception_examples track_receiver
 ```
 
-**Use a queue of 1** if your program needs to know where people are now. Every array has all
+**Use a queue of 1 in Python and 2 in C++** if your program needs to know where people are now. Every array has all
 tracks and the ids stay the same, so a skipped array costs nothing. If your callback takes longer
 than the time between two scans, a longer queue is always full, and the program works on old
 tracks although the tracker is on time. Measured with 40 people at 20 scans/s and callbacks
@@ -89,9 +93,16 @@ of 30 and 80 ms, 20 s each (Python, Jazzy):
 | 80 ms | 10 | 484 / 848 ms | 62 % | 5 ms |
 | 80 ms | 100 | 4.6 / 5.4 s, still growing | 62 % | 5 ms |
 
+- In C++ (Jazzy) it is the same with a callback of 80 ms: the oldest tracks were 55 ms old with
+  a queue of 1, 118 ms with 2, 721 ms with 10 and 5.1 s, still growing, with 100.
+- Why 2 in C++: with a queue of 1 on Humble, 8 of 40 starts of the program got only 40 % of the
+  arrays, up to 0.45 s late, for as long as they ran, although the program did nothing. With 2 none of 40
+  did, nor with 1 and `best_effort`, which may lose arrays instead. It was not seen in Python
+  (25 starts) nor on Jazzy and Kilted (14 each). Measured with the conda packages of Humble and its default middleware.
 - A longer queue is right only for a program that needs every scan, such as a recorder, and
   keeps up on average. `tracks/pose_jump` needs one (10) in any case: each message counts.
-- In Python, decoding an array alone takes about 5 ms with 40 tracks and 16 to 20 ms with 200.
+- In Python, decoding an array alone takes about 5 ms with 40 tracks and 16 to 20 ms with 200;
+  the whole C++ program needs 0.3 and 0.7 ms of CPU time per array.
 - `header.stamp` is the time of the detections, not of publishing. For the position now, add
   velocity x (now - stamp), as the example does; at 1.5 m/s, 0.2 s are 0.3 m.
 - An empty array means that nobody is tracked. No array at all means that something is wrong:
@@ -104,7 +115,7 @@ of 30 and 80 ms, 20 s each (Python, Jazzy):
 | --- | --- | --- |
 | before the tracker: sensor, detector, network | `track_age_ms` - `processing_delay_ms`, or `ros2 topic delay /detections` | look at the detector |
 | the tracker | `processing_delay_ms` in `/diagnostics` (the longest of the last second) | see "Overload" in [`docs/operations.md`](../../docs/operations.md) |
-| your program: waiting in its queue, decoding | now - `received_timestamp` of the message info, as in the example; in Python on Humble, compare the age in your program with `track_age_ms` | queue of 1, a shorter callback |
+| your program: waiting in its queue, decoding | now - `received_timestamp` of the message info, as in the example; in Python on Humble, compare the age in your program with `track_age_ms` | a short queue, a shorter callback |
 
 `ros2 topic delay /tracks` shows the age outside your program. If it is small there and large in
 your program, the time is lost in your program. It includes the time that this command needs to decode
@@ -161,10 +172,11 @@ also makes the localization jump by 3 m, stops the detections for 2 s,
 stalls the engine and kills it, and checks the IDs and `/diagnostics`. Without ROS 2 or a
 release build of `robot-perception` these tests are skipped; with
 `REQUIRE_ROS_E2E=1` they fail instead. CI runs them on Humble, Jazzy and Kilted, and
-`scripts/ci/ros_launch_check.sh` builds the package with colcon and starts and
-stops it with the launch file.
+`scripts/ci/ros_launch_check.sh` builds both packages with colcon and starts and
+stops the node with the launch file.
 `scripts/soak/soak.py` runs the node for minutes or hours, stops its engine now and then,
 and checks memory, delays and ids (`docs/operations.md`, "Long runs").
-`test_track_receiver.py` tests the example for programs that use the tracks.
+`test_track_receiver.py` tests the example for programs that use the tracks; the C++ example has
+its own tests, which `ros_launch_check.sh` runs.
 `rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`
 where `python3` is newer).

@@ -93,7 +93,7 @@ def test_a_busy_program_gets_the_newest_tracks_and_sees_its_own_delay(ros):
     executor.shutdown()
     thread.join(5.0)
     assert 8 <= len(receiver.used) <= 25
-    # With a queue of 10 the last ones would be 2 s old.
+    # With a queue of 10 the last ones would be more than 0.5 s old.
     assert max(age for age, _ in receiver.seen) < 0.4
     if hasattr(Subscription, "CallbackType"):
         assert all(age - wait < 0.1 for age, wait in receiver.seen)
