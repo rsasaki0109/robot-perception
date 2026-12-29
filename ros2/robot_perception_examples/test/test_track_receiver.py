@@ -42,6 +42,9 @@ def receive(tmp_path, *parameters, age=0.0, seconds=2.5):
             while not publisher.get_subscription_count():
                 assert program.poll() is None and time.monotonic() < deadline
                 time.sleep(0.02)
+            # The program may find this publisher later than the other way round;
+            # it then gets the first arrays late, 0.5 s in 2 of 3 runs after a build.
+            time.sleep(1.0)
             for _ in range(int(seconds * 20)):
                 message.header.stamp = (node.get_clock().now() - Duration(seconds=age)).to_msg()
                 publisher.publish(message)
