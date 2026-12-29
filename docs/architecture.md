@@ -191,6 +191,7 @@ robot-perception/
   scripts/coda/                     CODa (robot dataset) frame fetch, CPU LiDAR detector, conversion to engine JSONL
   scripts/grandtour/                GrandTour (ANYmal + Livox Mid-360 + cameras) conversion to engine JSONL
   scripts/reid/                     appearance embeddings for LiDAR detections from camera crops
+  scripts/nav2/                     a simulated robot that Nav2 drives past people
   scripts/camera/                   people from a camera alone: a detector for the CPU and the measurement on KITTI
   scripts/eval/                     LiDAR/camera agreement for recordings without 3D ground truth
   scripts/soak/                     long runs of the ROS 2 node with simulated people

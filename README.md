@@ -12,7 +12,8 @@
 Robot Perception stands between your detector and your robot's decisions. It turns single detections into a steady
 picture of the people around the robot, in metres, says how certain that picture is, notices when a
 sensor or the localization fails, and hands the result to [Nav2](ros2/robot_perception_nav2) or to your own
-program. **[One camera is enough](docs/camera-only.md).** With a LiDAR it is more exact and also follows vehicles.
+program. **[One camera is enough to start](docs/camera-only.md)**; it sees only what is ahead. With a LiDAR it is more exact, looks
+all around and also follows vehicles.
 It runs on the CPU, in Rust.
 
 > **What you see:** 11 seconds from one camera (KITTI), people found by YOLOX. No LiDAR is used.
@@ -151,7 +152,8 @@ All faults, their codes and remedies: [what goes wrong, and what to do](docs/ope
 - **CODa**, a robot on a campus: 18 identity switches on held-out data, 28 for an AB3DMOT-style tracker with the same detector,
   each with its best detection threshold. Velocity error 0.13 m/s for both, 0.10 m/s if the output may come 0.5 s later (smoothing).
 - **With Nav2**, simulated: a person crossed the robot's way in 23 runs. The robot came closer than 0.5 m in 7 of them without the layer
-  and no other sensor, in none with it.
+  and no other sensor, in none with it. From one camera, the robot kept 0.85 m or more from people who stand in its way (36 runs), but people who
+  crossed came closer than 0.5 m in 4 of 36 runs: [they come from outside the image](docs/camera-only.md#driving-with-nav2).
 - **Speed**: 200 simulated people at 10 scans/s come out of the ROS 2 node about 20 ms after their detections, on 4 CPU cores.
 
 Tables, limits and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 runs](ros2/robot_perception_nav2#measured),

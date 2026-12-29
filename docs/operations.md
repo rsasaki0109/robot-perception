@@ -1068,7 +1068,8 @@ boxes, so it was not added.
 The people whom the sensor cannot see are in the output with `out_of_sight`, and the ROS 2 node publishes them
 for up to 3 s, so that the Nav2 layer does not take their place for free. (Before, the node left them out
 after half a second.) The same goes for a detector that suddenly finds nobody although at least two people were
-there, and for people outside the image in `camera_only` mode.
+there, and for people outside the image in `camera_only` mode. If those two have really left at the same moment, their
+places stay taken as long.
 
 When only a part of the view is covered, the people in the rest are still
 detected, so it is no outage, and those behind the cover used to be deleted
