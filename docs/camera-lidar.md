@@ -190,7 +190,8 @@ while the position estimate ages. When `prediction_only` is true, the output
 position is a prediction at the state timestamp. A controller can use that
 flag to retain the last measured position for a bounded time while marking
 the person unobserved. The flag cannot distinguish occlusion from a person
-leaving the sensor's field of view. The
+leaving the sensor's field of view; `out_of_sight` marks those whom the sensor cannot see because it is
+covered or, in `camera_only` mode, does not look there. The
 [Go2 simulation](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md#person-observation-memory)
 uses it to avoid refreshing observation memory from predictions.
 

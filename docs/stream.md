@@ -94,6 +94,7 @@ Each scan gives a `lidar_frame` record. The fields to start with:
 | `tracks[].lifecycle` | `tentative` (seen once: better ignored), `confirmed`, `lost` (not seen for a while, kept for its id) |
 | `tracks[].position`, `velocity` | metres and m/s in the tracking frame |
 | `tracks[].prediction_only` | no detection in this scan: the position is predicted |
+| `tracks[].out_of_sight` | `true`: not seen because the sensor cannot see there now (covered, or outside the camera's image). Take it as still there, also when it is `lost`; for up to 3 s. Otherwise the field is missing |
 | `tracks[].uncertainty` | standard deviations and the 95 % ellipse |
 | `tracks[].id_change_probability` | how likely the id [moved to somebody else](operations.md#is-the-id-still-the-same-person) lately |
 | `health.status`, `health.faults` | whether to trust the frame, see [operations.md](operations.md#frame-health) |

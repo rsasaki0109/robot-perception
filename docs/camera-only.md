@@ -71,8 +71,8 @@ and then once on 15 s of sequence 0013:
 
 ## What it cannot do
 
-- **It sees only ahead.** People who leave the image are forgotten after some seconds, and the Nav2 layer knows nothing about the
-  sides and the back.
+- **It sees only ahead.** People who leave the image are kept for 3 s where they probably are, for the Nav2 layer, too. Of others at
+  the sides and in the back it knows nothing.
 - **No box, no person.** Keep a sensor for obstacles: a camera that finds no people says nothing about walls, glass or a dog.
 - When the camera is covered, health becomes `degraded` (`all_tracks_missed`) after 3 images if at least two people were followed, and they are held.
   With nobody in view, a dark image cannot be told from an empty room.
