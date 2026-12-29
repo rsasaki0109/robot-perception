@@ -174,7 +174,23 @@ pitch is wrong by 0.01 rad and shakes, every 20th box is missing. Distance betwe
 - They do not help with people who walk straight at the robot: it stood still in all 5 runs under 0.5 m, and the person walked into it.
 - In the simulation the cameras are where the robot thinks to the left and right, and take their images at the same time.
 
-`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras).
+**With the detector on the robot's CPU.** Above, every box comes after 80 ms, and misses are single. The [person detector](#which-detector)
+is later, and on KITTI it misses people in several images in a row: of those missed in one image, 67 to 85 % are missed in the next, too (visible people, `yolox_tiny` and `yolox_s`).
+The simulation now has that, the detector's time per image, which the cameras share, and boxes with 4 % noise instead of 2. The same people as above:
+
+| The person | cameras | as above | `yolox_s` | `yolox_tiny` |
+| --- | --- | --- | --- | --- |
+| crosses | one, ahead | 1.13 / 0.10 m, 4 of 42 | 1.28 / 0.20 m, 1 of 42 | 1.22 / 0.64 m, 0 of 42 |
+| crosses | two, 40 degrees to the left and right | 1.29 / 0.61 m, 0 of 42 | 1.37 / 0.67 m, 0 of 42 | 1.35 / 0.43 m, 1 of 42 |
+| stands in the way | two | 1.24 / 1.15 m, 0 of 18 | 1.32 / 1.18 m, 0 of 18 | 1.27 / 1.17 m, 0 of 18 |
+| comes towards the robot | two | 0.84 / 0.11 m, 3 of 18 | 0.80 / 0.02 m, 5 of 18 | 0.77 / 0.15 m, 3 of 18 |
+
+- **The slower detector made no clear difference** at 0.8 m/s: the layer moves everybody on by the age of the tracks. That one camera did better than above is
+  chance: when somebody comes into its image decides, about 2.5 m away in all three columns.
+- In 9 of the 10 runs under 0.5 m the robot stood still, as above. In the other it drove at full speed: one camera, and the person came from the side.
+- Not in the simulation: people hidden by others, who are missed more often, things taken for people, and the load of Nav2 on the same CPU.
+
+`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras, `--detector yolox_s`).
 
 ## Several cameras
 
