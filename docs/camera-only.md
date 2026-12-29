@@ -1,0 +1,104 @@
+# People from a camera alone
+
+With `--mode camera_only` the engine follows people from the 2D boxes of one calibrated camera, without
+a LiDAR. The result is the same as from a LiDAR: positions and velocities in metres in a fixed frame,
+their uncertainty, health and stable ids. So the ROS 2 topics and the [Nav2 layer](../ros2/robot_perception_nav2)
+work as they are.
+
+![Above, the camera image of a street with rings on the ground under the people, their distances and arrows for where they go; below, the same people in space. The camera is covered for 1.5 s and they stay as dashed outlines.](../assets/camera.webp)
+
+You bring a detector for people in images, for example YOLO; every one gives 2D boxes. One that needs only
+`onnxruntime` is in [`scripts/camera/detect_yolox.py`](../scripts/camera/detect_yolox.py).
+
+## Where a person is
+
+Two things tell the distance: the feet stand on the ground, and people are about equally tall. The engine solves for both at once,
+with the errors of the box, of the height (1.7 m, standard deviation 0.1 m) and of the camera's pitch
+(0.01 rad), and gives every person a covariance that is long along the view and short across it
+([`lift.rs`](../crates/robot-perception-engine/src/lift.rs) has the equations).
+
+| The box | What counts |
+| --- | --- |
+| feet and head in the image | both |
+| hidden feet: the ground would say much farther than the height does | the head |
+| a child, somebody sitting | the feet |
+| cut off below by the image: somebody near | the head, and if the camera is at head height or the head is cut off, too, the width: rough |
+| of another class | the point where it meets the ground |
+| above the horizon, or farther than 25 m | no position |
+
+A person who is taller than the mean looks nearer in every image. A filter would take that for new noise each
+time and become too sure, so the error of the last single box is added to the covariance that is reported.
+
+## What it needs
+
+- **Calibration.** Intrinsics of the rectified image. The ROS 2 node takes `camera_info` and can also remove the distortion itself.
+- **The camera's place on the robot**: height and pitch count. An error of 0.01 rad (0.6 degrees) in the pitch is 0.4 m at 8 m
+  distance for a camera at 1.65 m, and 1.1 m for one at 0.6 m if only the feet are seen.
+- **Flat ground** where the robot is. On a slope or a kerb ahead, distances are wrong. Give more `--camera-pitch-std` for a robot
+  that rocks: the height of the people then counts more.
+- **Ego poses**, if the robot moves.
+
+## How exact it is
+
+KITTI tracking (camera at 1.65 m on a car, 10 images/s, flat streets), YOLOX-l boxes with a score of at least 0.5, against the
+labels made with a LiDAR. The settings were looked at on parts of sequences 0019 and 0016 (15 s each):
+
+| Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |
+| --- | --- | --- | --- | --- | --- |
+| 0 to 5 m | 0.91 / 1.89 m | -0.13 m | 0.06 m | 92 % | 24 of 32 |
+| 5 to 10 m | 0.16 / 0.65 m | +0.13 m | 0.05 m | 97 % | 613 of 727 |
+| 10 to 15 m | 0.26 / 0.76 m | +0.20 m | 0.04 m | 95 % | 794 of 910 |
+| 15 to 25 m | 0.50 / 1.45 m | +0.24 m | 0.05 m | 81 % | 928 of 1198 |
+
+and then once on 15 s of sequence 0013:
+
+| Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |
+| --- | --- | --- | --- | --- | --- |
+| 0 to 5 m | 0.11 / 0.12 m | -0.11 m | 0.06 m | 100 % | 2 of 3 |
+| 5 to 10 m | 0.41 / 1.10 m | +0.53 m | 0.03 m | 78 % | 36 of 40 |
+| 10 to 15 m | 0.69 / 1.67 m | +0.58 m | 0.04 m | 91 % | 96 of 104 |
+| 15 to 25 m | 0.76 / 2.01 m | +0.68 m | 0.05 m | 92 % | 152 of 182 |
+
+- "Inside 95 %" is how often the label is inside the 95 % ellipse that is reported. It should be 95.
+- On the second part people are placed about half a metre too far on average, and the ellipse is too small between 5 and 10 m. We did
+  not change the settings after seeing that.
+- Only matches within 3 m count, so larger errors show as labels not found.
+- Nearer than about 6 m this camera does not see the feet, and it is at head height, so only the width is left.
+- It was not measured on a small robot, whose camera is lower, indoors, or with a camera that rocks.
+- No tracking score is given: people who sit or ride a bicycle are not pedestrians in KITTI's labels, but the detector reports them.
+
+[`scripts/camera/measure_kitti.py`](../scripts/camera/measure_kitti.py) has the commands.
+
+## What it cannot do
+
+- **It sees only ahead.** People who leave the image are forgotten after some seconds, and the Nav2 layer knows nothing about the
+  sides and the back.
+- **No box, no person.** Keep a sensor for obstacles: a camera that finds no people says nothing about walls, glass or a dog.
+- When the camera is covered, health becomes `degraded` (`all_tracks_missed`) after 3 images if at least two people were followed, and they are held.
+  With nobody in view, a dark image cannot be told from an empty room.
+
+## Use it
+
+ROS 2, with a detector that publishes `vision_msgs/Detection2DArray`:
+
+```sh
+ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only \
+  detections:=/yolo/detections camera_info:=/camera/camera_info
+```
+
+`base_frame` (`base_link`) must have z up; if it is not on the ground, set `ground_z`. The boxes belong to the rectified image,
+or set `rectified: false`. See the [node](../ros2/robot_perception_ros#a-camera-instead-of-a-lidar).
+
+Without ROS, write [`camera_batch`](stream.md) records with the boxes to
+
+```sh
+robot-perception stream --mode camera_only --setup setup.json --ground-z 0 \
+  --initial-velocity-variance 1 --accel-spectral-density 0.5 --min-birth-distance-m 0.8
+```
+
+The setup file has the intrinsics, `camera_to_reference`, and the poses; or each record brings the robot's pose as
+`reference_pose` (row-major 4x4, reference to tracking frame). The reference and the tracking frame need z up. Classes are numbers; people are 2:
+
+```json
+{"type":"camera_batch","schema_version":1,"sensor_id":2,"sequence":0,"event_time_ns":0,"arrival_time_ns":0,"frame_id":"camera","detections":[{"detection_id":0,"bbox":[601,214,668,410],"class":2,"score":0.9}]}
+```

@@ -10,6 +10,7 @@ with the scripts in `scripts/hero/`, and carry their licences:
 
 | file | data | licence |
 | --- | --- | --- |
+| `camera.webp` | KITTI tracking (changed: detections removed and image covered for 1.5 s, our output added) | CC BY-NC-SA 3.0 |
 | `perception.webp` | CrowdBot_v2 (changed: half of the view removed for 2 s, our output added) | CC BY 4.0 |
 | `compare_ab3dmot.gif`, `hero.webp` | CODa | CC BY-NC-SA 4.0 |
 | `hero_mid360.webp` | GrandTour | MIT |

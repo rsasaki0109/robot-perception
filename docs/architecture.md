@@ -137,7 +137,8 @@ estimate ego-motion.
 ## What it is not
 
 - It is **not** a detector: the engine takes detections as input and does no
-  raw image, point-cloud or radar-signal processing and no monocular depth.
+  raw image, point-cloud or radar-signal processing and no monocular depth
+  network; from a camera alone, people are placed by the ground and their height (`camera-only.md`).
   (The evaluation scripts run a LiDAR detector on CODa; see
   `docs/detector_training.md`.)
 - It does **not** estimate 3D orientation or extent. `Cartesian3DTracker` is
@@ -190,6 +191,7 @@ robot-perception/
   scripts/coda/                     CODa (robot dataset) frame fetch, CPU LiDAR detector, conversion to engine JSONL
   scripts/grandtour/                GrandTour (ANYmal + Livox Mid-360 + cameras) conversion to engine JSONL
   scripts/reid/                     appearance embeddings for LiDAR detections from camera crops
+  scripts/camera/                   people from a camera alone: a detector for the CPU and the measurement on KITTI
   scripts/eval/                     LiDAR/camera agreement for recordings without 3D ground truth
   scripts/soak/                     long runs of the ROS 2 node with simulated people
   scripts/runpod/                   GPU detector runs (OpenPCDet, Ultralytics) on a RunPod pod

@@ -26,6 +26,7 @@ but are not used.
 }
 ```
 
+For a camera without a LiDAR see [camera-only.md](camera-only.md).
 With a camera, put in the real frames, extrinsics (row-major 4x4, sensor to
 vehicle) and intrinsics; see [camera-lidar.md](camera-lidar.md#calibration-and-frames).
 

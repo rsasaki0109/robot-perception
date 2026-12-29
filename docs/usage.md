@@ -62,7 +62,7 @@ sensor detections
 
 It is **Camera-assisted LiDAR tracking**: the LiDAR tracks objects; the camera
 associates and augments. 3D box shape is projection metadata, not an estimated
-state. The camera never creates a 3D position from a 2D box, never updates the
+state. Next to a LiDAR, the camera never creates a 3D position from a 2D box, never updates the
 position covariance, never deletes an out-of-view track, and never keeps an old
 position valid indefinitely.
 

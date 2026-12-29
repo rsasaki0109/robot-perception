@@ -6,7 +6,8 @@ fallback), its boxes to this repository's 2D tracker compiled to WebAssembly
 (`crates/robot-perception-wasm`), and the confirmed tracks are drawn over the video
 with their IDs. Nothing is uploaded; camera access needs HTTPS (or localhost).
 
-Camera only for now: boxes and IDs in the image, no metric positions.
+Boxes and IDs in the image, no metric positions: those need the camera's calibration and place, see
+[`docs/camera-only.md`](../docs/camera-only.md).
 
 Run locally:
 

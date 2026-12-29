@@ -133,6 +133,7 @@ each group.
 - Camera intrinsics and sensor-to-sensor extrinsics.
 - Coordinate normalization with externally supplied ego poses (interpolated,
   never extrapolated).
+- People from the 2D boxes of a camera alone, placed by the ground and their height (`docs/camera-only.md`).
 - Bounded, event-time-preserving asynchronous reordering with late / duplicate
   / overflow handling and deterministic same-time order.
 - Camera class evidence as a soft association prior.
@@ -144,7 +145,8 @@ each group.
 - Ego-motion **estimation**: poses are an external input; `--pose-correction`
   only corrects them, from static landmarks.
 - Radar adapters and radar observation models.
-- Camera distortion models other than a rectified pinhole.
+- Camera distortion models other than a rectified pinhole in the engine (the ROS 2 node removes it for a camera alone).
+- For a camera alone: slopes, several cameras, vehicles by their size, and a measurement on a small robot.
 - Non-linear (EKF/UKF) camera updates.
 - Python bindings.
 - 3D tracking in the browser demo (it tracks camera boxes only).

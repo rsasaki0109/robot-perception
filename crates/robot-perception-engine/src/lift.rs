@@ -220,7 +220,10 @@ pub fn lift_box(
     }
     let range: f64 = 1.0 / q;
     let along_var = range.powi(4) * q_var + POINT_STD.powi(2);
-    let across_var = (range * edge_std / k.fx).powi(2) + POINT_STD.powi(2);
+    let cut = x_min < BORDER_PX || x_max > f64::from(k.image_width) - BORDER_PX;
+    // Of somebody at the side of the image, the middle is not known.
+    let hidden = if cut { 0.5 * WIDTH.0 } else { 0.0 };
+    let across_var = (range * edge_std / k.fx).powi(2) + POINT_STD.powi(2) + hidden.powi(2);
     let direction = feet_direction;
     let across = Vector2::new(-direction.y, direction.x);
     let horizontal =

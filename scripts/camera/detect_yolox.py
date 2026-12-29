@@ -83,8 +83,8 @@ def detect(path: Path, out: Path) -> int:
     image = Image.open(path).convert("RGB")
     entry = SESSION.get_inputs()[0]
     height, width = entry.shape[2:]
-    scale = scale or height / image.height if image.width > image.height else height / image.height
-    scale = min(scale, height / image.height)
+    fit = height / image.height
+    scale = min(scale or fit, fit)
     found = []
     for left in tiles(image.width, width, scale):
         window = image.crop((left, 0, min(image.width, left + int(width / scale)), image.height))
