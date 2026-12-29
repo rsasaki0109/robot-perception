@@ -608,6 +608,7 @@ impl FixedLagRefiner {
                 covariance,
                 // No confidence to compare: the refiner marks no duplicates.
                 duplicate_of: None,
+                lasting_error: None,
             });
         }
         let forget = c.forget_after_ns;

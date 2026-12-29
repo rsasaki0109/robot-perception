@@ -131,6 +131,10 @@ pub enum EngineInputRecord {
         frame_id: String,
         /// Detections.
         detections: Vec<CameraDetectionRecord>,
+        /// Row-major 4x4 pose of the reference frame in the tracking frame
+        /// ([`CameraBatch::reference_pose`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference_pose: Option<Vec<f64>>,
     },
 }
 
@@ -375,8 +379,12 @@ impl EngineInputRecord {
                 arrival_time_ns,
                 frame_id,
                 detections,
+                reference_pose,
             } => {
                 check_version(schema_version)?;
+                let reference_pose = reference_pose
+                    .map(|values| crate::setup::rigid_from_vec16(&values, "reference_pose"))
+                    .transpose()?;
                 let detections = detections
                     .into_iter()
                     .enumerate()
@@ -402,6 +410,7 @@ impl EngineInputRecord {
                         event_time: Timestamp::from_nanos(event_time_ns),
                         frame_id: FrameId::new(frame_id),
                         detections,
+                        reference_pose,
                     }),
                     Timestamp::from_nanos(arrival_time_ns),
                 ))
