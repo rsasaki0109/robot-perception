@@ -86,6 +86,21 @@ Follows people from their boxes in the image; how, how exactly and what it canno
 - TF from `base_frame` (z up) to that frame, and from `tracking_frame` to `base_frame`. The camera's place is read once at the start:
   it must not move on the robot, and height and pitch must be right.
 
+### Several cameras
+
+List their names in a parameter file (`params_file:=cameras.yaml`):
+
+```yaml
+robot_perception_node:
+  ros__parameters:
+    cameras: ["left", "right"]
+```
+
+The node then takes `left/detections`, `left/camera_info`, `right/detections` and `right/camera_info`; remap them if yours have other
+names. Somebody who walks from one image into the next keeps the id. The images need not be taken at the same time: one waits
+up to `camera_wait` seconds for older ones of the other cameras. `tracks` comes once for every image, always with everybody.
+A camera that stops is named in `/diagnostics` (`left: no detections for 1.2 s`), and the others go on.
+
 Until it has the calibration and the place, `/diagnostics` says `no camera_info` or `no transform ...`. The tracks, the markers and the
 Nav2 layer are the same as with a LiDAR.
 
@@ -163,6 +178,8 @@ computers with synchronized clocks.
 | `mode` | `lidar_only` | `lidar_only`: 3D detections; `camera_only`: 2D boxes of a camera |
 | `base_frame` | `base_link` | `camera_only`: the robot's frame, z up |
 | `ground_z` | `0.0` | `camera_only`: height of the ground in `base_frame` (m) |
+| `cameras` | `[""]` | `camera_only`: names of [several cameras](#several-cameras) |
+| `camera_wait` | `0.05` | several cameras: how long an image waits at most for older ones of the others (s); one that comes later is lost |
 | `rectified` | `true` | `camera_only`: the boxes belong to the rectified image; `false`: to the raw one, and the node removes the distortion (`plumb_bob`, `rational_polynomial`, `equidistant`) |
 | `person_height` | `1.7` | `camera_only`: mean height of people (m) |
 | `camera_pitch_std` | `0.01` | `camera_only`: error of the camera's pitch (rad); more for a robot that rocks |

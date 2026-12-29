@@ -10,7 +10,8 @@ transform has not arrived yet wait in a queue (in order) for up to
 Subscribes:  detections (vision_msgs/Detection3DArray)
              or, with mode camera_only, detections (vision_msgs/Detection2DArray)
              and camera_info (sensor_msgs/CameraInfo): people are placed where
-             their boxes say they stand on the ground
+             their boxes say they stand on the ground. Several `cameras`:
+             <name>/detections and <name>/camera_info for each
 Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              tracks/markers (visualization_msgs/MarkerArray)
              tracks/smoothed (with smooth_lag > 0: the same tracks re-estimated

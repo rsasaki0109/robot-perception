@@ -19,6 +19,7 @@ else:
 from derived_object_msgs.msg import ObjectWithCovarianceArray  # noqa: E402
 from diagnostic_msgs.msg import DiagnosticArray  # noqa: E402
 from geometry_msgs.msg import TransformStamped  # noqa: E402
+from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
@@ -126,8 +127,14 @@ class Scene(Node):
                 info = camera_info()
                 info.header.frame_id = msg.header.frame_id
                 self.info[name].publish(info)
-            if name not in silent:
+            if name == "left/":  # takes its image before the others and sends it after them
+                msg.header.stamp = (now - Duration(seconds=0.01)).to_msg()
+                late = msg
+            elif name not in silent:
                 self.pub[name].publish(msg)
+        if "left/" in self.cameras:
+            time.sleep(0.02)
+            self.pub["left/"].publish(late)
 
 
 @contextlib.contextmanager
@@ -160,6 +167,7 @@ def tracked(scene_cameras=None, **parameters):
 
 
 def test_a_person_walks_from_one_camera_into_the_next():
+    """Also with cameras whose images arrive in the wrong order."""
     cameras = {"front": 0.0, "left": 90.0, "right": -90.0}
 
     def people(t):  # past the left side of the robot, to behind it

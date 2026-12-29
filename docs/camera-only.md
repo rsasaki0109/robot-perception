@@ -1,6 +1,6 @@
 # People from a camera alone
 
-With `--mode camera_only` the engine follows people from the 2D boxes of one calibrated camera, without
+With `--mode camera_only` the engine follows people from the 2D boxes of one calibrated camera, or of several, without
 a LiDAR. The result is the same as from a LiDAR: positions and velocities in metres in a fixed frame,
 their uncertainty, health and stable ids. So the ROS 2 topics and the [Nav2 layer](../ros2/robot_perception_nav2)
 work as they are.
@@ -83,17 +83,41 @@ pitch is wrong by 0.01 rad and shakes, every 20th box is missing. Distance betwe
 
 - **Who crosses is the danger.** Somebody on a collision course stays in the same direction, here 50 to 60 degrees to the side,
   outside the image until the last second. The robot did not brake in these 4 runs, or too late. No software can
-  repair that: cover the sides with a LiDAR, more cameras or a bumper scanner, or drive slowly.
+  repair that: add a camera, as below, or a LiDAR, or drive slowly.
 - In 42 more runs with people who come towards the robot, it was under 0.5 m in 5 with the camera (69 degrees) and in 2 with the LiDAR. The robot
   stood still in all of these, and the person walked past it or into it.
 - People who leave the image are kept for 3 s. Before that, the robot was still moving in 3 of the 42 runs when the person was
   within 0.6 m, now in none; the number of runs under 0.5 m did not change.
 
-`scripts/nav2/drive.py` repeats this.
+**With more cameras**, 90 degrees each, in new runs. The same people cross in all three columns:
+
+| The person | one, ahead | two, 40 degrees to the left and right | three, ahead and 80 degrees to each side |
+| --- | --- | --- | --- |
+| crosses | 1.13 / 0.10 m, **4 of 42** | 1.29 / 0.61 m, **0 of 42** | 1.29 / 0.70 m, **0 of 42** |
+| stands in the way | | 1.24 / 1.15 m, 0 of 18 | 1.26 / 1.19 m, 0 of 18 |
+| comes towards the robot | | 0.84 / 0.11 m, 3 of 18 | 0.95 / 0.03 m, 2 of 18 |
+
+- **Two cameras are enough for people who cross.** They see from 85 degrees on the left to 85 on the right. A third did not make it better here.
+- They do not help with people who walk straight at the robot: it stood still in all 5 runs under 0.5 m, and the person walked into it.
+- In the simulation the cameras are where the robot thinks to the left and right, and take their images at the same time.
+
+`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras).
+
+## Several cameras
+
+Each batch can say which camera it is from; the ROS 2 node does that when you [name them](../ros2/robot_perception_ros#several-cameras).
+All feed the same tracks:
+
+- Somebody who walks from one image into the next, or is in two at once, is one person with one id.
+- Who is outside one image but inside another is not remembered but looked for: only people whom no camera can see are `out_of_sight`.
+- Each camera has its own `health`, in the frames of its images. One that sends nothing for a second counts as not looking.
+
+The cameras must be calibrated against the same robot frame: if one is 0.05 rad off, a person 6 m away moves by 0.3 m between the
+images.
 
 ## What it cannot do
 
-- **It sees only ahead.** People who leave the image are kept for 3 s where they probably are, for the Nav2 layer, too. Of others at
+- **It sees only where a camera looks.** People who leave the image are kept for 3 s where they probably are, for the Nav2 layer, too. Of others at
   the sides and in the back it knows nothing.
 - **No box, no person.** Keep a sensor for obstacles: a camera that finds no people says nothing about walls, glass or a dog.
 - When the camera is covered, health becomes `degraded` (`all_tracks_missed`) after 3 images if at least two people were followed, and they are held.
@@ -119,7 +143,10 @@ robot-perception stream --mode camera_only --setup setup.json --ground-z 0 \
 ```
 
 The setup file has the intrinsics, `camera_to_reference`, and the poses; or each record brings the robot's pose as
-`reference_pose` (row-major 4x4, reference to tracking frame). The reference and the tracking frame need z up. Classes are numbers; people are 2:
+`reference_pose` (row-major 4x4, reference to tracking frame). The reference and the tracking frame need z up. Classes are numbers; people are 2.
+With several cameras, each has its own `sensor_id`, and every record its `camera`:
+`{"camera_to_reference": [16 numbers], "intrinsics": {...}}`, as in the setup, which is then not used. Records must come in the order of their time,
+or `--reorder-window-ns` says how long to wait for older ones:
 
 ```json
 {"type":"camera_batch","schema_version":1,"sensor_id":2,"sequence":0,"event_time_ns":0,"arrival_time_ns":0,"frame_id":"camera","detections":[{"detection_id":0,"bbox":[601,214,668,410],"class":2,"score":0.9}]}

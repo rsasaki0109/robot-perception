@@ -10,7 +10,7 @@ to trust them, and hands them to Nav2.
 
 - 3D tracking of LiDAR detections in a fixed frame, with camera detections as evidence for the class.
   2D tracking of image boxes.
-- People in metres from the 2D boxes of one calibrated camera, without a LiDAR (`--mode camera_only`).
+- People in metres from the 2D boxes of one or several calibrated cameras, without a LiDAR (`--mode camera_only`).
 - Motion and association settings per class, for people, bicycles and vehicles in one run.
 - Fixed-lag smoothing and re-association, and the correction of jittery ego poses with landmarks (optional).
 
