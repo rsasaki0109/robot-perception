@@ -15,8 +15,8 @@ certain that picture is, notices when a sensor or the localization fails, and ha
 [Nav2](ros2/robot_perception_nav2) or to your own program. It runs on the CPU, in Rust.
 
 > **What you see:** 10 seconds of a real recording, a Qolo robot in a street market (CrowdBot), with the detections published with it.
-> The colours, arrows, red areas and the panel are what this repository makes of them. The cover is not real: we removed the left half of the data for 2 s.
-> Of the 21 people there who were seen again, 20 kept their identity; [over 74 such pieces](docs/operations.md#one-side-blind) it is 80 %.
+> The colours, arrows and the panel are the output of this repository; the red areas are drawn with the formulas of its Nav2 layer, not by Nav2 itself. The cover is not real: we removed the left half of the data for 2 s.
+> Of the 21 people there who were seen again, 20 kept their identity; [over 74 such pieces](docs/operations.md#one-side-blind) it is 80 %, and 9 % got somebody else's. Who is who comes from tracking the same recording undisturbed, not from labels.
 
 [Quick start](#quick-start) · [ROS 2 and Nav2](#on-a-ros-2-robot) · [What it does when things break](#when-things-break) · [How good is it?](#how-good-is-it) · [Browser demo](https://rsasaki0109.github.io/robot-perception/) · [Documentation](#documentation)
 
@@ -126,11 +126,11 @@ All faults, their codes and remedies: [what goes wrong, and what to do](docs/ope
 - **nuScenes**, pedestrians, with the official baseline's detections and scoring: AMOTA **0.798** on the validation split,
   0.754 for the winner of the 2019 challenge (Chiu et al.), 0.094 for AB3DMOT. On the half that was not used for
   choosing settings: 0.768, 0.721 and 0.109.
-- **CODa**, a robot on a campus: 18 identity switches on held-out data, 28 for an AB3DMOT-style tracker with the same detector;
-  velocity error 0.10 m/s instead of 0.13 m/s.
+- **CODa**, a robot on a campus: 18 identity switches on held-out data, 28 for an AB3DMOT-style tracker with the same detector,
+  each with its best detection threshold. Velocity error 0.13 m/s for both, 0.10 m/s if the output may come 0.5 s later (smoothing).
 - **With Nav2**, simulated: a person crossed the robot's way in 23 runs. The robot came closer than 0.5 m in 7 of them without the layer
   and no other sensor, in none with it.
-- **Speed**: 200 people at 10 scans/s come out of the ROS 2 node about 20 ms after their detections, on 4 CPU cores.
+- **Speed**: 200 simulated people at 10 scans/s come out of the ROS 2 node about 20 ms after their detections, on 4 CPU cores.
 
 Tables, limits and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 runs](ros2/robot_perception_nav2#measured),
 [load](docs/operations.md#overload).

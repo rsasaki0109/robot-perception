@@ -1085,6 +1085,9 @@ view blind:
 | Argoverse 2, people, before | 55 / 3 % | 59 / 2 % | 73 / 3 % |
 | now | 92 / 7 % | 84 / 5 % | 83 / 5 % |
 
+- On CrowdBot, with the left half covered for 2 s in 74 pieces of 10 s, 80 % of the people on the
+  covered side have the same id one second later (10 % without holding) and 9 % somebody else's.
+  Who is who comes from tracking the same recording undisturbed, not from labels.
 - All people in view count, also those in the part that is not blind. The windows and
   start times are those of the table above; nothing was tuned for this.
 - With a quarter blind for 4 s little changes on Argoverse 2 (72 to 77 % before, 74 to 80 % now).
