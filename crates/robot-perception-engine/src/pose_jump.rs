@@ -95,10 +95,17 @@ impl PoseMonitor {
         now: i64,
         pose: &RigidTransform3D,
     ) -> PoseChange {
+        // Two cameras that take their images at the same time.
+        if self.last.as_ref().is_some_and(|(t, _)| now == *t) {
+            return PoseChange {
+                identical: self.identical,
+                ..PoseChange::default()
+            };
+        }
         if self
             .last
             .as_ref()
-            .is_some_and(|(t, _)| now <= *t || now - t > Self::MAX_GAP_NS)
+            .is_some_and(|(t, _)| now < *t || now - t > Self::MAX_GAP_NS)
         {
             *self = PoseMonitor::default();
         }

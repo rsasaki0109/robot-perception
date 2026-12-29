@@ -17,7 +17,10 @@ use crate::eval::{
     CameraAssociationTruth, CameraDetectionTruth, GroundTruthFrame, GroundTruthObject,
 };
 use crate::geometry::{Box3DShape, BoxDimensions};
-use crate::input::{CameraBatch, CameraDetection, EngineBatch, LidarBatch, LidarDetection};
+use crate::input::{
+    CameraBatch, CameraDetection, CameraModel, EngineBatch, LidarBatch, LidarDetection,
+};
+use crate::setup::IntrinsicsSetup;
 
 /// Current engine schema version.
 pub const ENGINE_SCHEMA_VERSION: u32 = 1;
@@ -135,7 +138,20 @@ pub enum EngineInputRecord {
         /// ([`CameraBatch::reference_pose`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference_pose: Option<Vec<f64>>,
+        /// The camera of this batch, if it is not that of the setup: for more
+        /// than one, or a caller that knows it only later.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraRecord>,
     },
+}
+
+/// The camera of a `camera_batch` ([`CameraModel`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraRecord {
+    /// Row-major 4x4 pose of the camera in the reference frame.
+    pub camera_to_reference: Vec<f64>,
+    /// Intrinsics.
+    pub intrinsics: IntrinsicsSetup,
 }
 
 /// An evaluation ground-truth record.
@@ -380,10 +396,22 @@ impl EngineInputRecord {
                 frame_id,
                 detections,
                 reference_pose,
+                camera,
             } => {
                 check_version(schema_version)?;
                 let reference_pose = reference_pose
                     .map(|values| crate::setup::rigid_from_vec16(&values, "reference_pose"))
+                    .transpose()?;
+                let camera = camera
+                    .map(|record| {
+                        Ok::<_, EngineError>(CameraModel {
+                            camera_to_reference: crate::setup::rigid_from_vec16(
+                                &record.camera_to_reference,
+                                "camera_to_reference",
+                            )?,
+                            intrinsics: (&record.intrinsics).into(),
+                        })
+                    })
                     .transpose()?;
                 let detections = detections
                     .into_iter()
@@ -411,6 +439,7 @@ impl EngineInputRecord {
                         frame_id: FrameId::new(frame_id),
                         detections,
                         reference_pose,
+                        camera,
                     }),
                     Timestamp::from_nanos(arrival_time_ns),
                 ))

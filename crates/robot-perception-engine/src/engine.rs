@@ -27,7 +27,7 @@ use robot_perception_core::math::validate_covariance;
 use robot_perception_core::{
     BBox2D, BatchReport3D, Cartesian3DTracker, Cartesian3DTrackerConfig, ClassLabel, ClassPrior,
     FrameId, ObservationAssociation, ObservationBatch3D, ObservationOutcome, Position3DObservation,
-    Timestamp, Track3DSnapshot, TrackId, TrackLifecycleState,
+    RigidTransform3D, SensorId, Timestamp, Track3DSnapshot, TrackId, TrackLifecycleState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -497,6 +497,39 @@ struct ShapeRecord {
     captured_at: Timestamp,
 }
 
+/// A camera that has sent nothing for so long (ns) sees nothing.
+const CAMERA_SILENT_NS: i64 = 1_000_000_000;
+
+/// By then (ns) each of several cameras has sent an image.
+const CAMERA_ROUND_NS: i64 = 250_000_000;
+
+/// One of the cameras of `camera_only` mode.
+#[derive(Debug, Clone)]
+struct View {
+    calibration: Calibration,
+    /// Of its last batch.
+    time: Timestamp,
+    /// Its monitor, while another camera's batch is processed.
+    health: Option<HealthMonitor>,
+}
+
+/// A camera of which images arrive, and where it is now.
+struct Looking {
+    sensor: SensorId,
+    camera: RigidTransform3D,
+    from_tracking: RigidTransform3D,
+    calibration: Calibration,
+}
+
+impl Looking {
+    fn covers(&self, position: &Vector3<f64>) -> bool {
+        crate::lift::in_view(
+            &self.from_tracking.transform_position(position),
+            &self.calibration,
+        )
+    }
+}
+
 /// Camera-assisted LiDAR tracking engine.
 pub struct CameraAssistedLidarEngine {
     config: EngineConfig,
@@ -519,7 +552,7 @@ pub struct CameraAssistedLidarEngine {
     pose_monitor: PoseMonitor,
     late_poses: LatePoseCorrector,
     /// The correction of the last LiDAR scan, for the camera.
-    late_pose_shift: Option<robot_perception_core::RigidTransform3D>,
+    late_pose_shift: Option<RigidTransform3D>,
     /// Batches whose event time jumped, waiting for a second one of the same
     /// sensor to confirm the jump ([`Self::ingest`]).
     suspects: Vec<(EngineBatch, Timestamp)>,
@@ -528,6 +561,10 @@ pub struct CameraAssistedLidarEngine {
     /// Largest event time of the accepted batches (ns).
     newest_event_ns: Option<i64>,
     health: HealthMonitor,
+    /// Cameras of `camera_only` mode heard of so far.
+    views: BTreeMap<SensorId, View>,
+    /// The camera `health` belongs to; the monitors of the others are in `views`.
+    camera: Option<SensorId>,
     counters: EngineCounters,
     log: DiagnosticLog,
     lidar_frames: Vec<LidarFrameOutput>,
@@ -579,6 +616,8 @@ impl CameraAssistedLidarEngine {
             max_lead_ns: None,
             newest_event_ns: None,
             health,
+            views: BTreeMap::new(),
+            camera: None,
             counters: EngineCounters::default(),
             log: DiagnosticLog::default(),
             lidar_frames: Vec::new(),
@@ -681,6 +720,7 @@ impl CameraAssistedLidarEngine {
         self.max_lead_ns = None;
         self.newest_event_ns = None;
         self.health.note_reset();
+        self.views.clear();
         self.counters.timeline_resets += 1;
         self.log.push(DiagnosticEvent {
             arrival_time,
@@ -825,7 +865,7 @@ impl CameraAssistedLidarEngine {
         Ok(count)
     }
 
-    fn move_tracks(&mut self, shift: &robot_perception_core::RigidTransform3D) -> EngineResult<()> {
+    fn move_tracks(&mut self, shift: &RigidTransform3D) -> EngineResult<()> {
         self.tracker.move_tracks(shift)?;
         for record in self.shapes.values_mut() {
             record.shape = record.shape.transformed(shift.rotation());
@@ -839,9 +879,9 @@ impl CameraAssistedLidarEngine {
     fn heading_shift(
         &self,
         batch: &LidarBatch,
-        sensor_to_tracking: &robot_perception_core::RigidTransform3D,
+        sensor_to_tracking: &RigidTransform3D,
         origin: Vector3<f64>,
-    ) -> Option<robot_perception_core::RigidTransform3D> {
+    ) -> Option<RigidTransform3D> {
         const RECENT_S: f64 = 0.35;
         let detections: Vec<Vector2<f64>> = batch
             .detections
@@ -863,7 +903,7 @@ impl CameraAssistedLidarEngine {
             .collect();
         let angle = crate::heading::heading_error(&tracks, &detections)?;
         let turn = *nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), angle).matrix();
-        robot_perception_core::RigidTransform3D::new(turn, origin - turn * origin).ok()
+        RigidTransform3D::new(turn, origin - turn * origin).ok()
     }
 
     /// Whether the detections lie clearly closer to the recently seen tracks when
@@ -872,9 +912,9 @@ impl CameraAssistedLidarEngine {
     /// are; moving them would lose them.
     fn jump_fits(
         &self,
-        jump: &robot_perception_core::RigidTransform3D,
+        jump: &RigidTransform3D,
         batch: &LidarBatch,
-        sensor_to_tracking: &robot_perception_core::RigidTransform3D,
+        sensor_to_tracking: &RigidTransform3D,
     ) -> bool {
         const RECENT_S: f64 = 0.5;
         const FAR_M: f64 = 1.0;
@@ -975,9 +1015,20 @@ impl CameraAssistedLidarEngine {
             );
             return Ok(());
         }
+        let mut calibration = self.calibration.clone();
+        if let Some(camera) = &batch.camera {
+            calibration.camera_to_reference = camera.camera_to_reference.clone();
+            calibration.intrinsics = camera.intrinsics.clone();
+            if let Err(error) = calibration.validate() {
+                self.counters.rejected_invalid += 1;
+                self.health.events_mut().rejected_batches += 1;
+                warn("invalid_camera", format!("camera batch skipped: {error}"));
+                return Ok(());
+            }
+        }
         let (mut lifted, without) = crate::lift::lift_batch(
             batch,
-            &self.calibration,
+            &calibration,
             &self.config.class_map,
             &self.config.camera_lift,
         );
@@ -995,21 +1046,44 @@ impl CameraAssistedLidarEngine {
                 d.position = place.transform_position(&d.position);
                 d.covariance = rotate_covariance(place.rotation(), &d.covariance);
             }
-            lifted.sensor_pose = Some(compose(pose, &self.calibration.camera_to_reference));
+            lifted.sensor_pose = Some(compose(pose, &calibration.camera_to_reference));
         }
+        self.look_with(batch.sensor_id, calibration, batch.event_time);
         self.process_lidar(&lifted, arrival_time)
+    }
+
+    /// Makes `sensor` the camera whose batch is processed next: what it does
+    /// not see, another one may, and each has its own health.
+    fn look_with(&mut self, sensor: SensorId, calibration: Calibration, time: Timestamp) {
+        let own = self.views.get_mut(&sensor).and_then(|v| v.health.take());
+        if let Some(before) = self.camera.filter(|before| *before != sensor) {
+            let next = own.unwrap_or_else(|| self.health.for_another_sensor());
+            let health = std::mem::replace(&mut self.health, next);
+            if let Some(view) = self.views.get_mut(&before) {
+                view.health = Some(health);
+            }
+        }
+        self.camera = Some(sensor);
+        self.views.insert(
+            sensor,
+            View {
+                calibration,
+                time,
+                health: None,
+            },
+        );
     }
 
     /// Transforms a sensor frame into the tracking frame at `timestamp`.
     fn sensor_to_tracking(
         &self,
-        extrinsics: &robot_perception_core::RigidTransform3D,
+        extrinsics: &RigidTransform3D,
         timestamp: Timestamp,
-    ) -> EngineResult<robot_perception_core::RigidTransform3D> {
+    ) -> EngineResult<RigidTransform3D> {
         match &self.poses {
             Some(poses) => {
                 let pose = poses.pose_at(timestamp)?;
-                Ok(crate::geometry::compose(&pose, extrinsics))
+                Ok(compose(&pose, extrinsics))
             }
             None => Ok(extrinsics.clone()),
         }
@@ -1087,6 +1161,16 @@ impl CameraAssistedLidarEngine {
             None => self.poses.is_some().then(|| sensor_to_tracking.clone()),
         };
         let mut placed_with = raw_pose.clone();
+        // Of several cameras each is elsewhere: jumps are looked for in the
+        // robot's own poses.
+        let camera_place = self
+            .camera
+            .and_then(|sensor| self.views.get(&sensor))
+            .map(|view| view.calibration.camera_to_reference.clone());
+        let to_robot = |pose: RigidTransform3D| match (&camera_place, &batch.sensor_pose) {
+            (Some(place), Some(_)) => compose(&pose, &inverse(place)),
+            _ => pose,
+        };
         let (sensor_to_tracking, pose_correction) = match &mut self.pose_corrector {
             Some(corrector) => {
                 let hangs = self
@@ -1110,9 +1194,9 @@ impl CameraAssistedLidarEngine {
         };
         if self.config.follow_pose_delay {
             let limits = self.config.health.pose_limits();
-            self.late_pose_shift = raw_pose.as_ref().and_then(|pose| {
+            self.late_pose_shift = raw_pose.clone().map(to_robot).and_then(|pose| {
                 self.late_poses
-                    .update(limits, batch.event_time.as_nanos(), pose)
+                    .update(limits, batch.event_time.as_nanos(), &pose)
             });
         }
         let (sensor_to_tracking, pose_correction) = match &self.late_pose_shift {
@@ -1136,6 +1220,7 @@ impl CameraAssistedLidarEngine {
             true => raw_pose.clone(),
             false => placed_with,
         };
+        let watched = watched.map(to_robot);
         if let Some(pose) = watched.filter(|_| self.config.follow_pose_jumps) {
             let limits = self.config.health.pose_limits();
             let change = self
@@ -1206,26 +1291,35 @@ impl CameraAssistedLidarEngine {
 
         // A camera sees only what is in front of it: whom it cannot see it
         // does not miss.
-        let camera_to_tracking = match (self.config.mode, &batch.sensor_pose) {
+        let robot_to_tracking = match (self.config.mode, &batch.sensor_pose) {
             (TrackingMode::CameraOnly, None) => {
-                let lidar_to_camera = compose(
-                    &inverse(&self.calibration.lidar_to_reference),
-                    &self.calibration.camera_to_reference,
-                );
-                Some(compose(&lidar_pose, &lidar_to_camera))
+                let to_reference = inverse(&self.calibration.lidar_to_reference);
+                Some(compose(&lidar_pose, &to_reference))
             }
-            (TrackingMode::CameraOnly, Some(_)) => Some(lidar_pose.clone()),
+            (TrackingMode::CameraOnly, Some(_)) => Some(to_robot(lidar_pose.clone())),
             _ => None,
         };
-        let out_of_view = {
-            let camera = camera_to_tracking.as_ref().map(inverse);
-            let calibration = &self.calibration;
-            move |position: &Vector3<f64>| {
-                camera.as_ref().is_some_and(|camera| {
-                    !crate::lift::in_view(&camera.transform_position(position), calibration)
+        // Those that still send images: (whose, where, how).
+        let looking: Vec<Looking> = robot_to_tracking
+            .iter()
+            .flat_map(|robot| {
+                self.views.iter().filter_map(|(sensor, view)| {
+                    let silent_ns = batch.event_time.as_nanos() - view.time.as_nanos();
+                    (silent_ns <= CAMERA_SILENT_NS).then(|| {
+                        let camera = compose(robot, &view.calibration.camera_to_reference);
+                        Looking {
+                            sensor: *sensor,
+                            from_tracking: inverse(&camera),
+                            camera,
+                            calibration: view.calibration.clone(),
+                        }
+                    })
                 })
-            }
-        };
+            })
+            .collect();
+        let this_camera = looking.iter().find(|c| Some(c.sensor) == self.camera);
+        let out_of_view =
+            |position: &Vector3<f64>| this_camera.is_some_and(|camera| !camera.covers(position));
 
         let mut established_before: Vec<TrackId> = Vec::new();
         let mut in_view_before: Vec<TrackId> = Vec::new();
@@ -1396,9 +1490,24 @@ impl CameraAssistedLidarEngine {
         }
 
         let monitor = &self.health;
+        let views = &self.views;
         let hidden = |track: &Track3DSnapshot| {
-            out_of_view(&track.position)
-                || (known_pose && monitor.is_blind(bearing_deg(&lidar_pose, &track.position)))
+            if looking.is_empty() {
+                return known_pose && monitor.is_blind(bearing_deg(&lidar_pose, &track.position));
+            }
+            // Where the images of two cameras meet, one of them saw the track
+            // just now.
+            let just_seen =
+                |last: Timestamp| batch.event_time.as_nanos() - last.as_nanos() <= CAMERA_ROUND_NS;
+            if looking.len() > 1 && track.last_observation_timestamp.is_some_and(just_seen) {
+                return false;
+            }
+            // Hidden from all cameras.
+            !looking.iter().any(|camera| {
+                let own = views.get(&camera.sensor).and_then(|v| v.health.as_ref());
+                let bearing = bearing_deg(&camera.camera, &track.position);
+                camera.covers(&track.position) && !own.unwrap_or(monitor).is_blind(bearing)
+            })
         };
         self.tracker.set_hidden(hidden);
         let outage = self.tracker.outage_ns(batch.event_time) > 0;
@@ -1558,9 +1667,7 @@ impl CameraAssistedLidarEngine {
         // Tracks live in the corrected frame; the camera uses the correction
         // of the latest LiDAR scan.
         let camera_to_tracking = match &self.pose_corrector {
-            Some(corrector) => {
-                crate::geometry::compose(&corrector.correction().to_rigid3d(), &camera_to_tracking)
-            }
+            Some(corrector) => compose(&corrector.correction().to_rigid3d(), &camera_to_tracking),
             None => match &self.late_pose_shift {
                 Some(shift) => compose(shift, &camera_to_tracking),
                 None => camera_to_tracking,
@@ -1898,10 +2005,7 @@ pub type ClassIdMap = BTreeMap<u32, u32>;
 
 /// Direction of a point from a sensor, in the horizontal plane of the tracking
 /// frame: degrees from the sensor's x axis, counterclockwise.
-fn bearing_deg(
-    sensor_to_tracking: &robot_perception_core::RigidTransform3D,
-    point: &Vector3<f64>,
-) -> f64 {
+fn bearing_deg(sensor_to_tracking: &RigidTransform3D, point: &Vector3<f64>) -> f64 {
     let offset = point - sensor_to_tracking.translation();
     let x_axis = sensor_to_tracking.rotation().column(0);
     (offset.y.atan2(offset.x) - x_axis[1].atan2(x_axis[0])).to_degrees()

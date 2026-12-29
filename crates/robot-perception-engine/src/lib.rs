@@ -76,7 +76,9 @@ pub use geometry::{
     CameraIntrinsics, PoseTrack, ProjectedBox, ProjectionRejection,
 };
 pub use health::{FrameHealth, HealthConfig, HealthEvents, HealthStatus};
-pub use input::{CameraBatch, CameraDetection, ClassMap, EngineBatch, LidarBatch, LidarDetection};
+pub use input::{
+    CameraBatch, CameraDetection, CameraModel, ClassMap, EngineBatch, LidarBatch, LidarDetection,
+};
 pub use landmarks::{LandmarkConfig, LandmarkPoseCorrector, Rigid2D};
 pub use lift::CameraLiftConfig;
 pub use noise_calibration::{
