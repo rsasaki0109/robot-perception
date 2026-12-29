@@ -18,6 +18,9 @@ process); the node only converts messages and applies TF.
 | out | `tracks/pose_correction` | `geometry_msgs/TransformStamped` just before the tracks of every scan, only with `follow_pose_delay` or `pose_correction`: what the ego pose from TF was corrected by, the identity if by nothing. TF itself is not changed: to get the tracks relative to the robot, use (this transform) x (TF from the robot to `tracking_frame` at the same stamp) as the robot's pose |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
 
+People whom the sensor cannot see now, as it is covered or does not look there, stay in `tracks` for up to 3 s,
+where they probably are.
+
 Failure detection, the uncertainty output and the recovery behaviour are
 described in [`docs/operations.md`](../../docs/operations.md).
 

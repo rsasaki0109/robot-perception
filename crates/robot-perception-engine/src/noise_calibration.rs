@@ -563,6 +563,7 @@ mod tests {
             uncertainty: None,
             duplicate_of: None,
             lasting_error: None,
+            out_of_sight: false,
         }
     }
 

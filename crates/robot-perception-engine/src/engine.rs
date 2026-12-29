@@ -20,7 +20,7 @@
 //! The camera never updates the 3D state, so position accuracy is not assumed
 //! to improve.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nalgebra::{Matrix3, Vector2, Vector3};
 use robot_perception_core::math::validate_covariance;
@@ -298,6 +298,12 @@ pub struct TrackOutput {
     /// so its covariance shrinks too much; [`TrackOutput::add_lasting_error`].
     #[serde(skip)]
     pub lasting_error: Option<[f64; 9]>,
+    /// The object was not seen because the sensor cannot see there now
+    /// (covered, or outside the camera's image), for up to
+    /// `outage_hold_ns`: it is probably still there, where the prediction
+    /// says. Do not drive as if it were gone, even if `lifecycle` is `lost`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub out_of_sight: bool,
 }
 
 /// Summary of a track's covariance ([`TrackOutput::uncertainty`]).
@@ -1198,13 +1204,42 @@ impl CameraAssistedLidarEngine {
             observations,
         };
 
+        // A camera sees only what is in front of it: whom it cannot see it
+        // does not miss.
+        let camera_to_tracking = match (self.config.mode, &batch.sensor_pose) {
+            (TrackingMode::CameraOnly, None) => {
+                let lidar_to_camera = compose(
+                    &inverse(&self.calibration.lidar_to_reference),
+                    &self.calibration.camera_to_reference,
+                );
+                Some(compose(&lidar_pose, &lidar_to_camera))
+            }
+            (TrackingMode::CameraOnly, Some(_)) => Some(lidar_pose.clone()),
+            _ => None,
+        };
+        let out_of_view = {
+            let camera = camera_to_tracking.as_ref().map(inverse);
+            let calibration = &self.calibration;
+            move |position: &Vector3<f64>| {
+                camera.as_ref().is_some_and(|camera| {
+                    !crate::lift::in_view(&camera.transform_position(position), calibration)
+                })
+            }
+        };
+
         let mut established_before: Vec<TrackId> = Vec::new();
+        let mut in_view_before: Vec<TrackId> = Vec::new();
         let mut recent_before: Vec<TrackId> = Vec::new();
         for s in self.tracker.snapshots() {
             if s.lifecycle == TrackLifecycleState::Tentative {
                 continue;
             }
             established_before.push(s.track_id);
+            let gap_s = (batch.event_time.as_nanos() - s.state_timestamp.as_nanos()) as f64 * 1e-9;
+            if out_of_view(&(s.position + s.velocity * gap_s)) {
+                continue;
+            }
+            in_view_before.push(s.track_id);
             if s.last_observation_timestamp.is_some_and(|last| {
                 batch.event_time.as_nanos() - last.as_nanos() <= RECENT_TRACK_NS
             }) {
@@ -1283,8 +1318,8 @@ impl CameraAssistedLidarEngine {
                     .saturating_sub(batch.event_time.as_nanos())
             }),
             detections: batch.detections.len(),
-            established_tracks: established_before.len(),
-            updated_established_tracks: count_updates(&established_before),
+            established_tracks: in_view_before.len(),
+            updated_established_tracks: count_updates(&in_view_before),
             recent_tracks: recent_before.len(),
             updated_recent_tracks: count_updates(&recent_before),
             strong_detections: strong.len(),
@@ -1299,7 +1334,7 @@ impl CameraAssistedLidarEngine {
                 .collect(),
             sightings: snapshots
                 .iter()
-                .filter(|s| established_before.contains(&s.track_id))
+                .filter(|s| in_view_before.contains(&s.track_id))
                 .filter_map(|s| {
                     let last = s.last_observation_timestamp?;
                     Some(Sighting {
@@ -1361,9 +1396,23 @@ impl CameraAssistedLidarEngine {
         }
 
         let monitor = &self.health;
-        self.tracker.set_hidden(|track| {
-            known_pose && monitor.is_blind(bearing_deg(&lidar_pose, &track.position))
-        });
+        let hidden = |track: &Track3DSnapshot| {
+            out_of_view(&track.position)
+                || (known_pose && monitor.is_blind(bearing_deg(&lidar_pose, &track.position)))
+        };
+        self.tracker.set_hidden(hidden);
+        let outage = self.tracker.outage_ns(batch.event_time) > 0;
+        let hold_ns = self.config.tracker.outage_hold_ns;
+        let out_of_sight: HashSet<TrackId> = snapshots
+            .iter()
+            .filter(|s| s.lifecycle != TrackLifecycleState::Tentative && s.is_prediction_only())
+            .filter(|s| {
+                s.last_observation_timestamp
+                    .is_some_and(|last| batch.event_time.as_nanos() - last.as_nanos() <= hold_ns)
+            })
+            .filter(|s| outage || hidden(s))
+            .map(|s| s.track_id)
+            .collect();
 
         // Attach shape metadata and confidence to updated/spawned tracks.
         for association in &report.associations {
@@ -1423,6 +1472,9 @@ impl CameraAssistedLidarEngine {
             .collect();
 
         let mut tracks = self.track_outputs(&snapshots);
+        for track in &mut tracks {
+            track.out_of_sight = out_of_sight.contains(&TrackId::new(track.track_id));
+        }
         if let Some(min_iou) = self.config.duplicate_iou {
             let shapes = &self.shapes;
             crate::duplicates::mark_duplicates(
@@ -1778,6 +1830,7 @@ impl CameraAssistedLidarEngine {
                     uncertainty: None,
                     duplicate_of: None,
                     lasting_error: self.lasting_errors.get(&snapshot.track_id).copied(),
+                    out_of_sight: false,
                 }
             })
             .map(|mut track| {

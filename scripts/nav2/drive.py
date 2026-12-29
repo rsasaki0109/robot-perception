@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Drives a simulated robot with Nav2 past people who do not look out,
+and measures how close they come.
+
+The tracker node, the costmap layer and Nav2 are the real ones. The robot, the
+people and what the detector finds are simulated, in real time:
+
+    lidar   3D detections all around with 5 cm of noise
+    camera  the 2D boxes of one camera 0.5 m above the ground that sees 90 degrees ahead (--view)
+    none    no layer, for comparison
+
+Both sensors run at 10 Hz, miss every 20th person and arrive 80 ms after their
+time stamp. The boxes have 2 % of their height as noise at each edge, are cut off at the
+border of the image, and the people are 1.7 +- 0.1 m tall. The camera is not
+quite where the robot thinks: its pitch is wrong by 0.01 rad (standard deviation, new for
+every run) and shakes by 0.005 rad.
+
+Every run goes to a point 8 m straight ahead of the robot, with one person who
+crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
+does by default, the path is planned again every second.
+
+usage: drive.py --sensor camera --runs 12 [--seed 1] [--json out.json]
+Needs a sourced ROS 2 with nav2_controller, nav2_mppi_controller, nav2_planner,
+nav2_navfn_planner, nav2_lifecycle_manager and the packages of ros2/ built. Runs at the same time
+need different values of ROS_DOMAIN_ID.
+"""
+
+import argparse
+import json
+import math
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KINDS = ("crosses", "stands", "comes")
+WIDTH, HEIGHT = 1280, 720
+CAMERA_X, CAMERA_Z = 0.2, 0.5
+MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
+BODY = 0.5
+
+
+def scenario(kind, rng):
+    """(x, y, vx, vy) of a person relative to the robot at the start."""
+    side = rng.choice((-1, 1))
+    if kind == "stands":
+        return rng.uniform(3, 5), side * rng.uniform(0, 0.2), 0.0, 0.0
+    if kind == "comes":
+        return rng.uniform(9, 11), side * rng.uniform(0, 0.2), -rng.uniform(0.6, 1.0), 0.0
+    # On the path when the robot comes there, +- 0.5 s.
+    x, speed = rng.uniform(3, 5), rng.uniform(0.9, 1.4)
+    return x, side * speed * (x / 0.7 + 0.5 + rng.uniform(-0.5, 0.5)), 0.0, -side * speed
+
+
+def image_box(ahead, left, tall, pitch, noise, focal):
+    """(x0, y0, x1, y1) of somebody `ahead` and `left` of the camera, or None if not in the image.
+
+    pitch: how far the camera looks further down than the robot thinks.
+    """
+    if ahead < 0.3:
+        return None
+    edges = [WIDTH / 2 - focal * (left + BODY / 2) / ahead, 0.0, WIDTH / 2 - focal * (left - BODY / 2) / ahead, 0.0]
+    for index, z in ((1, tall), (3, 0.0)):
+        edges[index] = HEIGHT / 2 - focal * math.tan(math.atan2(z - CAMERA_Z, ahead) + pitch)
+    error = 0.02 * (edges[3] - edges[1])
+    limits = (WIDTH, HEIGHT) * 2
+    x0, y0, x1, y1 = (min(max(e + noise.gauss(0, error), 0.0), limit) for e, limit in zip(edges, limits))
+    # A detector needs to see a good part of somebody.
+    if x1 - x0 < 0.4 * focal * BODY / ahead or y1 - y0 < 20:
+        return None
+    return x0, y0, x1, y1
+
+
+def summary(runs):
+    lines = ["| the person | runs | closest: median / worst | under 0.5 m | of these moving | time, median | arrived |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    for kind in KINDS:
+        part = [r for r in runs if r["kind"] == kind]
+        if part:
+            near, took = sorted(r["closest_m"] for r in part), sorted(r["seconds"] for r in part)
+            lines.append(f"| {kind} | {len(part)} | {near[len(near) // 2]:.2f} / {near[0]:.2f} m "
+                         f"| {sum(n < CONTACT for n in near)} "
+                         f"| {sum(r['closest_m'] < CONTACT and abs(r['speed']) > 0.1 for r in part)} | {took[len(took) // 2]:.0f} s "
+                         f"| {sum(r['arrived'] for r in part)} |")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--sensor", choices=("lidar", "camera", "none"), required=True)
+    parser.add_argument("--runs", type=int, default=12)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--kinds", nargs="+", choices=KINDS, default=KINDS)
+    parser.add_argument("--engine", default=str(HERE.parents[1] / "target/release/robot-perception"))
+    parser.add_argument("--json", type=Path, help="also write every run here, with a trace at 10 Hz: "
+                        "robot x, y, heading, speed; person x, y; nearest track x, y, vx, vy")
+    parser.add_argument("--log", type=Path, default=Path(os.devnull), help="output of the nodes")
+    parser.add_argument("--view", type=float, default=90.0, help="what the camera sees from left to right, degrees")
+    args = parser.parse_args()
+    focal = WIDTH / 2 / math.tan(math.radians(args.view / 2))
+
+    import rclpy
+    from derived_object_msgs.msg import ObjectWithCovarianceArray
+    from geometry_msgs.msg import PoseStamped, TransformStamped, Twist, TwistStamped
+    from nav2_msgs.action import ComputePathToPose, FollowPath
+    from nav_msgs.msg import Odometry
+    from rclpy.action import ActionClient
+    from sensor_msgs.msg import CameraInfo
+    from tf2_ros import TransformBroadcaster
+    from vision_msgs.msg import (Detection2D, Detection2DArray, Detection3D, Detection3DArray,
+                                 ObjectHypothesisWithPose)
+
+    distro = os.environ["ROS_DISTRO"]
+    rclpy.init()
+    node = rclpy.create_node("simulation")
+    tf = TransformBroadcaster(node)
+    odometry = node.create_publisher(Odometry, "odom", 10)
+    calibration = node.create_publisher(CameraInfo, "camera_info", 10)
+    camera = args.sensor == "camera"
+    detections = node.create_publisher(Detection2DArray if camera else Detection3DArray, "detections", 10)
+    noise = random.Random(args.seed + 1000)
+    robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
+    world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": []}
+    waiting = []  # (when to publish, detections)
+
+    def command(message):
+        twist = getattr(message, "twist", message)
+        robot.update(v=twist.linear.x, w=twist.angular.z, commanded=time.monotonic())
+
+    # Newer versions of Nav2 send stamped commands.
+    node.create_subscription(Twist if distro in ("humble", "jazzy") else TwistStamped, "cmd_vel", command, 10)
+
+    node.create_subscription(ObjectWithCovarianceArray, "tracks", lambda m: world.update(tracks=m.objects), 2)
+
+    def tracked(person):
+        """x, y, vx, vy of the track nearest to the person, as the robot has it; [] without tracks."""
+        states = [(o.pose.pose.position, o.twist.twist.linear) for o in world["tracks"]]
+        near = min(states, key=lambda t: math.hypot(t[0].x - person[0], t[0].y - person[1]), default=None)
+        return [near[0].x, near[0].y, near[1].x, near[1].y] if near else []
+
+    def sense(stamp, person):
+        array = (Detection2DArray if camera else Detection3DArray)()
+        array.header.stamp, array.header.frame_id = stamp, "camera_optical" if camera else "odom"
+        if person and noise.random() >= MISSED:
+            hypothesis = ObjectHypothesisWithPose()
+            hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
+            if camera:
+                dx, dy = person[0] - robot["x"], person[1] - robot["y"]
+                c, s = math.cos(robot["a"]), math.sin(robot["a"])
+                box = image_box(c * dx + s * dy - CAMERA_X, c * dy - s * dx, world["tall"],
+                                world["pitch"] + noise.gauss(0, 0.005), noise, focal)
+                if box:
+                    detection = Detection2D(results=[hypothesis])
+                    middle = detection.bbox.center.position
+                    middle.x, middle.y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+                    detection.bbox.size_x, detection.bbox.size_y = box[2] - box[0], box[3] - box[1]
+                    array.detections.append(detection)
+            else:
+                detection = Detection3D(results=[hypothesis])
+                middle = detection.bbox.center.position
+                middle.x, middle.y = person[0] + noise.gauss(0, 0.05), person[1] + noise.gauss(0, 0.05)
+                array.detections.append(detection)
+        return array
+
+    period, ticks = 0.02, [0]
+
+    def step():
+        now = time.monotonic()
+        if now - robot["commanded"] > 0.5:
+            robot["v"] = robot["w"] = 0.0
+        robot["a"] += robot["w"] * period
+        robot["x"] += robot["v"] * math.cos(robot["a"]) * period
+        robot["y"] += robot["v"] * math.sin(robot["a"]) * period
+        stamp = node.get_clock().now().to_msg()
+        body, lens = TransformStamped(), TransformStamped()
+        for transform, parent, child in ((body, "odom", "base_link"), (lens, "base_link", "camera_optical")):
+            transform.header.stamp, transform.header.frame_id, transform.child_frame_id = stamp, parent, child
+        body.transform.translation.x, body.transform.translation.y = robot["x"], robot["y"]
+        body.transform.rotation.z, body.transform.rotation.w = math.sin(robot["a"] / 2), math.cos(robot["a"] / 2)
+        lens.transform.translation.x, lens.transform.translation.z = CAMERA_X, CAMERA_Z
+        q = lens.transform.rotation
+        q.x, q.y, q.z, q.w = -0.5, 0.5, -0.5, 0.5
+        tf.sendTransform([body, lens])
+        odom = Odometry(header=body.header, child_frame_id="base_link")
+        odom.pose.pose.position.x, odom.pose.pose.position.y = robot["x"], robot["y"]
+        odom.pose.pose.orientation = body.transform.rotation
+        odom.twist.twist.linear.x, odom.twist.twist.angular.z = robot["v"], robot["w"]
+        odometry.publish(odom)
+        person = None
+        if world["person"]:
+            x, y, vx, vy, start = world["person"]
+            person = x + vx * (now - start), y + vy * (now - start)
+            distance = math.hypot(person[0] - robot["x"], person[1] - robot["y"])
+            if distance < world["closest"]:
+                world.update(closest=distance, speed=robot["v"])
+        if ticks[0] % 5 == 0:
+            waiting.append((now + DELAY, sense(stamp, person)))
+            if person:
+                world["trace"].append([round(v, 2) for v in (
+                    robot["x"], robot["y"], robot["a"], robot["v"], *person, *tracked(person))])
+            if camera:
+                info = CameraInfo(width=WIDTH, height=HEIGHT, distortion_model="plumb_bob", d=[0.0] * 5)
+                info.header.stamp, info.header.frame_id = stamp, "camera_optical"
+                info.k = [focal, 0.0, WIDTH / 2, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 1.0]
+                info.p = [focal, 0.0, WIDTH / 2, 0.0, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 0.0, 1.0, 0.0]
+                calibration.publish(info)
+        while waiting and waiting[0][0] <= now:
+            detections.publish(waiting.pop(0)[1])
+        ticks[0] += 1
+
+    node.create_timer(period, step)
+    threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+
+    def wait(condition, seconds):
+        end = time.monotonic() + seconds
+        while not condition() and time.monotonic() < end:
+            time.sleep(0.01)
+        return condition()
+
+    settings = (HERE / "nav2.yaml").read_text()
+    if args.sensor == "none":
+        settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
+    share = Path(f"/opt/ros/{distro}/lib")
+    processes, runs = [], []
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as parameters, open(args.log, "w") as log:
+        parameters.write(settings)
+        parameters.flush()
+
+        def start(*command):
+            processes.append(subprocess.Popen(command, stdout=log, stderr=log))
+
+        try:
+            start(sys.executable, "-m", "robot_perception_ros.tracker_node", "--ros-args",
+                  "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}")
+            for server in ("controller", "planner"):
+                start(str(share / f"nav2_{server}/{server}_server"), "--ros-args", "--params-file", parameters.name)
+            time.sleep(2)
+            start(str(share / "nav2_lifecycle_manager/lifecycle_manager"), "--ros-args", "-p", "autostart:=true",
+                  "-p", "node_names:=[controller_server, planner_server]")
+            follow = ActionClient(node, FollowPath, "follow_path")
+            plan = ActionClient(node, ComputePathToPose, "compute_path_to_pose")
+            if not (follow.wait_for_server(20) and plan.wait_for_server(20)):
+                sys.exit("Nav2 did not start; see --log")
+
+            def call(client, goal, seconds):
+                """Handle of an accepted goal, or None."""
+                sent = client.send_goal_async(goal)
+                return sent.result() if wait(sent.done, seconds) and sent.result().accepted else None
+
+            def drive(goal, seconds):
+                """Goes to `goal` with a new path every second; whether it arrived."""
+                end, driving, result = time.monotonic() + seconds, None, None
+                while time.monotonic() < end:
+                    again = time.monotonic() + 1.0
+                    planning = call(plan, ComputePathToPose.Goal(goal=goal, planner_id="GridBased"), 2)
+                    planned = planning and planning.get_result_async()
+                    # Without a new path the robot goes on with the last one.
+                    if planned and wait(planned.done, 2) and planned.result().status == 4:
+                        if result and result.done() and result.result().status == 4:
+                            return True
+                        driving = call(follow, FollowPath.Goal(
+                            path=planned.result().result.path, controller_id="FollowPath",
+                            goal_checker_id="goal_checker"), 2) or driving
+                        result = driving and driving.get_result_async()
+                    if wait(lambda: (result and result.done()) or time.monotonic() > again, 2) and result \
+                            and result.done() and result.result().status == 4:
+                        return True
+                    wait(lambda: time.monotonic() > again, 2)
+                if driving:
+                    driving.cancel_goal_async()
+                return False
+
+            time.sleep(3)
+            rng = random.Random(args.seed)
+            for number in range(args.runs):
+                kind = args.kinds[number % len(args.kinds)]
+                x, y, vx, vy = scenario(kind, rng)
+                world.update(tall=rng.gauss(1.7, 0.1), pitch=rng.gauss(0, 0.01), closest=math.inf, trace=[])
+                x0, y0, c, s = robot["x"], robot["y"], math.cos(robot["a"]), math.sin(robot["a"])
+                goal = PoseStamped()
+                goal.header.frame_id = "odom"
+                goal.pose.position.x, goal.pose.position.y = x0 + 8 * c, y0 + 8 * s
+                goal.pose.orientation.z, goal.pose.orientation.w = math.sin(robot["a"] / 2), math.cos(robot["a"] / 2)
+                world["person"] = (x0 + c * x - s * y, y0 + s * x + c * y, c * vx - s * vy, s * vx + c * vy,
+                                   time.monotonic())
+                time.sleep(0.8)
+                began = time.monotonic()
+                arrived = drive(goal, 40)
+                runs.append({"kind": kind, "closest_m": round(world["closest"], 3), "speed": round(world["speed"], 2),
+                             "arrived": arrived,
+                             "seconds": round(time.monotonic() - began, 1), "tall": round(world["tall"], 2),
+                             "pitch": round(world["pitch"], 4), "trace": world["trace"]})
+                print({k: v for k, v in runs[-1].items() if k != "trace"}, flush=True)
+                world["person"] = None
+                time.sleep(2.5)  # until the tracks of this person are gone
+        finally:
+            for process in processes:
+                process.terminate()
+            for process in processes:
+                try:
+                    process.wait(5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+    if args.json:
+        args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "view": args.view, "runs": runs}))
+    print(f"{args.sensor}, {distro}\n{summary(runs)}", flush=True)
+    os._exit(0)  # rclpy's threads do not matter any more
+
+
+if __name__ == "__main__":
+    main()

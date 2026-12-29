@@ -370,3 +370,11 @@ def test_a_blind_direction_is_reported_with_the_fault():
     level, message, values = convert.diagnostic_status(health)
     assert (level, message) == (convert.DIAGNOSTIC_WARN, "blind_sector")
     assert ("blind_direction_deg", "90") in values
+
+
+def test_people_out_of_sight_are_still_published():
+    track = {"track_id": 1, "state_timestamp_ns": 0, "position": [1, 2, 0], "velocity": [0, 0, 0],
+             "covariance": [0.0] * 36, "class_label": 2, "prediction_only": True, "lifecycle": "lost"}
+    record = {"type": "lidar_frame", "timestamp_ns": 0,
+              "tracks": [track, {**track, "track_id": 2, "out_of_sight": True}]}
+    assert [t["id"] for t in convert.tracks_from_record(record)["tracks"]] == [2]

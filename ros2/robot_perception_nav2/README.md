@@ -61,6 +61,9 @@ robot that drives 8 m straight while a person who does not look out crosses its 
 | layer, `prediction_time: 0` | 23 | 1.02 / 0.64 m | 0 | 15 s |
 | layer | 23 | 1.15 / 0.73 m | 0 | 15 s |
 
+With a planner that finds a new way every second, people who stand in the way or come towards the robot, and a camera in
+place of the LiDAR: [camera-only.md](../../docs/camera-only.md#driving-with-nav2), with `scripts/nav2/drive.py`.
+
 The layer needs 0.4 ms per update of the costmap with 10 walking people, 1.7 ms with 50 and 7 ms with 200.
 The prediction itself helped little here. There was no obstacle layer in any of them: one that sees
 the person would do about the same as the second row.

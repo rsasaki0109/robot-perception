@@ -609,6 +609,7 @@ impl FixedLagRefiner {
                 // No confidence to compare: the refiner marks no duplicates.
                 duplicate_of: None,
                 lasting_error: None,
+                out_of_sight: false,
             });
         }
         let forget = c.forget_after_ns;

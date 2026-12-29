@@ -69,10 +69,32 @@ and then once on 15 s of sequence 0013:
 
 [`scripts/camera/measure_kitti.py`](../scripts/camera/measure_kitti.py) has the commands.
 
+## Driving with Nav2
+
+Nav2 (NavFn and MPPI, at most 0.8 m/s) with the real node and [costmap layer](../ros2/robot_perception_nav2), and a simulated robot
+that goes 8 m past one person who does not look out or give way. The camera is 0.5 m above the ground; its boxes have noise, its
+pitch is wrong by 0.01 rad and shakes, every 20th box is missing. Distance between the centres, median / worst, and runs under 0.5 m (Jazzy):
+
+| The person | no layer | LiDAR | camera, 90 degrees | camera, 69 degrees |
+| --- | --- | --- | --- | --- |
+| stands in the way | 0.15 / 0.10 m, 6 of 6 | 1.22 / 1.13 m, 0 of 12 | 1.23 / 0.85 m, 0 of 18 | 1.20 / 0.85 m, 0 of 18 |
+| comes towards the robot | 0.12 / 0.02 m, 6 of 6 | 0.91 / 0.78 m, 0 of 12 | 0.84 / 0.04 m, 1 of 18 | 0.81 / 0.68 m, 0 of 18 |
+| crosses | 0.93 / 0.34 m, 1 of 6 | 1.41 / 1.00 m, 0 of 12 | 1.05 / 0.25 m, 2 of 18 | 1.13 / 0.42 m, 2 of 18 |
+
+- **Who crosses is the danger.** Somebody on a collision course stays in the same direction, here 50 to 60 degrees to the side,
+  outside the image until the last second. The robot did not brake in these 4 runs, or too late. No software can
+  repair that: cover the sides with a LiDAR, more cameras or a bumper scanner, or drive slowly.
+- In 42 more runs with people who come towards the robot, it was under 0.5 m in 5 with the camera (69 degrees) and in 2 with the LiDAR. The robot
+  stood still in all of these, and the person walked past it or into it.
+- People who leave the image are kept for 3 s. Before that, the robot was still moving in 3 of the 42 runs when the person was
+  within 0.6 m, now in none; the number of runs under 0.5 m did not change.
+
+`scripts/nav2/drive.py` repeats this.
+
 ## What it cannot do
 
-- **It sees only ahead.** People who leave the image are forgotten after some seconds, and the Nav2 layer knows nothing about the
-  sides and the back.
+- **It sees only ahead.** People who leave the image are kept for 3 s where they probably are, for the Nav2 layer, too. Of others at
+  the sides and in the back it knows nothing.
 - **No box, no person.** Keep a sensor for obstacles: a camera that finds no people says nothing about walls, glass or a dog.
 - When the camera is covered, health becomes `degraded` (`all_tracks_missed`) after 3 images if at least two people were followed, and they are held.
   With nobody in view, a dark image cannot be told from an empty room.
