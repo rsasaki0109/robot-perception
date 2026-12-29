@@ -629,6 +629,7 @@ pub fn prepare_sequence(
                 arrival_time_ns: timestamp.as_nanos(),
                 frame_id: KITTI_CAMERA_FRAME.to_string(),
                 reference_pose: None,
+                camera: None,
                 detections: objects
                     .iter()
                     .enumerate()
@@ -774,5 +775,6 @@ pub fn camera_batch(
         frame_id: FrameId::new(KITTI_CAMERA_FRAME),
         detections,
         reference_pose: None,
+        camera: None,
     })
 }

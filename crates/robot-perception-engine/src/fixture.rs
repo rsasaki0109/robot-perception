@@ -245,6 +245,7 @@ pub fn generate(seed: u64) -> EngineResult<FixtureData> {
             frame_id: "cam0_rect".to_string(),
             detections: camera_detections,
             reference_pose: None,
+            camera: None,
         });
         truth.push(TruthRecord::Truth3d {
             schema_version: ENGINE_SCHEMA_VERSION,

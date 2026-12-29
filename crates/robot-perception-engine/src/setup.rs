@@ -29,6 +29,20 @@ pub struct IntrinsicsSetup {
     pub image_height: u32,
 }
 
+impl From<&IntrinsicsSetup> for CameraIntrinsics {
+    fn from(setup: &IntrinsicsSetup) -> Self {
+        CameraIntrinsics {
+            fx: setup.fx,
+            fy: setup.fy,
+            cx: setup.cx,
+            cy: setup.cy,
+            skew: setup.skew,
+            image_width: setup.image_width,
+            image_height: setup.image_height,
+        }
+    }
+}
+
 /// A timestamped transform in a setup file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoseSetup {
@@ -79,15 +93,7 @@ impl EngineSetup {
             camera_frame: FrameId::new(self.camera_frame.clone()),
             lidar_to_reference,
             camera_to_reference,
-            intrinsics: CameraIntrinsics {
-                fx: self.intrinsics.fx,
-                fy: self.intrinsics.fy,
-                cx: self.intrinsics.cx,
-                cy: self.intrinsics.cy,
-                skew: self.intrinsics.skew,
-                image_width: self.intrinsics.image_width,
-                image_height: self.intrinsics.image_height,
-            },
+            intrinsics: (&self.intrinsics).into(),
             near_plane: self.near_plane,
         })
     }

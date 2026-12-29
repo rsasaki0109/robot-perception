@@ -6,7 +6,8 @@ The tracker node, the costmap layer and Nav2 are the real ones. The robot, the
 people and what the detector finds are simulated, in real time:
 
     lidar   3D detections all around with 5 cm of noise
-    camera  the 2D boxes of one camera 0.5 m above the ground that sees 90 degrees ahead (--view)
+    camera  the 2D boxes of one camera 0.5 m above the ground that sees 90 degrees ahead (--view),
+            or of several that look in the directions --yaws
     none    no layer, for comparison
 
 Both sensors run at 10 Hz, miss every 20th person and arrive 80 ms after their
@@ -101,6 +102,8 @@ def main():
                         "robot x, y, heading, speed; person x, y; nearest track x, y, vx, vy")
     parser.add_argument("--log", type=Path, default=Path(os.devnull), help="output of the nodes")
     parser.add_argument("--view", type=float, default=90.0, help="what the camera sees from left to right, degrees")
+    parser.add_argument("--yaws", type=float, nargs="+", default=[0.0],
+                        help="where each camera looks, degrees to the left; 0 70 -70: one ahead and one on each side")
     args = parser.parse_args()
     focal = WIDTH / 2 / math.tan(math.radians(args.view / 2))
 
@@ -120,9 +123,13 @@ def main():
     node = rclpy.create_node("simulation")
     tf = TransformBroadcaster(node)
     odometry = node.create_publisher(Odometry, "odom", 10)
-    calibration = node.create_publisher(CameraInfo, "camera_info", 10)
     camera = args.sensor == "camera"
-    detections = node.create_publisher(Detection2DArray if camera else Detection3DArray, "detections", 10)
+    # Topic prefix and direction of each camera; the only one has no name.
+    names = [f"camera{k}" for k in range(len(args.yaws))] if len(args.yaws) > 1 else []
+    sensors = list(zip([name + "/" for name in names] or [""], map(math.radians, args.yaws))) if camera else [("", 0.0)]
+    calibration = {name: node.create_publisher(CameraInfo, name + "camera_info", 10) for name, _ in sensors}
+    detections = {name: node.create_publisher(Detection2DArray if camera else Detection3DArray, name + "detections", 10)
+                  for name, _ in sensors}
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": []}
@@ -143,16 +150,21 @@ def main():
         near = min(states, key=lambda t: math.hypot(t[0].x - person[0], t[0].y - person[1]), default=None)
         return [near[0].x, near[0].y, near[1].x, near[1].y] if near else []
 
-    def sense(stamp, person):
+    def optical(name):
+        return name.replace("/", "_") + "camera_optical"
+
+    def sense(stamp, person, name, yaw):
         array = (Detection2DArray if camera else Detection3DArray)()
-        array.header.stamp, array.header.frame_id = stamp, "camera_optical" if camera else "odom"
+        array.header.stamp, array.header.frame_id = stamp, optical(name) if camera else "odom"
         if person and noise.random() >= MISSED:
             hypothesis = ObjectHypothesisWithPose()
             hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
             if camera:
                 dx, dy = person[0] - robot["x"], person[1] - robot["y"]
                 c, s = math.cos(robot["a"]), math.sin(robot["a"])
-                box = image_box(c * dx + s * dy - CAMERA_X, c * dy - s * dx, world["tall"],
+                ahead, left = c * dx + s * dy - CAMERA_X, c * dy - s * dx
+                c, s = math.cos(yaw), math.sin(yaw)
+                box = image_box(c * ahead + s * left, c * left - s * ahead, world["tall"],
                                 world["pitch"] + noise.gauss(0, 0.005), noise, focal)
                 if box:
                     detection = Detection2D(results=[hypothesis])
@@ -177,15 +189,18 @@ def main():
         robot["x"] += robot["v"] * math.cos(robot["a"]) * period
         robot["y"] += robot["v"] * math.sin(robot["a"]) * period
         stamp = node.get_clock().now().to_msg()
-        body, lens = TransformStamped(), TransformStamped()
-        for transform, parent, child in ((body, "odom", "base_link"), (lens, "base_link", "camera_optical")):
+        body, lenses = TransformStamped(), [TransformStamped() for _ in sensors]
+        for transform, parent, child in ((body, "odom", "base_link"),
+                                         *((lens, "base_link", optical(name)) for lens, (name, _) in zip(lenses, sensors))):
             transform.header.stamp, transform.header.frame_id, transform.child_frame_id = stamp, parent, child
         body.transform.translation.x, body.transform.translation.y = robot["x"], robot["y"]
         body.transform.rotation.z, body.transform.rotation.w = math.sin(robot["a"] / 2), math.cos(robot["a"] / 2)
-        lens.transform.translation.x, lens.transform.translation.z = CAMERA_X, CAMERA_Z
-        q = lens.transform.rotation
-        q.x, q.y, q.z, q.w = -0.5, 0.5, -0.5, 0.5
-        tf.sendTransform([body, lens])
+        for lens, (_, yaw) in zip(lenses, sensors):
+            lens.transform.translation.x, lens.transform.translation.z = CAMERA_X, CAMERA_Z
+            c, s = math.cos(yaw / 2) / 2, math.sin(yaw / 2) / 2
+            q = lens.transform.rotation
+            q.x, q.y, q.z, q.w = -c - s, c - s, s - c, c + s
+        tf.sendTransform([body, *lenses])
         odom = Odometry(header=body.header, child_frame_id="base_link")
         odom.pose.pose.position.x, odom.pose.pose.position.y = robot["x"], robot["y"]
         odom.pose.pose.orientation = body.transform.rotation
@@ -199,18 +214,19 @@ def main():
             if distance < world["closest"]:
                 world.update(closest=distance, speed=robot["v"])
         if ticks[0] % 5 == 0:
-            waiting.append((now + DELAY, sense(stamp, person)))
+            waiting.extend((now + DELAY, name, sense(stamp, person, name, yaw)) for name, yaw in sensors)
             if person:
                 world["trace"].append([round(v, 2) for v in (
                     robot["x"], robot["y"], robot["a"], robot["v"], *person, *tracked(person))])
-            if camera:
+            for name in calibration if camera else ():
                 info = CameraInfo(width=WIDTH, height=HEIGHT, distortion_model="plumb_bob", d=[0.0] * 5)
-                info.header.stamp, info.header.frame_id = stamp, "camera_optical"
+                info.header.stamp, info.header.frame_id = stamp, optical(name)
                 info.k = [focal, 0.0, WIDTH / 2, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 1.0]
                 info.p = [focal, 0.0, WIDTH / 2, 0.0, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 0.0, 1.0, 0.0]
-                calibration.publish(info)
+                calibration[name].publish(info)
         while waiting and waiting[0][0] <= now:
-            detections.publish(waiting.pop(0)[1])
+            _, name, array = waiting.pop(0)
+            detections[name].publish(array)
         ticks[0] += 1
 
     node.create_timer(period, step)
@@ -236,7 +252,8 @@ def main():
 
         try:
             start(sys.executable, "-m", "robot_perception_ros.tracker_node", "--ros-args",
-                  "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}")
+                  "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}",
+                  *(("-p", f"cameras:={json.dumps(names)}") if camera and names else ()))
             for server in ("controller", "planner"):
                 start(str(share / f"nav2_{server}/{server}_server"), "--ros-args", "--params-file", parameters.name)
             time.sleep(2)

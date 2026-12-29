@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use nalgebra::{Matrix3, Vector2, Vector3};
 use robot_perception_core::{BBox2D, ClassLabel, FrameId, RigidTransform3D, SensorId, Timestamp};
 
-use crate::geometry::Box3DShape;
+use crate::geometry::{Box3DShape, CameraIntrinsics};
 
 /// A LiDAR detection: a 3D position in the LiDAR frame plus optional shape
 /// metadata used only for camera projection.
@@ -89,6 +89,18 @@ pub struct CameraBatch {
     /// a caller that sends the ego poses with the images instead of in the
     /// setup (`camera_only` mode; the setup then has no poses).
     pub reference_pose: Option<RigidTransform3D>,
+    /// Which camera it is, if not the one of the setup (`camera_only` mode):
+    /// several cameras send batches with a `sensor_id` each.
+    pub camera: Option<CameraModel>,
+}
+
+/// Where a camera is on the robot and how it projects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraModel {
+    /// Pose of the camera in the reference frame.
+    pub camera_to_reference: RigidTransform3D,
+    /// Its intrinsics.
+    pub intrinsics: CameraIntrinsics,
 }
 
 /// A batch from either sensor.

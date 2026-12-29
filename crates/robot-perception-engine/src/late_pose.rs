@@ -106,7 +106,11 @@ impl LatePoseCorrector {
         pose: &RigidTransform3D,
     ) -> Option<RigidTransform3D> {
         let gap = self.poses.back().map(|(t, _)| now - t);
-        if gap.is_some_and(|gap| gap <= 0 || gap > MAX_GAP_NS) {
+        if gap == Some(0) {
+            // Two cameras that take their images at the same time.
+            self.poses.pop_back();
+        }
+        if gap.is_some_and(|gap| !(0..=MAX_GAP_NS).contains(&gap)) {
             self.poses.clear();
             self.way_jitters_until = i64::MIN;
             self.turn_jitters_until = i64::MIN;

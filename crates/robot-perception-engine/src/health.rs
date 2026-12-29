@@ -779,6 +779,13 @@ impl HealthMonitor {
         }
     }
 
+    /// A monitor with the same settings that has seen nothing yet.
+    pub(crate) fn for_another_sensor(&self) -> Self {
+        let mut monitor = HealthMonitor::new(self.config.clone());
+        monitor.epoch = self.epoch;
+        monitor
+    }
+
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
     }

@@ -4,7 +4,8 @@ use nalgebra::{Matrix3, Vector3};
 use robot_perception_core::{BBox2D, ClassLabel, FrameId, RigidTransform3D, SensorId, Timestamp};
 use robot_perception_engine::{
     compose, inverse, Calibration, CameraAssistedLidarEngine, CameraBatch, CameraDetection,
-    CameraIntrinsics, EngineBatch, EngineConfig, HealthStatus, LidarBatch, PoseTrack, TrackingMode,
+    CameraIntrinsics, CameraModel, EngineBatch, EngineConfig, HealthStatus, LidarBatch, PoseTrack,
+    TrackingMode,
 };
 
 const PERIOD_NS: i64 = 100_000_000;
@@ -71,6 +72,7 @@ fn image(k: i64) -> CameraBatch {
         frame_id: FrameId::new("camera"),
         detections: detections.collect(),
         reference_pose: None,
+        camera: None,
     }
 }
 
@@ -244,4 +246,143 @@ fn who_leaves_the_view_is_remembered_and_not_missed() {
         }
     }
     assert!((2.5..3.5).contains(&remembered_s), "{remembered_s}");
+}
+
+/// Cameras that look ahead, to the left and to the right, 90 degrees each.
+fn three_cameras() -> [CameraModel; 3] {
+    [0.0, 90.0, -90.0].map(|yaw: f64| {
+        let turn = nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), yaw.to_radians());
+        let turn = RigidTransform3D::new(*turn.matrix(), Vector3::zeros()).unwrap();
+        CameraModel {
+            camera_to_reference: compose(&turn, &calibration().camera_to_reference),
+            intrinsics: calibration().intrinsics,
+        }
+    })
+}
+
+/// What the camera `sensor` sees of `people` when the robot is at `pose`.
+fn look(sensor: usize, k: i64, pose: &RigidTransform3D, people: &[Vector3<f64>]) -> CameraBatch {
+    let camera = three_cameras()[sensor].clone();
+    let to_camera = inverse(&compose(pose, &camera.camera_to_reference));
+    let mut detections = Vec::new();
+    for person in people {
+        let pixel = |z: f64| {
+            let p = to_camera.transform_position(&(person + Vector3::new(0.0, 0.0, z)));
+            (p.z > 0.3).then(|| camera.intrinsics.project(&p)).flatten()
+        };
+        let (Some(feet), Some(head)) = (pixel(0.0), pixel(1.7)) else {
+            continue;
+        };
+        let half = 0.25 * (feet.y - head.y) / 1.7;
+        // Whoever is half in the images of two cameras is found in both.
+        if feet.x + 0.5 * half > 0.0 && feet.x - 0.5 * half < 1280.0 {
+            detections.push(CameraDetection {
+                detection_id: detections.len() as u64,
+                bbox: BBox2D::from_corners(
+                    (feet.x - half).max(0.0),
+                    head.y.max(0.0),
+                    (feet.x + half).min(1280.0),
+                    feet.y.min(720.0),
+                ),
+                class_label: Some(ClassLabel::new(2)),
+                score: 0.9,
+            });
+        }
+    }
+    CameraBatch {
+        sensor_id: SensorId::new(10 + sensor as u32),
+        sequence: k as u64,
+        event_time: Timestamp::from_nanos(k * PERIOD_NS),
+        frame_id: FrameId::new("camera"),
+        detections,
+        reference_pose: Some(pose.clone()),
+        camera: Some(camera),
+    }
+}
+
+#[test]
+fn one_person_is_the_same_for_all_cameras() {
+    let mut engine = engine(None);
+    let mut ids = std::collections::HashSet::new();
+    // Walks past, from ahead on the left to behind on the left, at 1 m/s.
+    for k in 0..60 {
+        let person = Vector3::new(4.0 - 0.1 * k as f64, 2.5, 0.0);
+        for sensor in 0..3 {
+            give(
+                &mut engine,
+                look(sensor, k, &RigidTransform3D::identity(), &[person]),
+            );
+        }
+        let Some(frame) = engine.lidar_frames().last().filter(|_| k >= 5) else {
+            continue;
+        };
+        // The left camera sees until 45 degrees behind.
+        if person.x > -2.0 {
+            assert_eq!(frame.tracks.len(), 1, "{k}");
+            let track = &frame.tracks[0];
+            ids.insert(track.track_id);
+            assert!(!track.out_of_sight, "{k}");
+            let off = (track.position[0] - person.x).hypot(track.position[1] - person.y);
+            assert!(off < 0.35, "{k}: {off}");
+        } else if person.x < -2.9 {
+            assert!(frame.tracks.iter().all(|t| t.out_of_sight), "{k}");
+        }
+        let health = frame.health.as_ref().unwrap();
+        assert_eq!(health.status, HealthStatus::Ok, "{k}: {health:?}");
+    }
+    assert_eq!(ids.len(), 1);
+}
+
+#[test]
+fn who_was_seen_by_a_camera_that_stops_is_out_of_sight() {
+    let mut engine = engine(None);
+    let people = [Vector3::new(4.0, 0.0, 0.0), Vector3::new(0.0, 4.0, 0.0)];
+    for k in 0..45 {
+        for sensor in 0..3 {
+            if sensor != 1 || k < 20 {
+                give(
+                    &mut engine,
+                    look(sensor, k, &RigidTransform3D::identity(), &people),
+                );
+            }
+        }
+    }
+    let frame = engine.lidar_frames().last().unwrap();
+    assert_eq!(frame.tracks.len(), 2);
+    for track in &frame.tracks {
+        assert_eq!(track.out_of_sight, track.position[1] > 2.0, "{track:?}");
+    }
+}
+
+#[test]
+fn a_pose_jump_moves_the_people_once_and_not_per_camera() {
+    let mut engine = engine(None);
+    let people = [Vector3::new(4.0, 0.0, 0.0), Vector3::new(0.0, 4.0, 0.0)];
+    let mut ids = std::collections::HashSet::new();
+    let mut jumps = 0;
+    for k in 0..50 {
+        // The localization corrects itself by 3 m; the robot drives on at 0.5 m/s.
+        let real = robot(k);
+        let shift = Vector3::new(0.0, if k < 25 { 0.0 } else { 3.0 }, 0.0);
+        let shift = RigidTransform3D::new(Matrix3::identity(), shift).unwrap();
+        for sensor in 0..3 {
+            let mut batch = look(sensor, k, &real, &people);
+            batch.reference_pose = Some(compose(&shift, &real));
+            give(&mut engine, batch);
+        }
+        jumps += engine
+            .lidar_frames()
+            .iter()
+            .rev()
+            .take(3)
+            .filter(|frame| frame.pose_jump_shift.is_some())
+            .count();
+        if k >= 5 {
+            let frame = engine.lidar_frames().last().unwrap();
+            assert_eq!(frame.tracks.len(), 2, "{k}");
+            ids.extend(frame.tracks.iter().map(|t| t.track_id));
+        }
+    }
+    assert_eq!(ids.len(), 2);
+    assert_eq!(jumps, 1);
 }
