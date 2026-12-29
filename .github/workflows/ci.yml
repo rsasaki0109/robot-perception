@@ -42,7 +42,7 @@ jobs:
         run: cargo run -p robot-perception -- demo --out-dir demo-out
       - name: Script unit tests
         run: |
-          scripts/ci/retry.sh python3 -m pip install --quiet numpy scipy pyyaml
+          scripts/ci/retry.sh python3 -m pip install --quiet numpy scipy pyyaml pillow
           python3 -m unittest discover -s scripts/kitti -v
           python3 -m unittest discover -s scripts/camera -v
           python3 -m unittest discover -s scripts/coda -v

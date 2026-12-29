@@ -142,7 +142,7 @@ class ObjectsTest(unittest.TestCase):
 class SettingsTest(unittest.TestCase):
     def test_the_settings_are_those_of_the_ros_node(self):
         node = (measure_tracking.REPO / "ros2/robot_perception_ros/robot_perception_ros/tracker_node.py").read_text()
-        engine_args = re.findall(r'"([^"]+)"', re.search(r'p\("engine_args", \[(.*?)\]\)', node, re.S).group(1))
+        engine_args = re.findall(r'"([^"]+)"', re.search(r' defaults = \[(.*?)\]', node, re.S).group(1))
         expected = dict(zip(engine_args[::2], engine_args[1::2]))
         expected["--max-speed-mps"] = re.search(r'p\("max_speed_mps", ([\d.]+)\)', node).group(1)
         self.assertEqual(measure_tracking.NODE_ARGS, expected)

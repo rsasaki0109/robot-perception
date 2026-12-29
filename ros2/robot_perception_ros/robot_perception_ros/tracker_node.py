@@ -78,12 +78,14 @@ class TrackerNode(Node):
         # From a camera the distance is much less certain than the direction:
         # there the association goes by the covariance (docs/camera-only.md).
         self.camera_only = mode in ("camera_only", "camera-only")
-        by_distance = [] if self.camera_only else ["--max-association-distance-m", "1.0",
-                                                   "--recent-track-window-ns", "0"]
-        engine_args = list(p("engine_args", ["--initial-velocity-variance", "1",
-                                             "--accel-spectral-density", "0.5",
-                                             *by_distance,
-                                             "--min-birth-distance-m", "0.8"]).value)
+        defaults = ["--initial-velocity-variance", "1",
+                    "--accel-spectral-density", "0.5",
+                    "--max-association-distance-m", "1.0",
+                    "--recent-track-window-ns", "0",
+                    "--min-birth-distance-m", "0.8"]
+        if self.camera_only:
+            defaults = defaults[:4] + defaults[8:]
+        engine_args = list(p("engine_args", defaults).value)
         # Mode camera_only: the robot's frame, z up; how high the ground is in
         # it; whether the detector sees the rectified image.
         self.base_frame = p("base_frame", "base_link").value
