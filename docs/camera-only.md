@@ -64,10 +64,30 @@ and then once on 15 s of sequence 0013:
   not change the settings after seeing that.
 - Only matches within 3 m count, so larger errors show as labels not found.
 - Nearer than about 6 m this camera does not see the feet, and it is at head height, so only the width is left.
-- It was not measured on a small robot, whose camera is lower, indoors, or with a camera that rocks.
+- It was not measured indoors. For a lower camera, on a robot, see below.
 - No tracking score is given: people who sit or ride a bicycle are not pedestrians in KITTI's labels, but the detector reports them.
 
 [`scripts/camera/measure_kitti.py`](../scripts/camera/measure_kitti.py) has the commands.
+
+### On a small robot
+
+CODa: a Clearpath Husky among people on a campus, its camera 0.5 to 0.8 m above the ground. **No detector ran on images here.** The boxes were made
+from the 3D labels of people who are not heavily occluded, with 2 % of their height as noise and cut off at the border of the image. So this shows what
+the low camera, the real ground, the real heights of people and the robot's motion cost, not what a detector misses or gets wrong.
+All 8 windows of 16 s, no setting changed:
+
+| Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |
+| --- | --- | --- | --- | --- | --- |
+| 0 to 5 m | 0.14 / 0.34 m | -0.03 m | 0.07 m | 99 % | 1216 of 1246 |
+| 5 to 10 m | 0.26 / 0.71 m | +0.05 m | 0.05 m | 97 % | 4079 of 4148 |
+| 10 to 15 m | 0.46 / 1.27 m | -0.12 m | 0.05 m | 93 % | 4697 of 4910 |
+| 15 to 25 m | 0.63 / 1.85 m | -0.21 m | 0.07 m | 86 % | 5003 of 5699 |
+
+**The camera's pitch decides.** With it 0.04 rad (2.3 degrees) wrong, the median error at 5 to 10 m is 0.6 m instead of 0.26 m, the ellipse holds only 29 to 51 % of the
+labels instead of 97 %, and at 10 to 15 m only 26 to 47 % of the people are found. The table is for a robot frame that is level with the
+ground, which was taken from the labels; [the engine notices](#is-the-camera-where-you-think) when yours is not.
+
+[`scripts/camera/measure_coda.py`](../scripts/camera/measure_coda.py) has the commands, also for boxes from a detector.
 
 ## Is the camera where you think?
 
@@ -92,7 +112,10 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
   too far. So a value can be wrong by about 0.006 rad, and the engine only reports it. Check it before you change the setup.
 - People who sit look like a wrong pitch. They are left out by the shape of their box (wider than 0.45 of its height).
 - A slope looks the same as a wrong pitch, and a wrong `person_height` changes it a little.
-- On a camera near the ground, hidden feet do more harm than here. That was only simulated (0.6 m, every sixth person with hidden feet:
+- **Near the ground**, on [the small robot](#on-a-small-robot) with boxes from labels, 7 of the 8 windows had enough people. With a right setup it found
+  -0.012 to +0.006 rad, never a fault. With 0.04 rad added it found +0.030 to +0.045 and -0.048 to -0.030 rad, a fault in all 14 cases. With the LiDAR's frame
+  taken as level, which it is not, it raised a fault in 4 of the 5 windows where the labels say the ground rises by more than 0.03; in the fifth it found 0.019.
+- Hidden feet do more harm to a camera near the ground than to one at head height. That was only simulated (0.6 m, every sixth person with hidden feet:
   0.05 rad found within 0.01 rad).
 
 **Between cameras**, somebody whom two see at once must be in the same direction for both. `health.camera_yaw` has the difference

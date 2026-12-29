@@ -129,6 +129,22 @@ def errors(directory):
     return found, all_labels
 
 
+def table(found, labels):
+    """The errors by distance, as Markdown."""
+    found, labels = np.array(found, float), np.array(labels)
+    lines = ["| Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |",
+             "| --- | --- | --- | --- | --- | --- |"]
+    for low, high in RANGES:
+        part = found[(found[:, 0] >= low) & (found[:, 0] < high)]
+        total = int(((labels >= low) & (labels < high)).sum())
+        if len(part):
+            along = np.abs(part[:, 1])
+            lines.append(f"| {low} to {high} m | {np.median(along):.2f} / {np.percentile(along, 90):.2f} m "
+                         f"| {part[:, 1].mean():+.2f} m | {np.median(np.abs(part[:, 2])):.2f} m "
+                         f"| {100 * part[:, 3].mean():.0f} % | {len(part)} of {total} |")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sequences", nargs="+", help="<sequence>:<first frame>:<last frame>")
@@ -151,17 +167,7 @@ def main():
         one, all_labels = errors(directory)
         found += one
         labels += all_labels
-    found, labels = np.array(found, float), np.array(labels)
-    print("| Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |")
-    print("| --- | --- | --- | --- | --- | --- |")
-    for low, high in RANGES:
-        part = found[(found[:, 0] >= low) & (found[:, 0] < high)]
-        total = int(((labels >= low) & (labels < high)).sum())
-        if len(part):
-            along = np.abs(part[:, 1])
-            print(f"| {low} to {high} m | {np.median(along):.2f} / {np.percentile(along, 90):.2f} m "
-                  f"| {part[:, 1].mean():+.2f} m | {np.median(np.abs(part[:, 2])):.2f} m "
-                  f"| {100 * part[:, 3].mean():.0f} % | {len(part)} of {total} |")
+    print(table(found, labels))
 
 
 if __name__ == "__main__":

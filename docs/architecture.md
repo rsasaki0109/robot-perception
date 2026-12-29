@@ -192,7 +192,7 @@ robot-perception/
   scripts/grandtour/                GrandTour (ANYmal + Livox Mid-360 + cameras) conversion to engine JSONL
   scripts/reid/                     appearance embeddings for LiDAR detections from camera crops
   scripts/nav2/                     a simulated robot that Nav2 drives past people
-  scripts/camera/                   people from a camera alone: a detector for the CPU and the measurement on KITTI
+  scripts/camera/                   people from a camera alone: a detector for the CPU and the measurements on KITTI and CODa
   scripts/eval/                     LiDAR/camera agreement for recordings without 3D ground truth
   scripts/soak/                     long runs of the ROS 2 node with simulated people
   scripts/runpod/                   GPU detector runs (OpenPCDet, Ultralytics) on a RunPod pod

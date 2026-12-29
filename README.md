@@ -146,7 +146,8 @@ All faults, their codes and remedies: [what goes wrong, and what to do](docs/ope
 ## How good is it?
 
 - **One camera**, KITTI, checked against LiDAR labels on 15 s not used for choosing settings: median error along the view 0.4 m
-  at 5 to 10 m and 0.7 m at 10 to 15 m, people placed about 0.5 m too far on average; 0.16 and 0.26 m on the 30 s that were used. Not yet measured on a small robot.
+  at 5 to 10 m and 0.7 m at 10 to 15 m, people placed about 0.5 m too far on average; 0.16 and 0.26 m on the 30 s that were used.
+  A [camera 0.7 m above the ground](docs/camera-only.md#on-a-small-robot) on a robot was measured with boxes made from labels, not yet with a detector: 0.26 and 0.46 m.
 - **nuScenes**, pedestrians, with the official baseline's detections and scoring: AMOTA **0.798** on the validation split,
   0.754 for the winner of the 2019 challenge (Chiu et al.), 0.094 for AB3DMOT. On the half that was not used for
   choosing settings: 0.768, 0.721 and 0.109.
