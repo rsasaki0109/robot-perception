@@ -60,7 +60,7 @@ and then once on 15 s of sequence 0013:
 | 15 to 25 m | 0.76 / 2.01 m | +0.68 m | 0.05 m | 92 % | 152 of 182 |
 
 - "Inside 95 %" is how often the label is inside the 95 % ellipse that is reported. It should be 95.
-- On the second part people are placed about half a metre too far on average, and the ellipse is too small between 5 and 10 m. We did
+- On the second part people are placed about half a metre too far on average ([probably KITTI's pitch](#is-the-camera-where-you-think)), and the ellipse is too small between 5 and 10 m. We did
   not change the settings after seeing that.
 - Only matches within 3 m count, so larger errors show as labels not found.
 - Nearer than about 6 m this camera does not see the feet, and it is at head height, so only the width is left.
@@ -68,6 +68,36 @@ and then once on 15 s of sequence 0013:
 - No tracking score is given: people who sit or ride a bicycle are not pedestrians in KITTI's labels, but the detector reports them.
 
 [`scripts/camera/measure_kitti.py`](../scripts/camera/measure_kitti.py) has the commands.
+
+## Is the camera where you think?
+
+A pitch that is a little wrong makes every distance wrong. The feet and the heads of upright people tell it: the engine compares
+them for everybody who is seen whole, and takes the median over the last 40 people. From 8 people on, `health.camera_pitch` says how
+much further down the camera looks than the setup says, and how sure that is. The fault `camera_pitch` is raised when the error is
+more than 0.02 rad (1.1 degrees; `--health-max-camera-angle-rad`) beyond two standard deviations. In ROS 2 it is in `/diagnostics`.
+
+On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose (up to 0.05 rad: all 21 cases):
+
+| Turned by | Found in 0019 | 0016 | 0013 | Fault after |
+| --- | --- | --- | --- | --- |
+| nothing | +0.013 | +0.020 | +0.015 rad | never |
+| 0.02 rad up / down | +0.030 / -0.009 | +0.040 / 0.000 | +0.035 / -0.005 rad | 1 to 6 s / never |
+| 0.03 rad up / down | +0.042 / -0.020 | +0.054 / -0.009 | +0.045 / -0.017 rad | 1 to 6 s / never |
+| 0.05 rad up / down | +0.063 / -0.037 | +0.074 / -0.033 | +0.065 / -0.036 rad | 0 to 5 s |
+
+- **It follows what was added, and found an error in KITTI itself:** the camera seems to look 0.013 to 0.020 rad further down than KITTI's
+  calibration against its LiDAR says. The labels agree: the feet of people come up by 0.014 to 0.015 m per metre of distance.
+- With the value put into the setup, people in 0013 were 0.07 m too far on average at 5 to 10 m instead of 0.53 m, and 0.03 instead of 0.58 m at
+  10 to 15 m; 0019 gets better there, too. In 0016 it was too much: people came out 0.4 to 0.7 m too near instead of 0.0 to 0.3 m
+  too far. So a value can be wrong by about 0.006 rad, and the engine only reports it. Check it before you change the setup.
+- People who sit look like a wrong pitch. They are left out by the shape of their box (wider than 0.45 of its height).
+- A slope looks the same as a wrong pitch, and a wrong `person_height` changes it a little.
+- On a camera near the ground, hidden feet do more harm than here. That was only simulated (0.6 m, every sixth person with hidden feet:
+  0.05 rad found within 0.01 rad).
+
+**Between cameras**, somebody whom two see at once must be in the same direction for both. `health.camera_yaw` has the difference
+from 8 people on, with the fault `camera_yaw`. It cannot tell which of the two is turned. The images must overlap so far that a whole
+person fits, 10 degrees at 3 m. This was only tested in simulation. A single camera's yaw is not checked.
 
 ## Driving with Nav2
 
@@ -113,7 +143,7 @@ All feed the same tracks:
 - Each camera has its own `health`, in the frames of its images. One that sends nothing for a second counts as not looking.
 
 The cameras must be calibrated against the same robot frame: if one is 0.05 rad off, a person 6 m away moves by 0.3 m between the
-images.
+images. If they overlap, the engine [notices](#is-the-camera-where-you-think).
 
 ## What it cannot do
 

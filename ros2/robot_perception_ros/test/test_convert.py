@@ -338,6 +338,26 @@ def test_a_class_whose_position_std_is_too_large_is_named():
     assert ("position_std class 2", "0.27 m is enough (1.00 m given)") in values
 
 
+def test_cameras_that_look_elsewhere_are_named():
+    names = {2: "left", 3: "right"}
+    summary = convert.HealthSummary()
+    angle = {"std_rad": 0.004, "people": 21}
+    yaw = {"sensor_id": 2, "other_sensor_id": 3, "error_rad": -0.05, **angle}
+    summary.add(convert.with_camera_names(
+        {"status": "degraded", "faults": ["camera_pitch"],
+         "camera_pitch": {"sensor_id": 2, "error_rad": 0.031, **angle}, "camera_yaw": [yaw]}, names))
+    summary.add(convert.with_camera_names(
+        {"status": "ok", "faults": [], "camera_pitch": {"sensor_id": 3, "error_rad": -0.002, **angle},
+         "camera_yaw": [{**yaw, "sensor_id": 3, "other_sensor_id": 2, "error_rad": 0.05}]}, names))
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "camera_pitch"
+    values = dict(values)
+    assert values["camera_pitch left"].startswith("0.031 rad further down")
+    assert values["camera_pitch right"].startswith("0.002 rad further up")
+    assert "the first looks further left or the second further right" in values["camera_yaw left / right"]
+    assert "camera_yaw right / left" not in values
+
+
 def test_a_class_map_that_knows_none_of_the_classes_is_a_warning():
     classes = convert.IgnoredClasses()
     assert classes.report() == ([], [])

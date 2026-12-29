@@ -4,8 +4,8 @@ use nalgebra::{Matrix3, Vector3};
 use robot_perception_core::{BBox2D, ClassLabel, FrameId, RigidTransform3D, SensorId, Timestamp};
 use robot_perception_engine::{
     compose, inverse, Calibration, CameraAssistedLidarEngine, CameraBatch, CameraDetection,
-    CameraIntrinsics, CameraModel, EngineBatch, EngineConfig, HealthStatus, LidarBatch, PoseTrack,
-    TrackingMode,
+    CameraIntrinsics, CameraModel, EngineBatch, EngineConfig, FrameHealth, HealthStatus,
+    LidarBatch, PoseTrack, TrackingMode,
 };
 
 const PERIOD_NS: i64 = 100_000_000;
@@ -258,6 +258,108 @@ fn three_cameras() -> [CameraModel; 3] {
             intrinsics: calibration().intrinsics,
         }
     })
+}
+
+/// A crowd that walks around for 15 s in front of a camera, or of two that look
+/// 40 degrees to the left and right. Each is really turned by `errors` (down,
+/// right) against what the engine is told. Returns the last health of each.
+fn crowd(errors: &[(f64, f64)]) -> Vec<FrameHealth> {
+    let mut engine = engine(None);
+    let turned = |yaw: f64, down: f64| {
+        let z = nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), yaw);
+        let y = nalgebra::Rotation3::from_axis_angle(&Vector3::y_axis(), down);
+        let turn = RigidTransform3D::new(*(z * y).matrix(), Vector3::zeros()).unwrap();
+        let place = calibration().camera_to_reference;
+        let eye = RigidTransform3D::new(Matrix3::identity(), *place.translation()).unwrap();
+        compose(&compose(&eye, &turn), &compose(&inverse(&eye), &place))
+    };
+    for k in 0..150 {
+        for (sensor, (down, right)) in errors.iter().enumerate() {
+            let yaw = if errors.len() == 1 {
+                0.0
+            } else {
+                [0.7, -0.7][sensor]
+            };
+            let to_camera = inverse(&turned(yaw - right, *down));
+            let mut detections = Vec::new();
+            for person in 0..24 {
+                // Each walks across at 0.8 m/s, 3 to 11 m ahead; between 1.55
+                // and 1.8 m tall; every sixth has hidden feet.
+                let start = f64::from(person) * 1.7 % 16.0;
+                let across = (start + 0.08 * k as f64) % 16.0 - 8.0;
+                let ahead = 3.0 + f64::from(person) / 3.0;
+                let tall = 1.7 + 0.03 * f64::from(person * 7 % 10 - 5);
+                let feet = if person % 6 == 0 { 0.5 } else { 0.0 };
+                let pixel = |z: f64| {
+                    let p = to_camera.transform_position(&Vector3::new(ahead, across, z));
+                    (p.z > 0.3)
+                        .then(|| calibration().intrinsics.project(&p))
+                        .flatten()
+                };
+                let (Some(feet), Some(head)) = (pixel(feet), pixel(tall)) else {
+                    continue;
+                };
+                let half = 0.25 * 640.0 / ahead.hypot(across);
+                if !(half..1280.0 - half).contains(&feet.x) {
+                    continue;
+                }
+                detections.push(CameraDetection {
+                    detection_id: person as u64,
+                    bbox: BBox2D::from_corners(
+                        feet.x - half,
+                        head.y.max(0.0),
+                        feet.x + half,
+                        feet.y.min(720.0),
+                    ),
+                    class_label: Some(ClassLabel::new(2)),
+                    score: 0.9,
+                });
+            }
+            let batch = CameraBatch {
+                sensor_id: SensorId::new(10 + sensor as u32),
+                sequence: k as u64,
+                event_time: Timestamp::from_nanos(k * PERIOD_NS),
+                frame_id: FrameId::new("camera"),
+                detections,
+                reference_pose: Some(RigidTransform3D::identity()),
+                camera: Some(CameraModel {
+                    camera_to_reference: turned(yaw, 0.0),
+                    intrinsics: calibration().intrinsics,
+                }),
+            };
+            give(&mut engine, batch);
+        }
+    }
+    engine.flush().unwrap();
+    let frames = engine.lidar_frames();
+    let last = &frames[frames.len() - errors.len()..];
+    last.iter().map(|f| f.health.clone().unwrap()).collect()
+}
+
+#[test]
+fn a_camera_that_looks_up_or_down_is_reported() {
+    for down in [0.0, 0.05, -0.05] {
+        let health = &crowd(&[(down, 0.0)])[0];
+        let found = health.camera_pitch.expect("many people");
+        assert!((found.error_rad - down).abs() < 0.01, "{down}: {found:?}");
+        let fault = health.faults.iter().any(|f| f == "camera_pitch");
+        assert_eq!(fault, down != 0.0, "{down}: {health:?}");
+    }
+}
+
+#[test]
+fn a_camera_turned_against_its_neighbour_is_reported() {
+    let health = crowd(&[(0.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(health[0].camera_yaw.len(), 1);
+    assert!(health[0].camera_yaw[0].error_rad.abs() < 0.005);
+    // The right one looks further right than the setup says.
+    let health = crowd(&[(0.0, 0.0), (0.0, 0.05)]);
+    for (own, other, error) in [(0, 1, -0.05), (1, 0, 0.05)] {
+        let found = health[own].camera_yaw[0];
+        assert_eq!(found.other_sensor_id, Some(10 + other));
+        assert!((found.error_rad - error).abs() < 0.01, "{found:?}");
+        assert!(health[own].faults.iter().any(|f| f == "camera_yaw"));
+    }
 }
 
 /// What the camera `sensor` sees of `people` when the robot is at `pose`.

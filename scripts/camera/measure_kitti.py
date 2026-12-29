@@ -67,6 +67,28 @@ def prepare(binary, source, out, first, last, score):
     write(truth, labels)
 
 
+def look_down(setup, angle):
+    """Turns the camera of the setup down by `angle` (rad), as if it had been measured so."""
+    document = json.loads(setup.read_text())
+    c, s = np.cos(angle), np.sin(angle)
+    camera = np.array(document["camera_to_reference"]).reshape(4, 4)
+    camera[:3, :3] = camera[:3, :3] @ np.array([[1, 0, 0], [0, c, s], [0, -s, c]])
+    document["camera_to_reference"] = camera.ravel().tolist()
+    setup.write_text(json.dumps(document))
+
+
+def pitch_found(tracks):
+    """The last `camera_pitch` of the engine as text, and whether it is a fault."""
+    health = [frame["health"] for frame in records(tracks) if frame["type"] == "lidar_frame"]
+    found = [h["camera_pitch"] for h in health if "camera_pitch" in h]
+    if not found:
+        return "not known"
+    last = found[-1]
+    fault = "camera_pitch" in health[-1]["faults"]
+    return (f"{last['error_rad']:+.4f} +- {last['std_rad']:.4f} rad from {last['people']} people"
+            f"{', reported as a fault' if fault else ''}")
+
+
 def stream(binary, setup, inputs, out, options=()):
     with open(inputs) as source, open(out, "w") as target:
         subprocess.run([binary, "stream", "--setup", setup, *OPTIONS, *options], stdin=source, stdout=target,
@@ -114,13 +136,18 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--binary", default="target/release/robot-perception")
     parser.add_argument("--score", type=float, default=0.5)
+    parser.add_argument("--look-down", type=float, nargs="+", default=[0.0],
+                        help="turn the camera of the setup down by this (rad), for all or each sequence")
     args = parser.parse_args()
+    turns = args.look_down * len(args.sequences) if len(args.look_down) == 1 else args.look_down
     found, labels = [], []
-    for entry in args.sequences:
+    for entry, turn in zip(args.sequences, turns, strict=True):
         name, first, last = entry.split(":")
         directory = args.out / name
         prepare(args.binary, args.sequences_root / name, directory, int(first), int(last), args.score)
+        look_down(directory / "setup.json", turn)
         stream(args.binary, directory / "setup.json", directory / "inputs.jsonl", directory / "tracks.jsonl")
+        print(f"{name}: the camera looks further down than the setup by {pitch_found(directory / 'tracks.jsonl')}")
         one, all_labels = errors(directory)
         found += one
         labels += all_labels

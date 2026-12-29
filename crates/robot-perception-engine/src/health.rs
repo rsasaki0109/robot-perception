@@ -25,6 +25,8 @@
 //! | `pose_delay` | degraded | the ego poses are later or earlier than the scans by more than `max_pose_delay_ms` (wrong time stamps, latency that is not accounted for), judged by which delay lets the tracks move most evenly |
 //! | `position_std_too_small` | degraded | for a class, more than `max_refused_share` of the detections within 5 minutes were refused by the association gate although a track of the class right next to them got nothing: they scatter more than their covariance says, and the objects change their ids ([`FrameHealth::understated_position_std`] names the class and the standard deviation it needs) |
 //! | `position_std_too_large` | degraded | for a class, the detections claim a position standard deviation more than `max_position_std_ratio` times what their spread around an even motion, and 0.15 m for errors that do not show in it, account for: objects next to each other are mixed up and the reported covariance is far too large ([`FrameHealth::overstated_position_std`] names the class and a standard deviation that is enough) |
+//! | `camera_pitch` | degraded | the camera looks further up or down than the setup says by more than `max_camera_angle_rad`: distances are wrong ([`FrameHealth::camera_pitch`]) |
+//! | `camera_yaw` | degraded | people seen by two cameras are in different directions by more than `max_camera_angle_rad`: one of the two is turned against the setup ([`FrameHealth::camera_yaw`]) |
 //! | `filter_inconsistent` | degraded | moving average of the scans' mean NIS above `max_nis_average`: the measurement or motion noise is larger than configured, so the reported covariance is too small |
 //! | `detections_rejected` | degraded | single detections were invalid and left out; the rest of the batch was used |
 //! | `batch_rejected` | degraded | a batch was invalid (non-finite values, bad covariance, ...) and skipped |
@@ -42,6 +44,7 @@ use nalgebra::Vector3;
 use robot_perception_core::RigidTransform3D;
 use serde::{Deserialize, Serialize};
 
+use crate::camera_angle::CameraAngle;
 use crate::error::{EngineError, EngineResult};
 use crate::gaps::{DetectionGaps, GapMonitor};
 use crate::pose_delay::PoseDelayMonitor;
@@ -96,6 +99,10 @@ pub struct HealthConfig {
     /// `position_std_too_large` when a class claims more than this many times
     /// the position error found; 0 disables.
     pub max_position_std_ratio: f64,
+    /// `camera_pitch` and `camera_yaw` when a camera is turned against the
+    /// setup by more than this (rad), beyond twice the estimate's standard
+    /// deviation; 0 disables.
+    pub max_camera_angle_rad: f64,
     /// `repeated_detections` after this many identical scans in a row; 0
     /// disables (a noise-free simulation repeats itself legitimately).
     pub repeated_scans: u32,
@@ -131,6 +138,7 @@ impl Default for HealthConfig {
             max_pose_delay_ms: 50.0,
             max_refused_share: 0.002,
             max_position_std_ratio: 4.0,
+            max_camera_angle_rad: 0.02,
             repeated_scans: 3,
             max_period_ratio: 1.5,
             pose_jump_m: 0.5,
@@ -192,6 +200,11 @@ impl HealthConfig {
         if !(self.max_position_std_ratio.is_finite() && self.max_position_std_ratio >= 0.0) {
             return Err(EngineError::config(
                 "health: max_position_std_ratio must be finite and >= 0",
+            ));
+        }
+        if !(self.max_camera_angle_rad.is_finite() && self.max_camera_angle_rad >= 0.0) {
+            return Err(EngineError::config(
+                "health: max_camera_angle_rad must be finite and >= 0",
             ));
         }
         let positive = |v: f64| v.is_finite() && v > 0.0;
@@ -322,6 +335,14 @@ pub struct FrameHealth {
     /// (`position_std_too_large`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overstated_position_std: Vec<OverstatedPositionStd>,
+    /// `camera_only`: how far this frame's camera seems to look down or up
+    /// compared with the setup, from at least 8 people seen whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_pitch: Option<CameraAngle>,
+    /// `camera_only`: how far it seems turned against each camera that sees
+    /// some of the same people.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera_yaw: Vec<CameraAngle>,
     /// How often the detections of tracked objects pause, by class and
     /// distance, over the last 5 minutes. No fault: some detectors always miss far objects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -385,6 +406,8 @@ pub(crate) struct ScanFacts {
     pub corrected_delay_ms: Option<f64>,
     pub scan_nis: Option<f64>,
     pub noise_scale: Option<[f64; 2]>,
+    pub camera_pitch: Option<CameraAngle>,
+    pub camera_yaw: Vec<CameraAngle>,
 }
 
 /// Accumulates events between frames and decides each frame's health.
@@ -961,6 +984,19 @@ impl HealthMonitor {
                 !overstated_position_std.is_empty(),
                 "position_std_too_large",
             ),
+            (
+                facts
+                    .camera_pitch
+                    .is_some_and(|a| a.exceeds(c.max_camera_angle_rad)),
+                "camera_pitch",
+            ),
+            (
+                facts
+                    .camera_yaw
+                    .iter()
+                    .any(|a| a.exceeds(c.max_camera_angle_rad)),
+                "camera_yaw",
+            ),
         ] {
             if raised {
                 faults.push((code, HealthStatus::Degraded));
@@ -1007,6 +1043,8 @@ impl HealthMonitor {
             pose_delay_corrected_ms: facts.corrected_delay_ms,
             understated_position_std,
             overstated_position_std,
+            camera_pitch: facts.camera_pitch,
+            camera_yaw: facts.camera_yaw,
             detection_gaps,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
@@ -1033,6 +1071,8 @@ mod tests {
             unmatched_strong_detections: 0,
             detection_bearings: Vec::new(),
             sightings: Vec::new(),
+            camera_pitch: None,
+            camera_yaw: Vec::new(),
             positions: Vec::new(),
             pose: None,
             tracked: Vec::new(),

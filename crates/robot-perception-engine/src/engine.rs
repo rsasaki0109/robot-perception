@@ -35,6 +35,7 @@ use crate::camera::{
     associate_camera, CameraAssociationConfig, CameraDetectionMatch, CameraMatchReason,
     ClassEvidence, ClassEvidenceConfig,
 };
+use crate::camera_angle::{BoxAngles, CameraAngles, SeenPerson};
 use crate::diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
 };
@@ -567,6 +568,9 @@ pub struct CameraAssistedLidarEngine {
     health: HealthMonitor,
     /// Cameras of `camera_only` mode heard of so far.
     views: BTreeMap<SensorId, View>,
+    /// What the boxes of the batch in work say about the camera's angles.
+    box_angles: Vec<BoxAngles>,
+    camera_angles: CameraAngles,
     /// The camera `health` belongs to; the monitors of the others are in `views`.
     camera: Option<SensorId>,
     counters: EngineCounters,
@@ -621,6 +625,8 @@ impl CameraAssistedLidarEngine {
             newest_event_ns: None,
             health,
             views: BTreeMap::new(),
+            box_angles: Vec::new(),
+            camera_angles: CameraAngles::default(),
             camera: None,
             counters: EngineCounters::default(),
             log: DiagnosticLog::default(),
@@ -725,6 +731,7 @@ impl CameraAssistedLidarEngine {
         self.newest_event_ns = None;
         self.health.note_reset();
         self.views.clear();
+        self.camera_angles = CameraAngles::default();
         self.counters.timeline_resets += 1;
         self.log.push(DiagnosticEvent {
             arrival_time,
@@ -1030,12 +1037,13 @@ impl CameraAssistedLidarEngine {
                 return Ok(());
             }
         }
-        let (mut lifted, without) = crate::lift::lift_batch(
+        let (mut lifted, angles) = crate::lift::lift_batch(
             batch,
             &calibration,
             &self.config.class_map,
             &self.config.camera_lift,
         );
+        let without = batch.detections.len() - lifted.detections.len();
         if without > 0 {
             warn(
                 "no_position",
@@ -1053,6 +1061,7 @@ impl CameraAssistedLidarEngine {
             lifted.sensor_pose = Some(compose(pose, &calibration.camera_to_reference));
         }
         self.look_with(batch.sensor_id, calibration, batch.event_time);
+        self.box_angles = angles;
         self.process_lidar(&lifted, arrival_time)
     }
 
@@ -1410,7 +1419,38 @@ impl CameraAssistedLidarEngine {
             })
             .collect();
         let associations = self.class_associations(&core_batch, &snapshots, &report, &strong);
+        let box_angles = std::mem::take(&mut self.box_angles);
+        let (camera_pitch, camera_yaw) = match self.camera {
+            // One for each detection, unless invalid ones were left out.
+            Some(sensor) if box_angles.len() == core_batch.observations.len() => {
+                let lift = &self.config.camera_lift;
+                let people: Vec<SeenPerson> = report
+                    .associations
+                    .iter()
+                    .filter_map(|a| {
+                        let track_id = a.track_id?;
+                        let track = snapshots.iter().find(|s| s.track_id == track_id)?;
+                        Some(SeenPerson {
+                            track_id: track_id.value(),
+                            position: core_batch.observations[a.observation_index].position,
+                            velocity: track.velocity,
+                            angles: box_angles[a.observation_index],
+                        })
+                    })
+                    .collect();
+                self.camera_angles.update(
+                    sensor,
+                    batch.event_time.as_nanos(),
+                    lidar_pose.translation(),
+                    &people,
+                    lift.person_height_std / lift.person_height,
+                )
+            }
+            _ => (None, Vec::new()),
+        };
         let health = self.health.frame(ScanFacts {
+            camera_pitch,
+            camera_yaw,
             associations,
             event_ns: batch.event_time.as_nanos(),
             latency_ns: (arrival_time.as_nanos() != i64::MAX).then(|| {

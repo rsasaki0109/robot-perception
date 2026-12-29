@@ -26,6 +26,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | The ego poses are late or early | `pose_delay`, with the delay | Only reports it, unless you turn the [correction](#correcting-late-poses) on: `--follow-pose-delay` | Put the time stamps right; until then use the correction |
 | The position error you configured is too small, which costs ids | `position_std_too_small`, with the [value to use](#too-small-position-errors) per class | Only reports it | Use that value |
 | ... or far too large, which mixes people up and exaggerates the covariance | `position_std_too_large`, with a [value that is enough](#too-large-position-errors) per class | Only reports it | Compare that value with measured positions, then lower yours |
+| A camera (`camera_only`) looks further up, down or to the side than the setup says | `camera_pitch`, `camera_yaw`, with the [angle](camera-only.md#is-the-camera-where-you-think) | Only reports it | Measure the camera's place again, or use that angle if the ground is flat |
 | A detection, scan or time stamp is invalid | `detections_rejected`, `batch_rejected`, `time_outlier` | Skips it and goes on | Look at the stream's warnings |
 | The clock goes back, or a log is played again | `timeline_reset` | [Starts afresh](#timeline-resets) with new ids | Look for the people you follow again |
 | The engine crashes, or is too slow (ROS 2 node) | an error or warning in `/diagnostics` | [Restarts it](#engine-process-supervision-ros-2), or [skips scans](#overload) instead of falling behind | Check the node's log and the load |
@@ -84,6 +85,8 @@ Each `lidar_frame` record has a `health` object:
 | `pose_delay` | degraded | The ego poses are more than 50 ms later or earlier than the scans, beyond twice the uncertainty of the estimate; `pose_delay_ms` tells how much. See [late poses](#late-poses), also for a correction | Wrong time stamps, clocks that are not synchronised, latency of the localization that is not in its stamps |
 | `position_std_too_small` | degraded | For a class, more than 0.2 % of the detections of the last 5 minutes, and at least 5, were refused by the association gate although a track of the class right next to them got nothing; `understated_position_std` names the class and the standard deviation it needs. See [too small position errors](#too-small-position-errors) | The detector's covariance, or `class_position_std`, is smaller than its real errors |
 | `position_std_too_large` | degraded | For a class, the detections claim a position error more than 4 times what their spread around an even motion accounts for; `overstated_position_std` names the class and a standard deviation that is enough. See [too large position errors](#too-large-position-errors) | The detector's covariance, or `class_position_std`, is much larger than its real errors |
+| `camera_pitch` | degraded | `camera_only`: from at least 8 people, the camera looks more than 0.02 rad further up or down than the setup says, beyond twice the uncertainty; `camera_pitch` tells how much. See [camera-only.md](camera-only.md#is-the-camera-where-you-think) | A camera that was bumped into, a wrong height or pitch in the setup, a slope |
+| `camera_yaw` | degraded | `camera_only`: two cameras see the same people in directions more than 0.02 rad apart; `camera_yaw` names the other camera and tells how much | One of the two is turned |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
@@ -101,7 +104,7 @@ happened since the previous frame. The thresholds are fields of
 `--health-min-hit-rate`, `--health-max-unmatched-share`,
 `--health-blind-sector-tracks`, `--health-heading-errors`,
 `--health-max-pose-delay-ms`, `--health-max-refused-share` and
-`--health-max-position-std-ratio`.
+`--health-max-position-std-ratio`, `--health-max-camera-angle-rad`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 
