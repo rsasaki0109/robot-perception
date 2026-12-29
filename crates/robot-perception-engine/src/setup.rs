@@ -153,7 +153,7 @@ impl EngineSetup {
     }
 }
 
-fn rigid_from_vec16(values: &[f64], context: &str) -> EngineResult<RigidTransform3D> {
+pub(crate) fn rigid_from_vec16(values: &[f64], context: &str) -> EngineResult<RigidTransform3D> {
     if values.len() != 16 {
         return Err(EngineError::data(format!(
             "{context} must have 16 values, found {}",

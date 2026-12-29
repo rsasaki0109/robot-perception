@@ -1,6 +1,6 @@
 # robot_perception_ros
 
-ROS 2 node for robot-perception: 3D detections in, tracked objects with
+ROS 2 node for robot-perception: 3D detections, or the 2D boxes of a camera, in, tracked objects with
 position, velocity, covariance and a stable ID out. Tested on ROS 2 Humble,
 Jazzy and Kilted.
 
@@ -10,6 +10,7 @@ process); the node only converts messages and applies TF.
 | | topic | type |
 | --- | --- | --- |
 | in | `detections` | `vision_msgs/Detection3DArray` (any frame with TF to `tracking_frame`) |
+| in, `camera_only` | `detections`, `camera_info` | `vision_msgs/Detection2DArray`, `sensor_msgs/CameraInfo`, see [below](#a-camera-instead-of-a-lidar) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
 | out | `tracks/markers` | `visualization_msgs/MarkerArray`, only while someone subscribes (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
 | out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `detection_gaps class N 15-20 m`: how often the detections of tracked objects of a class pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, `processing_delay_ms`: how long the node needed at most, `track_age_ms`: how old the tracks were at most when published, `ignored_classes`: classes left out because `class_map` lacks them (a warning if that is all there is), no detections for `input_timeout` |
@@ -65,6 +66,25 @@ robot_perception_node:
 
 The detector is not included: any node publishing `Detection3DArray` works
 (for the Mid-360 see `docs/mid360.md`).
+
+## A camera instead of a LiDAR
+
+```bash
+ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only \
+    detections:=/yolo/detections camera_info:=/camera/camera_info \
+    engine_executable:=/path/to/robot-perception/target/release/robot-perception
+```
+
+Follows people from their boxes in the image; how, how exactly and what it cannot do is in
+[`docs/camera-only.md`](../../docs/camera-only.md). It needs
+
+- a `Detection2DArray` for every image, also when nobody is in it, stamped with the time of the image, boxes in its pixels;
+- `camera_info` of that image, with its `frame_id` (the optical frame);
+- TF from `base_frame` (z up) to that frame, and from `tracking_frame` to `base_frame`. The camera's place is read once at the start:
+  it must not move on the robot, and height and pitch must be right.
+
+Until it has the calibration and the place, `/diagnostics` says `no camera_info` or `no transform ...`. The tracks, the markers and the
+Nav2 layer are the same as with a LiDAR.
 
 ## Using the tracks in your program
 
@@ -137,7 +157,12 @@ computers with synchronized clocks.
 | --- | --- | --- |
 | `tracking_frame` | `odom` | frame the tracks are estimated and published in |
 | `engine_executable` | `robot-perception` | path to the built CLI |
-| `mode` | `lidar_only` | engine mode |
+| `mode` | `lidar_only` | `lidar_only`: 3D detections; `camera_only`: 2D boxes of a camera |
+| `base_frame` | `base_link` | `camera_only`: the robot's frame, z up |
+| `ground_z` | `0.0` | `camera_only`: height of the ground in `base_frame` (m) |
+| `rectified` | `true` | `camera_only`: the boxes belong to the rectified image; `false`: to the raw one, and the node removes the distortion (`plumb_bob`, `rational_polynomial`, `equidistant`) |
+| `person_height` | `1.7` | `camera_only`: mean height of people (m) |
+| `camera_pitch_std` | `0.01` | `camera_only`: error of the camera's pitch (rad); more for a robot that rocks |
 | `engine_args` | pedestrian motion prior, 1 m distance association, no birth within 0.8 m of a confirmed track | extra `robot-perception stream` flags |
 | `fgo_lag` | `0` | re-decide associations over the last N scans (fixed-lag, factor-graph cost); tracks are then published N scans late. 0 = immediate output |
 | `smooth_lag` | `0` | also publish `tracks/smoothed`: positions and velocities re-estimated with the next N scans (fixed-lag smoothing; 5 = 0.5 s at 10 Hz); `tracks` stays real-time. Not with `fgo_lag` |
@@ -186,6 +211,7 @@ release build of `robot-perception` these tests are skipped; with
 stops the node with the launch file.
 `scripts/soak/soak.py` runs the node for minutes or hours, stops its engine now and then,
 and checks memory, delays and ids (`docs/operations.md`, "Long runs").
+`test_camera.py` does the same with a camera on the robot.
 `test_track_receiver.py` tests the example for programs that use the tracks; the C++ example has
 its own tests, which `ros_launch_check.sh` runs.
 `rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`

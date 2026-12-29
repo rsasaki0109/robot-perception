@@ -66,6 +66,9 @@ pub enum TrackingMode {
     CameraAssociated,
     /// Use camera class evidence as a soft prior on LiDAR association.
     CameraAssisted,
+    /// Track people from the camera alone: their positions come from the
+    /// boxes ([`crate::lift`]). LiDAR batches are ignored.
+    CameraOnly,
 }
 
 impl TrackingMode {
@@ -75,6 +78,7 @@ impl TrackingMode {
             TrackingMode::LidarOnly => "lidar_only",
             TrackingMode::CameraAssociated => "camera_associated",
             TrackingMode::CameraAssisted => "camera_assisted",
+            TrackingMode::CameraOnly => "camera_only",
         }
     }
 }
@@ -88,6 +92,8 @@ pub struct EngineConfig {
     pub tracker: Cartesian3DTrackerConfig,
     /// Camera association configuration.
     pub camera_association: CameraAssociationConfig,
+    /// Positions from camera boxes, for [`TrackingMode::CameraOnly`].
+    pub camera_lift: crate::lift::CameraLiftConfig,
     /// Class evidence configuration.
     pub class_evidence: ClassEvidenceConfig,
     /// Reorder buffer configuration.
@@ -157,6 +163,7 @@ impl Default for EngineConfig {
                 ..Cartesian3DTrackerConfig::default()
             },
             camera_association: CameraAssociationConfig::default(),
+            camera_lift: crate::lift::CameraLiftConfig::default(),
             class_evidence: ClassEvidenceConfig::default(),
             reorder: ReorderConfig::default(),
             class_map: crate::input::ClassMap::identity(),
@@ -185,6 +192,7 @@ impl EngineConfig {
             .map_err(|error| EngineError::config(format!("tracker: {error}")))?;
         self.camera_association.validate()?;
         self.class_evidence.validate()?;
+        self.camera_lift.validate()?;
         self.reorder.validate()?;
         if matches!(self.duplicate_iou, Some(iou) if !(iou > 0.0 && iou < 1.0)) {
             return Err(EngineError::config("duplicate_iou must be between 0 and 1"));
@@ -284,6 +292,12 @@ pub struct TrackOutput {
     /// object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<u64>,
+    /// Error of the position that stays while the same thing is seen (m^2,
+    /// row-major `3x3`), such as a person's height that differs from the mean
+    /// in `camera_only` mode. The filter takes it for new noise in every image,
+    /// so its covariance shrinks too much; [`TrackOutput::add_lasting_error`].
+    #[serde(skip)]
+    pub lasting_error: Option<[f64; 9]>,
 }
 
 /// Summary of a track's covariance ([`TrackOutput::uncertainty`]).
@@ -341,6 +355,20 @@ impl TrackUncertainty {
 }
 
 impl TrackOutput {
+    /// Adds [`TrackOutput::lasting_error`] to the position covariance. Done
+    /// once, on the frames that are reported: smoothing needs the filter's own.
+    pub fn add_lasting_error(&mut self) {
+        let Some(error) = self.lasting_error.take() else {
+            return;
+        };
+        if self.covariance.len() == 36 {
+            for (k, value) in error.iter().enumerate() {
+                self.covariance[6 * (k / 3) + k % 3] += value;
+            }
+            self.refresh_uncertainty();
+        }
+    }
+
     /// Recomputes [`TrackOutput::uncertainty`] from the covariance, after
     /// the covariance changed (smoothing, refinement).
     pub fn refresh_uncertainty(&mut self) {
@@ -472,6 +500,8 @@ pub struct CameraAssistedLidarEngine {
     shapes: HashMap<TrackId, ShapeRecord>,
     class_evidence: HashMap<TrackId, ClassEvidence>,
     last_camera_support: HashMap<TrackId, Timestamp>,
+    /// `camera_only`: [`TrackOutput::lasting_error`] by track.
+    lasting_errors: HashMap<TrackId, [f64; 9]>,
     /// Per track: moving average of its detections' log-odds.
     confidence: HashMap<TrackId, f64>,
     /// Tracks not marked as duplicates in the last LiDAR frame.
@@ -530,6 +560,7 @@ impl CameraAssistedLidarEngine {
             shapes: HashMap::new(),
             class_evidence: HashMap::new(),
             last_camera_support: HashMap::new(),
+            lasting_errors: HashMap::new(),
             confidence: HashMap::new(),
             shown: std::collections::HashSet::new(),
             buffer,
@@ -630,6 +661,7 @@ impl CameraAssistedLidarEngine {
         self.shapes.clear();
         self.class_evidence.clear();
         self.last_camera_support.clear();
+        self.lasting_errors.clear();
         self.confidence.clear();
         self.shown.clear();
         if let Some(config) = self.config.pose_correction.clone() {
@@ -893,10 +925,73 @@ impl CameraAssistedLidarEngine {
     }
 
     fn process_batch(&mut self, batch: EngineBatch, arrival_time: Timestamp) -> EngineResult<()> {
+        let camera_only = self.config.mode == TrackingMode::CameraOnly;
         match batch {
+            EngineBatch::Lidar(batch) if camera_only => {
+                self.log.push(DiagnosticEvent {
+                    arrival_time,
+                    event_time: Some(batch.event_time),
+                    sensor_id: Some(batch.sensor_id),
+                    code: "lidar_skipped",
+                    level: DiagnosticLevel::Info,
+                    message: "lidar batch ignored in camera_only mode".to_string(),
+                });
+                Ok(())
+            }
+            EngineBatch::Camera(batch) if camera_only => self.process_lifted(&batch, arrival_time),
             EngineBatch::Lidar(batch) => self.process_lidar(&batch, arrival_time),
             EngineBatch::Camera(batch) => self.process_camera(&batch, arrival_time),
         }
+    }
+
+    /// Tracks the people in a camera batch by the positions its boxes tell.
+    fn process_lifted(&mut self, batch: &CameraBatch, arrival_time: Timestamp) -> EngineResult<()> {
+        self.counters.camera_batches += 1;
+        let mut warn = |code, message| {
+            self.log.push(DiagnosticEvent {
+                arrival_time,
+                event_time: Some(batch.event_time),
+                sensor_id: Some(batch.sensor_id),
+                code,
+                level: DiagnosticLevel::Warn,
+                message,
+            })
+        };
+        if batch.frame_id != self.calibration.camera_frame {
+            self.counters.rejected_invalid += 1;
+            self.health.events_mut().rejected_batches += 1;
+            warn(
+                "frame_mismatch",
+                format!(
+                    "camera batch frame '{}' does not match calibration '{}'",
+                    batch.frame_id, self.calibration.camera_frame
+                ),
+            );
+            return Ok(());
+        }
+        let (mut lifted, without) = crate::lift::lift_batch(
+            batch,
+            &self.calibration,
+            &self.config.class_map,
+            &self.config.camera_lift,
+        );
+        if without > 0 {
+            warn(
+                "no_position",
+                format!("{without} camera boxes tell no position"),
+            );
+        }
+        if let Some(pose) = &batch.reference_pose {
+            // Placed here, so that the camera needs no poses in the setup.
+            let to_reference = &self.calibration.lidar_to_reference;
+            let place = compose(&inverse(to_reference), &compose(pose, to_reference));
+            for d in &mut lifted.detections {
+                d.position = place.transform_position(&d.position);
+                d.covariance = rotate_covariance(place.rotation(), &d.covariance);
+            }
+            lifted.sensor_pose = Some(compose(pose, &self.calibration.camera_to_reference));
+        }
+        self.process_lidar(&lifted, arrival_time)
     }
 
     /// Transforms a sensor frame into the tracking frame at `timestamp`.
@@ -1286,6 +1381,13 @@ impl CameraAssistedLidarEngine {
                         .entry(track_id)
                         .and_modify(|c| *c += alpha * (log_odds - *c))
                         .or_insert(log_odds);
+                    if self.config.mode == TrackingMode::CameraOnly {
+                        let observation = &core_batch.observations[association.observation_index];
+                        let c = observation.covariance.transpose();
+                        let error = std::array::from_fn(|k| c.as_slice()[k]);
+                        self.lasting_errors.insert(track_id, error);
+                        self.last_camera_support.insert(track_id, batch.event_time);
+                    }
                     if let Some(shape) = &detection.shape {
                         self.shapes.insert(
                             track_id,
@@ -1630,6 +1732,7 @@ impl CameraAssistedLidarEngine {
         self.shapes.retain(|id, _| live.contains(id));
         self.class_evidence.retain(|id, _| live.contains(id));
         self.last_camera_support.retain(|id, _| live.contains(id));
+        self.lasting_errors.retain(|id, _| live.contains(id));
         self.confidence.retain(|id, _| live.contains(id));
     }
 
@@ -1674,6 +1777,7 @@ impl CameraAssistedLidarEngine {
                     id_change_probability: Some(snapshot.id_change_probability),
                     uncertainty: None,
                     duplicate_of: None,
+                    lasting_error: self.lasting_errors.get(&snapshot.track_id).copied(),
                 }
             })
             .map(|mut track| {

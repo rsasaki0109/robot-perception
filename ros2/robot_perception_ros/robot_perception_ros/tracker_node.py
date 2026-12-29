@@ -8,6 +8,9 @@ transform has not arrived yet wait in a queue (in order) for up to
 `tf_timeout` seconds instead of blocking the callback.
 
 Subscribes:  detections (vision_msgs/Detection3DArray)
+             or, with mode camera_only, detections (vision_msgs/Detection2DArray)
+             and camera_info (sensor_msgs/CameraInfo): people are placed where
+             their boxes say they stand on the ground
 Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              tracks/markers (visualization_msgs/MarkerArray)
              tracks/smoothed (with smooth_lag > 0: the same tracks re-estimated
@@ -44,13 +47,15 @@ from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.subscription import Subscription
 from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo
 from tf2_ros import Buffer, TransformException, TransformListener
-from vision_msgs.msg import Detection3DArray
+from vision_msgs.msg import Detection2DArray, Detection3DArray
 from visualization_msgs.msg import MarkerArray
 
-from robot_perception_ros import convert, detections, markers, tracks
+from robot_perception_ros import camera, convert, detections, markers, tracks
 from robot_perception_ros.templates import ArrayWriter
 
 
@@ -70,11 +75,27 @@ class TrackerNode(Node):
         mode = p("mode", "lidar_only").value
         # Pedestrian motion prior, association by distance, and no new track within
         # 0.8 m of a confirmed one (absorbs duplicate boxes; docs/evaluation.md).
-        engine_args = list(p("engine_args", ["--initial-velocity-variance", "1",
-                                             "--accel-spectral-density", "0.5",
-                                             "--max-association-distance-m", "1.0",
-                                             "--recent-track-window-ns", "0",
-                                             "--min-birth-distance-m", "0.8"]).value)
+        # From a camera the distance is much less certain than the direction:
+        # there the association goes by the covariance (docs/camera-only.md).
+        self.camera_only = mode in ("camera_only", "camera-only")
+        defaults = ["--initial-velocity-variance", "1",
+                    "--accel-spectral-density", "0.5",
+                    "--max-association-distance-m", "1.0",
+                    "--recent-track-window-ns", "0",
+                    "--min-birth-distance-m", "0.8"]
+        if self.camera_only:
+            defaults = defaults[:4] + defaults[8:]
+        engine_args = list(p("engine_args", defaults).value)
+        # Mode camera_only: the robot's frame, z up; how high the ground is in
+        # it; whether the detector sees the rectified image.
+        self.base_frame = p("base_frame", "base_link").value
+        ground_z = p("ground_z", 0.0).value
+        person_height = p("person_height", 1.7).value
+        pitch_std = p("camera_pitch_std", 0.01).value
+        self.rectified = p("rectified", True).value
+        if self.camera_only:
+            engine_args += ["--ground-z", str(ground_z), "--person-height", str(person_height),
+                            "--camera-pitch-std", str(pitch_std)]
         fgo_lag = p("fgo_lag", 0).value
         if fgo_lag > 0:
             engine_args += ["--fgo-lag", str(fgo_lag)]
@@ -142,8 +163,16 @@ class TrackerNode(Node):
         # decoded.
         # Humble's rclpy cannot tell when an array was received.
         on_message = self.on_message if hasattr(Subscription, "CallbackType") else lambda msg: self.on_message(msg, {})
-        self.detections = self.create_subscription(Detection3DArray, "detections", on_message, self.MAX_WAITING,
+        self.array_type, self.read_array = ((Detection2DArray, camera.read) if self.camera_only
+                                            else (Detection3DArray, detections.read))
+        self.detections = self.create_subscription(self.array_type, "detections", on_message, self.MAX_WAITING,
                                                    raw=True)
+        self.camera = None  # known once camera_info and the camera's place on the robot are
+        self.camera_info = None
+        self.camera_problem = "no camera_info"
+        if self.camera_only:
+            self.camera_info_sub = self.create_subscription(CameraInfo, "camera_info", self.on_camera_info,
+                                                            qos_profile_sensor_data)
 
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
@@ -159,6 +188,7 @@ class TrackerNode(Node):
         self.last_markers_time = float("-inf")
         self.ids = convert.IdRemapper(p("ids_since", 0.0).value, time.monotonic())
         self.engine_lock = threading.Lock()
+        self.engine = None
         self.shutting_down = False
         self.engine_failures = 0
         self.restart_at = None
@@ -172,7 +202,8 @@ class TrackerNode(Node):
         self.backlog = convert.Backlog(self.max_backlog)
         self.last_message_time = None
         self.start_time = self.get_clock().now()
-        self.start_engine()
+        if not self.camera_only:
+            self.start_engine()
         if self.engine_timeout > 0.0:
             threading.Thread(target=self.watch_engine, daemon=True).start()
         self.create_timer(1.0, self.publish_diagnostics)
@@ -216,7 +247,7 @@ class TrackerNode(Node):
 
     def engine_hangs(self):
         engine = self.engine  # without the lock, which a blocked write holds
-        if engine.poll() is not None:
+        if engine is None or engine.poll() is not None:
             return
         text = f"engine did not answer for {self.engine_timeout:.1f} s"
         self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
@@ -226,7 +257,33 @@ class TrackerNode(Node):
 
     def engine_running(self):
         with self.engine_lock:
-            return self.engine.poll() is None
+            return self.engine is not None and self.engine.poll() is None
+
+    def on_camera_info(self, info):
+        self.camera_info = info
+
+    def place_camera(self):
+        """Starts the engine for the camera, once its calibration and its place
+        on the robot are known; `camera_problem` says what is missing."""
+        info = self.camera_info
+        if info is None:
+            return False
+        try:
+            model = camera.Camera(info, self.rectified)
+            tf = self.tf_buffer.lookup_transform(self.base_frame, info.header.frame_id, Time())
+        except ValueError as error:
+            self.camera_problem = str(error)
+            return False
+        except TransformException:
+            self.camera_problem = f"no transform {info.header.frame_id} -> {self.base_frame}"
+            return False
+        q, t = tf.transform.rotation, tf.transform.translation
+        with open(self.setup_file.name, "w") as setup:
+            json.dump(model.setup_document(self.tracking_frame, convert.quaternion_to_matrix(q.x, q.y, q.z, q.w),
+                                           [t.x, t.y, t.z]), setup)
+        self.camera = model
+        self.start_engine()
+        return True
 
     def on_message(self, msg, info):
         self.last_message_time = self.get_clock().now()
@@ -246,7 +303,7 @@ class TrackerNode(Node):
         """Takes the arrays that wait in the subscription: [(serialized, info)]."""
         arrays, handle = [], self.detections.handle
         with handle:
-            while len(arrays) < self.MAX_WAITING and (taken := handle.take_message(Detection3DArray, True)):
+            while len(arrays) < self.MAX_WAITING and (taken := handle.take_message(self.array_type, True)):
                 arrays.append(taken)
         return arrays
 
@@ -257,6 +314,10 @@ class TrackerNode(Node):
         times when the node stood still: after those its transform may have
         arrived but not been read yet. While the engine or this node is behind, only the
         newest array waits; the older ones are skipped."""
+        if self.camera_only and self.camera is None and not self.place_camera():
+            while len(self.queue) > 1:
+                self.queue.popleft()
+            return
         while self.queue:
             if self.backlog.busy(time.monotonic()):
                 self.backlog.skip(len(self.queue) - 1)
@@ -265,7 +326,7 @@ class TrackerNode(Node):
                 return
             msg, received, since = self.queue[0]
             if isinstance(msg, bytes):
-                msg = detections.read(msg)
+                msg = self.read_array(msg)
                 self.queue[0] = (msg, received, since)
             transform = self.lookup(msg)
             if transform is None:
@@ -274,20 +335,25 @@ class TrackerNode(Node):
                 self.queue.popleft()
                 self.untransformed += 1
                 self.get_logger().warning(
-                    f"detections dropped: no transform {msg.frame_id} -> {self.tracking_frame} "
+                    f"detections dropped: no transform {self.source_frame(msg)} -> {self.tracking_frame} "
                     f"within {self.tf_timeout.nanoseconds * 1e-9:.2f} s", throttle_duration_sec=2.0)
                 continue
             self.queue.popleft()
             self.on_detections(msg, received, *transform)
         self.queue_timer.cancel()
 
+    def source_frame(self, msg):
+        return self.base_frame if self.camera_only else msg.frame_id
+
     def lookup(self, msg):
-        """(rotation, translation) from the array's frame to the tracking
-        frame at its stamp, or None when TF cannot answer yet."""
-        if msg.frame_id == self.tracking_frame:
+        """(rotation, translation) from the array's frame (`camera_only`: the
+        robot's) to the tracking frame at its stamp, or None when TF cannot
+        answer yet."""
+        frame = self.source_frame(msg)
+        if frame == self.tracking_frame:
             return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0]
         try:
-            tf = self.tf_buffer.lookup_transform(self.tracking_frame, msg.frame_id,
+            tf = self.tf_buffer.lookup_transform(self.tracking_frame, frame,
                                                  Time(nanoseconds=msg.stamp_ns, clock_type=ClockType.ROS_TIME))
         except TransformException:
             return None
@@ -311,6 +377,12 @@ class TrackerNode(Node):
                 self.ignored_classes.known()
             if score < self.min_score:
                 continue
+            if self.camera_only:
+                if convert.is_finite((*position, *size), (), score) and min(size) > 0.0:
+                    accepted.append((self.camera.box(position, size), label, score))
+                else:
+                    self.invalid += 1
+                continue
             covariance = convert.position_covariance(covariance, self.class_std.get(label, self.default_std))
             if not convert.is_finite(position, covariance, score):
                 self.invalid += 1
@@ -324,12 +396,15 @@ class TrackerNode(Node):
             })
 
         self.sequence += 1
-        line = convert.lidar_batch_record(accepted, self.tracking_frame, self.sequence,
-                                          msg.stamp_ns,
-                                          self.get_clock().now().nanoseconds, landmarks,
-                                          # Unknown when the detector already uses the tracking frame.
-                                          None if msg.frame_id == self.tracking_frame
-                                          else (rotation, translation))
+        now_ns = self.get_clock().now().nanoseconds
+        if self.camera_only:
+            line = camera.batch_record(accepted, self.sequence, msg.stamp_ns, now_ns, (rotation, translation))
+        else:
+            line = convert.lidar_batch_record(accepted, self.tracking_frame, self.sequence, msg.stamp_ns,
+                                              now_ns, landmarks,
+                                              # Unknown when the detector already uses the tracking frame.
+                                              None if msg.frame_id == self.tracking_frame
+                                              else (rotation, translation))
         self.backlog.sent(msg.stamp_ns, received, time.monotonic())
         try:
             with self.engine_lock:
@@ -403,7 +478,9 @@ class TrackerNode(Node):
         if self.invalid:
             problems.append((convert.DIAGNOSTIC_WARN, f"{self.invalid} invalid detections left out"))
         self.untransformed = self.invalid = 0
-        if not self.engine_running():
+        if self.camera_only and self.camera is None:
+            problems.append((convert.DIAGNOSTIC_ERROR, self.camera_problem))
+        elif not self.engine_running():
             problems.append((convert.DIAGNOSTIC_ERROR, "engine process not running"
                              + (", restarting" if self.restart_engine else "")))
         now = self.get_clock().now()
@@ -453,7 +530,7 @@ class TrackerNode(Node):
 
     def destroy_node(self):
         self.shutting_down = True
-        if self.engine.poll() is None:
+        if self.engine_running():
             self.engine.stdin.close()
             try:
                 self.engine.wait(timeout=2.0)

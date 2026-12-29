@@ -60,6 +60,10 @@ On this CODa clip, the AB3DMOT-style baseline made 25 ID switches with a median 
 0.17 m/s, robot-perception with 0.5 s smoothing 6 with 0.13 m/s. Both use CODa PV-RCNN detections,
 with their detection settings selected on development data.
 
+### Summary: one camera, no LiDAR (KITTI)
+
+How far people are placed from the labels, with a real detector: [camera-only.md](camera-only.md#how-exact-it-is).
+
 ## Modes
 
 The same input recording is replayed in three modes so that "labelled" and

@@ -42,6 +42,7 @@ pub mod io;
 pub mod kitti;
 pub mod landmarks;
 mod late_pose;
+pub mod lift;
 pub mod noise_calibration;
 mod pose_delay;
 pub mod pose_jump;
@@ -77,6 +78,7 @@ pub use geometry::{
 pub use health::{FrameHealth, HealthConfig, HealthEvents, HealthStatus};
 pub use input::{CameraBatch, CameraDetection, ClassMap, EngineBatch, LidarBatch, LidarDetection};
 pub use landmarks::{LandmarkConfig, LandmarkPoseCorrector, Rigid2D};
+pub use lift::CameraLiftConfig;
 pub use noise_calibration::{
     coverage_scale, detection_errors, track_consistency, ConsistencyReport, DetectionErrorReport,
     NoiseCalibration,

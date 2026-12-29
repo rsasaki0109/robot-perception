@@ -88,6 +88,17 @@ struct TrackerArgs {
     /// cost before output (frames come out N scans late); 0 disables.
     #[arg(long, default_value_t = 0)]
     fgo_lag: usize,
+    /// In `camera_only` mode: height of the ground (m) in the reference frame
+    /// of the setup file, whose z axis must point up. Default 0.
+    #[arg(long, allow_negative_numbers = true)]
+    ground_z: Option<f64>,
+    /// In `camera_only` mode: mean height of the people (m). Default 1.7.
+    #[arg(long)]
+    person_height: Option<f64>,
+    /// In `camera_only` mode: standard deviation of the camera's pitch against
+    /// the ground (rad): calibration, a rocking robot, slopes. Default 0.01.
+    #[arg(long)]
+    camera_pitch_std: Option<f64>,
     /// With --fgo-lag: cost of starting a track.
     #[arg(long)]
     fgo_birth_cost: Option<f64>,
@@ -331,6 +342,9 @@ impl TrackerArgs {
             max_speed_mps: self.max_speed_mps,
             class_max_speed_mps: self.class_max_speed_mps.clone(),
             duplicate_iou: self.duplicate_iou,
+            ground_z: self.ground_z,
+            person_height: self.person_height,
+            camera_pitch_std: self.camera_pitch_std,
             reset_on_time_jump_ms: self.reset_on_time_jump_ms,
             no_follow_pose_jumps: self.no_follow_pose_jumps,
             no_follow_heading_errors: self.no_follow_heading_errors,
@@ -513,7 +527,8 @@ enum Command {
         /// Setup JSON.
         #[arg(long)]
         setup: PathBuf,
-        /// Mode: lidar_only | camera_associated | camera_assisted.
+        /// Mode: lidar_only | camera_associated | camera_assisted |
+        /// camera_only (people from the camera boxes alone).
         #[arg(long, default_value = "lidar_only")]
         mode: String,
         /// How long (event time, ns) a batch waits for out-of-order inputs

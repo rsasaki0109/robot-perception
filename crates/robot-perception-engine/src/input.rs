@@ -85,6 +85,10 @@ pub struct CameraBatch {
     pub frame_id: FrameId,
     /// Detections.
     pub detections: Vec<CameraDetection>,
+    /// Pose of the reference frame in the tracking frame at the event time, for
+    /// a caller that sends the ego poses with the images instead of in the
+    /// setup (`camera_only` mode; the setup then has no poses).
+    pub reference_pose: Option<RigidTransform3D>,
 }
 
 /// A batch from either sensor.

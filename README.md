@@ -7,33 +7,45 @@
 
 **Who is around the robot, where are they going, and can it trust what it sees?**
 
-![A robot in a street market, seen from behind and above. First its raw LiDAR points; then every person gets a colour and an arrow; then the ground around them turns red where the robot should not drive; then the left half of the LiDAR is covered, a panel says "degraded, blind_sector", and the people there stay as dashed outlines; then the view comes back and they have the same colours as before.](assets/perception.webp)
+![A shopping street from a camera. Every person gets a ring on the ground with an arrow, and their distance; below, the same people in space, seen from behind the robot. Then the ground around them turns red where the robot should not drive. Then the camera is covered, health says "degraded", and the people stay as dashed outlines until the view is back.](assets/camera.webp)
 
-Robot Perception stands between your detector and your robot's decisions. It turns single detections
-from LiDAR and camera into a steady picture of the people and vehicles around the robot, says how
-certain that picture is, notices when a sensor or the localization fails, and hands the result to
-[Nav2](ros2/robot_perception_nav2) or to your own program. It runs on the CPU, in Rust.
+Robot Perception stands between your detector and your robot's decisions. It turns single detections into a steady
+picture of the people around the robot, in metres, says how certain that picture is, notices when a
+sensor or the localization fails, and hands the result to [Nav2](ros2/robot_perception_nav2) or to your own
+program. **[One camera is enough](docs/camera-only.md).** With a LiDAR it is more exact and also follows vehicles.
+It runs on the CPU, in Rust.
 
-> **What you see:** 10 seconds of a real recording, a Qolo robot in a street market (CrowdBot), with the detections published with it.
-> The colours, arrows and the panel are the output of this repository; the red areas are drawn with the formulas of its Nav2 layer, not by Nav2 itself. The cover is not real: we removed the left half of the data for 2 s.
-> Of the 21 people there who were seen again, 20 kept their identity; [over 74 such pieces](docs/operations.md#one-side-blind) it is 80 %, and 9 % got somebody else's. Who is who comes from tracking the same recording undisturbed, not from labels.
+> **What you see:** 11 seconds from one camera (KITTI), people found by YOLOX. No LiDAR is used.
+> Rings, distances (± one standard deviation), arrows and health are the output of this repository; the red areas are drawn with the formulas
+> of its Nav2 layer, not by Nav2 itself. Some people sit in cafés, and those partly out of the image are placed only roughly.
+> The cover is not real: we removed the detections for 1.5 s. Of the 9 people followed before and still in view a second after it, 7 kept their identity.
 
 [Quick start](#quick-start) · [ROS 2 and Nav2](#on-a-ros-2-robot) · [What it does when things break](#when-things-break) · [How good is it?](#how-good-is-it) · [Browser demo](https://rsasaki0109.github.io/robot-perception/) · [Documentation](#documentation)
+
+## What you need
+
+| Sensor | What it finds | Start with |
+| --- | --- | --- |
+| **One camera** | People in view, on flat ground: at 5 to 15 m typically 0.2 to 0.7 m off along the view and 0.05 m across, on KITTI | 2D boxes, for example from YOLO, and `camera_info`: [how](docs/camera-only.md) |
+| **LiDAR** | People, bicycles and vehicles all around | 3D detections, for example from CenterPoint or PV-RCNN |
+| **Both** | Positions from the LiDAR, the camera helps to tell what is what | [Camera and LiDAR](docs/camera-lidar.md) |
+
+For a robot that moves, also its pose (odometry is enough).
 
 ## What your robot gets
 
 | The robot asks | It gets |
 | --- | --- |
-| **Who is there?** | People, bicycles and vehicles, each with an id that stays the same while they are around, and through [outages of the sensor](docs/operations.md#outages) |
+| **Who is there?** | People, and with a LiDAR bicycles and vehicles, each with an id that stays the same while they are around, and through [outages of the sensor](docs/operations.md#outages) |
 | **Where are they going?** | Position and velocity in a fixed frame while the robot itself moves; [smoothed](docs/evaluation.md#fixed-lag-smoothing-coda) half a second later if you want it more exact |
 | **Where should I not drive?** | A [Nav2 costmap layer](ros2/robot_perception_nav2) with the people now and in the next 1.5 s |
 | **How sure is that?** | [Covariance](docs/operations.md#uncertainty-output) for every object, which can be calibrated against your data, and the probability that two people were mixed up |
-| **Can I trust my sensors?** | [`health`](docs/operations.md#failure-detection) with every scan: a covered LiDAR, a frozen detector, late or jumping poses, and what to do about it |
+| **Can I trust my sensors?** | [`health`](docs/operations.md#failure-detection) with every scan: a covered LiDAR or camera, a frozen detector, late or jumping poses, and what to do about it |
 
 ```mermaid
 flowchart LR
-  L["LiDAR detections"] --> RP
-  C["Camera detections<br/>(optional)"] --> RP
+  C["Camera: 2D boxes"] --> RP
+  L["and / or<br/>LiDAR: 3D detections"] --> RP
   T["Ego pose"] --> RP
   subgraph RP["Robot Perception"]
     direction TB
@@ -45,8 +57,8 @@ flowchart LR
   RP --> G["Health and /diagnostics"]
 ```
 
-**What it is not:** it has no detector and no localization of its own. You bring 3D detections, for example from
-CenterPoint or PV-RCNN, and the robot's pose. It is not a safety function either: keep a certified sensor for that.
+**What it is not:** it has no detector and no localization of its own. You bring the
+detections and the robot's pose. It is not a safety function either: keep a certified sensor for that.
 
 ## Quick start
 
@@ -72,7 +84,8 @@ cargo run --release -p robot-perception -- stream --setup cam-demo-out/setup.jso
 
 ### On a ROS 2 robot
 
-The node takes `vision_msgs/Detection3DArray` and TF:
+The node takes the boxes of a camera (`vision_msgs/Detection2DArray` and `camera_info`) or 3D detections
+(`vision_msgs/Detection3DArray`), and TF:
 
 ```sh
 cargo build --release -p robot-perception
@@ -82,6 +95,12 @@ engine=$PWD/target/release/robot-perception
 cd ~/ros2_ws
 colcon build --packages-select robot_perception_ros robot_perception_nav2
 source install/setup.bash
+
+# with a camera
+ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only \
+  detections:=/yolo/detections camera_info:=/camera/camera_info engine_executable:=$engine
+
+# or with a LiDAR
 ros2 launch robot_perception_ros tracker.launch.py \
   detections:=/your/detector/output engine_executable:=$engine
 ```
@@ -112,17 +131,20 @@ Sensors get covered, detectors stall, localization jumps. Every scan comes with 
 | What happens | What it does |
 | --- | --- |
 | The LiDAR or detector is silent for 2 s | Remembers everybody; 77 to 93 % have the same id afterwards |
+| The camera is covered while people are in view | Says so after 3 images, and remembers them |
 | One side of the LiDAR is covered | Says which side, and remembers the people there |
 | The localization jumps | Moves the picture along: 97 to 100 % keep their id |
 | Poses arrive late | Measures the delay, and corrects it if you like |
 | Your error model is wrong | Says which value fits |
 | The engine or the node crashes, or cannot keep up | Starts again, or skips scans instead of falling behind |
 
-These were measured by [breaking recordings on purpose](docs/operations.md#does-it-notice-real-faults).
+The numbers were measured by [breaking LiDAR recordings on purpose](docs/operations.md#does-it-notice-real-faults).
 All faults, their codes and remedies: [what goes wrong, and what to do](docs/operations.md#what-goes-wrong-and-what-to-do).
 
 ## How good is it?
 
+- **One camera**, KITTI, checked against LiDAR labels on 15 s not used for choosing settings: median error along the view 0.4 m
+  at 5 to 10 m and 0.7 m at 10 to 15 m, people placed about 0.5 m too far on average; 0.16 and 0.26 m on the 30 s that were used. Not yet measured on a small robot.
 - **nuScenes**, pedestrians, with the official baseline's detections and scoring: AMOTA **0.798** on the validation split,
   0.754 for the winner of the 2019 challenge (Chiu et al.), 0.094 for AB3DMOT. On the half that was not used for
   choosing settings: 0.768, 0.721 and 0.109.
@@ -136,6 +158,14 @@ Tables, limits and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 r
 [load](docs/operations.md#overload).
 
 ## On other robots
+
+### With a LiDAR
+
+![A robot in a street market, seen from behind and above. First its raw LiDAR points; then every person gets a colour and an arrow; then the ground around them turns red where the robot should not drive; then the left half of the LiDAR is covered, a panel says "degraded, blind_sector", and the people there stay as dashed outlines; then the view comes back and they have the same colours as before.](assets/perception.webp)
+
+> 10 seconds of a real recording, a Qolo robot in a street market (CrowdBot), with the detections published with it.
+> The colours, arrows and the panel are the output of this repository; the red areas are drawn with the formulas of its Nav2 layer, not by Nav2 itself. The cover is not real: we removed the left half of the data for 2 s.
+> Of the 21 people there who were seen again, 20 kept their identity; [over 74 such pieces](docs/operations.md#one-side-blind) it is 80 %, and 9 % got somebody else's. Who is who comes from tracking the same recording undisturbed, not from labels.
 
 <p align="center">
   <img src="assets/hero.webp" alt="A Clearpath Husky drives through a campus crowd: the camera image with 3D boxes around people on the left, the LiDAR scan from above on the right" width="100%">
@@ -151,7 +181,7 @@ Tables, limits and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 r
 
 | | |
 | --- | --- |
-| **Use it** | [Your own detections](docs/stream.md) · [CLI and Rust API](docs/usage.md) · [ROS 2 node](ros2/robot_perception_ros) · [Nav2 layer](ros2/robot_perception_nav2) · [Go2 simulation](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md) |
+| **Use it** | [A camera alone](docs/camera-only.md) · [Your own detections](docs/stream.md) · [CLI and Rust API](docs/usage.md) · [ROS 2 node](ros2/robot_perception_ros) · [Nav2 layer](ros2/robot_perception_nav2) · [Go2 simulation](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md) |
 | **Operate it** | [Faults, uncertainty, recovery, vehicles, load](docs/operations.md) |
 | **Understand it** | [Architecture](docs/architecture.md) · [Algorithms](docs/algorithms.md) · [Camera and LiDAR](docs/camera-lidar.md) · [Data format](docs/data-format.md) |
 | **Check it** | [Evaluation](docs/evaluation.md) · [Datasets](docs/datasets.md) · [Training a detector](docs/detector_training.md) |
@@ -161,7 +191,9 @@ Tables, limits and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 r
 
 Code: MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
 
-The animations contain data of others: `perception.webp` and `blind_side.gif` show point clouds and detections of
+The animations contain data of others: `camera.webp` shows images of [KITTI](https://www.cvlibs.net/datasets/kitti/)
+([CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/), Geiger et al.), covered for a while and with our output added;
+`perception.webp` and `blind_side.gif` show point clouds and detections of
 [CrowdBot_v2](https://zenodo.org/records/17694140) by Wojcikiewicz, Billard and Paez-Granados
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), with half of the view removed for a while and our output added;
 `hero.webp` and `compare_ab3dmot.gif` images of CODa ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), Zhang et al.);

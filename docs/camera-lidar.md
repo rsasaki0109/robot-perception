@@ -161,6 +161,8 @@ rejection reasons.
 
 ### What the camera may and may not do
 
+This is about a camera next to a LiDAR. [A camera alone](camera-only.md) gives positions, too.
+
 The camera:
 
 - associates 2D detections with projected 3D tracks,

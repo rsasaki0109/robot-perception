@@ -122,6 +122,12 @@ pub struct TrackerOverrides {
     pub class_max_speed_mps: Vec<(u32, f64)>,
     /// Overlap from which tracks of different classes are one object; 0 disables.
     pub duplicate_iou: Option<f64>,
+    /// Height of the ground in the reference frame (m), `camera_only` mode.
+    pub ground_z: Option<f64>,
+    /// Mean height of the people (m), `camera_only` mode.
+    pub person_height: Option<f64>,
+    /// Standard deviation of the camera's pitch (rad), `camera_only` mode.
+    pub camera_pitch_std: Option<f64>,
     /// Backward time jump (ms) that restarts tracking; 0 never restarts.
     pub reset_on_time_jump_ms: Option<i64>,
     /// Do not move the tracks with a jump of the ego pose.
@@ -168,6 +174,9 @@ impl TrackerOverrides {
     /// covariances by the calibration. Runs once on every frame that is written,
     /// after smoothing and refinement.
     fn filter_reported(&self, frames: &mut [robot_perception_engine::LidarFrameOutput]) {
+        for track in frames.iter_mut().flat_map(|frame| frame.tracks.iter_mut()) {
+            track.add_lasting_error();
+        }
         if let Some(calibration) = &self.noise_calibration {
             for track in frames.iter_mut().flat_map(|frame| frame.tracks.iter_mut()) {
                 calibration.apply_to_reported(track);
@@ -235,8 +244,9 @@ pub fn parse_mode(value: &str) -> CliResult<TrackingMode> {
         "lidar_only" | "lidar-only" | "a" => Ok(TrackingMode::LidarOnly),
         "camera_associated" | "camera-associated" | "b" => Ok(TrackingMode::CameraAssociated),
         "camera_assisted" | "camera-assisted" | "c" => Ok(TrackingMode::CameraAssisted),
+        "camera_only" | "camera-only" => Ok(TrackingMode::CameraOnly),
         other => Err(format!(
-            "unknown mode '{other}' (expected lidar_only, camera_associated or camera_assisted)"
+            "unknown mode '{other}' (expected lidar_only, camera_associated, camera_assisted or camera_only)"
         )
         .into()),
     }
@@ -353,6 +363,15 @@ fn engine_config(
     }
     if let Some(value) = overrides.duplicate_iou {
         config.duplicate_iou = (value != 0.0).then_some(value);
+    }
+    if let Some(value) = overrides.ground_z {
+        config.camera_lift.ground_z = value;
+    }
+    if let Some(value) = overrides.person_height {
+        config.camera_lift.person_height = value;
+    }
+    if let Some(value) = overrides.camera_pitch_std {
+        config.camera_lift.pitch_std = value;
     }
     let motions = &mut config.tracker.class_motion;
     let mut set = |values: &[(u32, f64)], apply: fn(&mut ClassMotion, f64)| {
