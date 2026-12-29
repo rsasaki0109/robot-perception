@@ -8,6 +8,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def tracker_node(context):
@@ -23,6 +24,7 @@ def tracker_node(context):
             "engine_executable": LaunchConfiguration("engine_executable"),
             "mode": LaunchConfiguration("mode"),
             "base_frame": LaunchConfiguration("base_frame"),
+            "rectified": ParameterValue(LaunchConfiguration("rectified"), value_type=bool),
             # The same for every start of the node, so that it does not use ids again.
             "ids_since": time.monotonic(),
         }] + ([params_file] if params_file else []),
@@ -42,6 +44,8 @@ def generate_launch_description():
                               description="lidar_only: 3D detections; camera_only: 2D boxes of a camera"),
         DeclareLaunchArgument("camera_info", default_value="camera_info", description="camera_only: its calibration"),
         DeclareLaunchArgument("base_frame", default_value="base_link", description="camera_only: the robot, on the ground"),
+        DeclareLaunchArgument("rectified", default_value="true",
+                              description="camera_only: false if the detector sees the raw image"),
         DeclareLaunchArgument("engine_executable", default_value="robot-perception"),
         DeclareLaunchArgument("params_file", default_value="", description="YAML file with node parameters"),
         DeclareLaunchArgument("respawn", default_value="true", description="start the node again when it ends"),

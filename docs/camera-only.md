@@ -7,8 +7,9 @@ work as they are.
 
 ![Above, the camera image of a street with rings on the ground under the people, their distances and arrows for where they go; below, the same people in space. The camera is covered for 1.5 s and they stay as dashed outlines.](../assets/camera.webp)
 
-You bring a detector for people in images, for example YOLO; every one gives 2D boxes. One that needs only
-`onnxruntime` is in [`scripts/camera/detect_yolox.py`](../scripts/camera/detect_yolox.py).
+Every detector for people in images gives the 2D boxes. One for the CPU, YOLOX with `onnxruntime`, is included: as a
+[ROS 2 node](../ros2/robot_perception_ros#a-camera-instead-of-a-lidar) that starts together with the tracker, and for files in
+[`scripts/camera/detect_yolox.py`](../scripts/camera/detect_yolox.py). [Which size?](#which-detector)
 
 ## Where a person is
 
@@ -68,6 +69,23 @@ and then once on 15 s of sequence 0013:
 - No tracking score is given: people who sit or ride a bicycle are not pedestrians in KITTI's labels, but the detector reports them.
 
 [`scripts/camera/measure_kitti.py`](../scripts/camera/measure_kitti.py) has the commands.
+
+### Which detector
+
+The same 451 images, now with the detector of the ROS 2 node: one look at the whole image, scores from 0.3. Median error along the view, and labels found.
+The time is per image with 2 and with 4 threads of a 2.1 GHz Xeon, without a GPU:
+
+| Network | 5 to 10 m | 10 to 15 m | 15 to 25 m | Time |
+| --- | --- | --- | --- | --- |
+| `yolox_nano` (4 MB) | 0.27 m, 79 % | 0.41 m, 81 % | 0.77 m, 40 % | 19 / 20 ms |
+| `yolox_tiny` (20 MB) | 0.27 m, 83 % | 0.43 m, 83 % | 0.64 m, 48 % | 37 / 29 ms |
+| `yolox_s` (36 MB) | 0.23 m, 84 % | 0.35 m, 84 % | 0.64 m, 72 % | 109 / 69 ms |
+| `yolox_l`, as in the table above | 0.17 m, 85 % | 0.28 m, 88 % | 0.51 m, 78 % | not for a live robot |
+
+- **`yolox_s` is a good start; `yolox_tiny` where the CPU is small.** Up to 15 m they find about as many people. The small ones place them less exactly and lose them farther away.
+- KITTI's images are very wide (1242 x 375), so people come out smaller in the network's input than from a usual camera of 70 degrees. There, expect more far people.
+- **Few images are enough.** With every third image only, 3.3 a second, the errors up to 15 m stayed the same and 0 to 3 % fewer labels were found.
+- Within 5 m there are only a few dozen labels in these recordings: too few to compare the networks.
 
 ### On a small robot
 

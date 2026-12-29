@@ -7,8 +7,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from detect_yolox import decode, grid, suppress, tiles  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ros2" / "robot_perception_ros"))
 from measure_kitti import errors, write  # noqa: E402
+from robot_perception_ros.yolox import decode, grid, suppress, tiles  # noqa: E402
 
 
 class DetectorTest(unittest.TestCase):
@@ -21,8 +22,8 @@ class DetectorTest(unittest.TestCase):
         output = np.zeros((len(cells), 85))
         k = int(np.flatnonzero((strides[:, 0] == 8) & (cells == [3, 2]).all(1))[0])
         output[k, :6] = [0.5, 0.5, np.log(2), np.log(4), 0.9, 1.0]
-        (name, box, score), = decode(output, (64, 64), 2.0, 0.3, 0.6)
-        self.assertEqual((name, round(score, 3)), ("Pedestrian", 0.9))
+        (index, box, score), = decode(output, (64, 64), 2.0, 0.3, 0.6)
+        self.assertEqual((index, round(score, 3)), (0, 0.9))
         np.testing.assert_allclose(box, [10, 2, 18, 18])
 
     def test_windows_cover_a_wide_image(self):
@@ -30,6 +31,8 @@ class DetectorTest(unittest.TestCase):
         self.assertEqual((lefts[0], lefts[-1]), (0, 1242 - 375))
         self.assertTrue(all(b - a < 375 for a, b in zip(lefts, lefts[1:])))
         self.assertEqual(tiles(300, 640, 640 / 375), [0])
+        for width in range(600, 1300):  # one look at the whole image
+            self.assertEqual(tiles(width, 640, 640 / width), [0])
 
 
 class MeasureTest(unittest.TestCase):
