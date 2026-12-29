@@ -13,6 +13,32 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | [Uncertainty output](#uncertainty-output) | Every track carries its full 6x6 covariance, standard deviations, a horizontal 95 % ellipse and a consistency statistic (NIS). `robot-perception calibrate` fits the covariance to labelled data. |
 | [Recovery](#recovery) | An invalid batch is skipped and the stream continues. A numerically broken track is removed. A backward time jump restarts tracking; a single wrong time stamp costs only its scan. Tracks follow a jump of the ego pose and mostly keep their ids through outages of up to 5 s. [Late poses](#late-poses) can be corrected. A lost track can be re-acquired with its id. An implausible velocity is reset. The ROS 2 node restarts a crashed engine. |
 
+## What goes wrong, and what to do
+
+| What goes wrong | Reported as | What the tracker does | What you can do |
+| --- | --- | --- | --- |
+| The detector or LiDAR stalls | `scan_gap`, `scan_rate_drop`, `high_latency`; without any input `input_timeout` (`stream --input-timeout-ms`) | [Holds the tracks](#outages) for up to 5 s. After a 2 s outage 77 to 93 % of the people on CODa have the same id | Check the driver and the load |
+| Detections are missing, false or frozen | `all_tracks_missed`, `tracks_missed`, `unmatched_detections`, `repeated_detections` | Goes on with what it gets | Check the detector |
+| The detector often loses people, for example far away | no fault, but [`detection_gaps`](#gaps-in-the-detections): pauses per minute, by class and distance | Bridges most of them | Improve the detector there rather than the tracker |
+| One side of the LiDAR is covered | `blind_sector`, with its direction | Goes on with the rest | Clean or uncover the sensor |
+| The ego pose jumps (relocalization, loop closure) | `pose_jump` | [Moves the tracks along](#ego-pose-jumps): 97 to 100 % of the people keep their id | Apply `pose_jump_shift` to positions you remember |
+| The heading is off for a moment, or the pose freezes | `heading_error`, `pose_frozen` | [Turns the tracks along](#small-heading-errors) with a heading error | Check the localization |
+| The ego poses are late or early | `pose_delay`, with the delay | Only reports it, unless you turn the [correction](#correcting-late-poses) on: `--follow-pose-delay` | Put the time stamps right; until then use the correction |
+| The position error you configured is too small, which costs ids | `position_std_too_small`, with the [value to use](#too-small-position-errors) per class | Only reports it | Use that value |
+| ... or far too large, which mixes people up and exaggerates the covariance | `position_std_too_large`, with a [value that is enough](#too-large-position-errors) per class | Only reports it | Compare that value with measured positions, then lower yours |
+| A detection, scan or time stamp is invalid | `detections_rejected`, `batch_rejected`, `time_outlier` | Skips it and goes on | Look at the stream's warnings |
+| The clock goes back, or a log is played again | `timeline_reset` | [Starts afresh](#timeline-resets) with new ids | Look for the people you follow again |
+| The engine crashes, or is too slow (ROS 2 node) | an error or warning in `/diagnostics` | [Restarts it](#engine-process-supervision-ros-2), or [skips scans](#overload) instead of falling behind | Check the node's log and the load |
+
+The faults were checked by [breaking recordings on purpose](#does-it-notice-real-faults) and by
+counting [reports without a fault](#how-often-does-it-report-without-a-fault). They need something to
+go by: `blind_sector` needs people who were tracked on that side, and `pose_delay` a robot that turns
+or changes its speed near tracked objects.
+
+![Bird's-eye view of a crowd around a robot, tracked twice. The left half of the LiDAR is covered for 2 seconds. Without holding tracks everybody there gets a new id afterwards, with it 19 of 25 people keep theirs.](../assets/blind_side.gif)
+
+The left half of the view is removed from a CrowdBot recording for 2 s; see [One side blind](#one-side-blind).
+
 ## Failure detection
 
 ### Frame health
@@ -1059,6 +1085,9 @@ view blind:
 | Argoverse 2, people, before | 55 / 3 % | 59 / 2 % | 73 / 3 % |
 | now | 92 / 7 % | 84 / 5 % | 83 / 5 % |
 
+- On CrowdBot, with the left half covered for 2 s in 74 pieces of 10 s, 80 % of the people on the
+  covered side have the same id one second later (10 % without holding) and 9 % somebody else's.
+  Who is who comes from tracking the same recording undisturbed, not from labels.
 - All people in view count, also those in the part that is not blind. The windows and
   start times are those of the table above; nothing was tuned for this.
 - With a quarter blind for 4 s little changes on Argoverse 2 (72 to 77 % before, 74 to 80 % now).

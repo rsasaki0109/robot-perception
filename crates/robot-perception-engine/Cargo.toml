@@ -1,6 +1,6 @@
 [package]
 name = "robot-perception-engine"
-description = "Camera-assisted LiDAR tracking SDK: calibration, projection, bounded asynchronous input and evaluation."
+description = "Robot perception engine: objects around a robot from LiDAR and camera detections, with failure detection and recovery."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

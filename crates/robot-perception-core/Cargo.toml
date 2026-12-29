@@ -1,6 +1,6 @@
 [package]
 name = "robot-perception-core"
-description = "Detector-agnostic multi-object tracking and multi-sensor fusion core."
+description = "Robot perception core: tracks, motion and uncertainty of the objects that a detector finds."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

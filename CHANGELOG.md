@@ -2,8 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
-The first release: multi-object tracking for robots, from the detections of a LiDAR or camera
-detector to objects with a stable id, position, velocity and covariance.
+The first release: perception for robots that move among people. From the detections of a LiDAR or
+camera detector it makes objects with a stable id, position, velocity and uncertainty, tells when not
+to trust them, and hands them to Nav2.
 
 **Tracking**
 

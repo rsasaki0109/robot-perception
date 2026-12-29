@@ -1,5 +1,65 @@
 # Evaluation and the three modes
 
+## Summary
+
+### Summary: nuScenes (standard benchmark)
+
+Pedestrians on the nuScenes validation split with the MEGVII detections
+(nuScenes' official tracking baseline input), scored by the official devkit.
+robot-perception's settings were chosen on half of the scenes and the other
+half scored once; Chiu et al. ran with their published setting.
+
+| tracker | held-out half AMOTA | AMOTP (m) | recall | MOTA | ID switches | whole split AMOTA |
+| --- | --- | --- | --- | --- | --- | --- |
+| AB3DMOT (official baseline results) | 0.109 | 1.738 | 0.242 | 0.135 | 448 | 0.094 |
+| Chiu et al. (challenge winner, NeurIPS 2019) | 0.721 | 0.570 | 0.780 | 0.622 | 143 | 0.754 |
+| **robot-perception** | **0.768** | **0.417** | **0.804** | **0.643** | **124** | **0.798** |
+
+The detections' velocities are used as measurements (`--velocity-std`).
+Vehicles, bicycles and pedestrians tracked together in one run: mean AMOTA
+0.601 over the seven classes on the held-out half (0.573 without measured
+velocities), with motion settings per class. An object the detector reports as two classes
+is marked, so that it can be counted once.
+Reproduction and the tuning steps: [below](#nuscenes-tracking-megvii-pedestrians-official-devkit).
+
+### Summary: Vehicles at 10 Hz (Argoverse 2)
+
+PointPillars, trained on nuScenes, on 40 Argoverse 2 recordings (11 minutes)
+that it has not seen: the vehicle settings of the ROS 2 node make 144 ID switches of vehicles,
+the pedestrian settings 3269. A position error of 0.3 m for vehicles, now the
+node's default, makes 42 % fewer switches than the 0.15 m used for people. The
+detector's velocities, which help at nuScenes' 2 Hz, hardly do at 10 Hz. Details:
+[below](#vehicles-at-10-hz).
+
+### Summary: CODa (robot)
+
+Pedestrian tracking on 8 CODa windows, **same detector for every tracker**
+(CODa PV-RCNN first stage on CPU). Velocity: median error against the
+labels.
+
+| tracker | detections (NMS IoU, score) | dev HOTA | dev IDF1 | dev ID switches | dev velocity (m/s) | held-out HOTA | held-out IDF1 | held-out ID switches | held-out velocity (m/s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Kalman + Mahalanobis gate | 0.1, >= 0.4 | 0.600 | 0.722 | 1151 | 0.224 | 0.745 | 0.888 | 22 | 0.129 |
+| AB3DMOT-style | 0.1, >= 0.4 | 0.618 | 0.746 | 987 | 0.227 | 0.764 | 0.882 | 28 | 0.133 |
+| robot-perception | 0.3, >= 0.5 | 0.628 | 0.772 | 773 | 0.218 | 0.777 | 0.902 | **18** | 0.129 |
+| + 0.5 s smoothing | 0.3, >= 0.5 | 0.638 | 0.773 | 767 | 0.155 | **0.782** | 0.905 | **18** | **0.099** |
+| **+ 0.5 s smoothing + pose correction** | 0.3, >= 0.5 | **0.640** | **0.793** | **562** | **0.153** | 0.774 | **0.908** | **18** | 0.102 |
+
+robot-perception runs with distance association and no new track within 0.8 m
+of a confirmed one, which absorbs the duplicate boxes of the looser NMS.
+Each tracker uses the detection setting that is best for it on dev (5
+windows); held-out (3 windows) was scored once per setting. Pose correction
+helps where the given poses jitter (two dev windows) and costs a little where
+they are clean (held-out). The detector was trained on most of these scans,
+so absolute numbers are optimistic for every tracker. Details:
+[below](#standard-metrics-against-baseline-trackers-coda).
+
+![Bird’s-eye comparison of two trackers on the same 16 seconds of CODa sequence 20. Red rings mark ID switches and arrows show estimated velocity.](../assets/compare_ab3dmot.gif)
+
+On this CODa clip, the AB3DMOT-style baseline made 25 ID switches with a median velocity error of
+0.17 m/s, robot-perception with 0.5 s smoothing 6 with 0.13 m/s. Both use CODa PV-RCNN detections,
+with their detection settings selected on development data.
+
 ## Modes
 
 The same input recording is replayed in three modes so that "labelled" and

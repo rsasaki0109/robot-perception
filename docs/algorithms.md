@@ -17,6 +17,32 @@ ObservationBatch
     → TrackSnapshot
 ```
 
+The same per LiDAR scan, with the optional steps (camera: [camera-lidar.md](camera-lidar.md)):
+
+```mermaid
+flowchart TD
+  L["LiDAR detections<br/>(any 3D detector)"] --> N["Reorder by event time,<br/>transform to the tracking frame<br/>(calibration + ego pose)"]
+  N --> P["Predict every track<br/>(constant-velocity Kalman, dt from timestamps)"]
+  N -.->|"optional (pose-correction)"| PC["Pose correction: align the scan's static<br/>detections (poles, trees, bins) with a<br/>landmark map, robust least squares"]
+  PC -.-> P
+  P --> C["Cost per track × detection:<br/>distance to the prediction, 1 m gate<br/>(or squared Mahalanobis gate)<br/>+ optional class-prior and appearance terms"]
+  C --> H["Hungarian assignment"]
+  H -->|matched| U["Kalman update"]
+  H -->|unmatched detection| B["Birth<br/>(score threshold, optional suppression<br/>next to confirmed tracks)"]
+  H -->|unmatched track| M["Coast on the prediction"]
+  U --> LC
+  B --> LC
+  M --> LC["Lifecycle, time based:<br/>tentative → confirmed → lost → deleted"]
+  LC --> O["Tracks: stable ID, position,<br/>velocity, covariance"]
+  LC -.->|"optional (smooth-lag)"| SM["Fixed-lag smoothing: each scan's states<br/>re-estimated with the next N scans<br/>(RTS pass over the track's factor graph)"]
+  SM -.-> O2["Smoothed tracks, N scans later"]
+  LC -.->|"optional (fgo-lag)"| F["Fixed-lag factor-graph re-association<br/>over the last N scans: swap / merge /<br/>split / drop when the cost drops"]
+  F -.-> O
+  CAM["Camera 2D detections"] --> A["Project track boxes into the image,<br/>match them to 2D detections"]
+  LC --> A
+  A -.->|"class evidence (soft prior)"| C
+```
+
 ## Coordinate systems and units
 
 - 2D: image pixels. State `[cx, cy, w, h, vcx, vcy, vw, vh]`; `cx, cy` are the
