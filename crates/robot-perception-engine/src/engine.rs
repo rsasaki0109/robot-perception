@@ -500,6 +500,9 @@ struct ShapeRecord {
 /// A camera that has sent nothing for so long (ns) sees nothing.
 const CAMERA_SILENT_NS: i64 = 1_000_000_000;
 
+/// So close to the border of the image (m) a person may be outside.
+const BORDER_M: f64 = 0.1;
+
 /// By then (ns) each of several cameras has sent an image.
 const CAMERA_ROUND_NS: i64 = 250_000_000;
 
@@ -522,10 +525,11 @@ struct Looking {
 }
 
 impl Looking {
-    fn covers(&self, position: &Vector3<f64>) -> bool {
+    fn covers(&self, position: &Vector3<f64>, margin_m: f64) -> bool {
         crate::lift::in_view(
             &self.from_tracking.transform_position(position),
             &self.calibration,
+            margin_m,
         )
     }
 }
@@ -1318,8 +1322,11 @@ impl CameraAssistedLidarEngine {
             })
             .collect();
         let this_camera = looking.iter().find(|c| Some(c.sensor) == self.camera);
-        let out_of_view =
-            |position: &Vector3<f64>| this_camera.is_some_and(|camera| !camera.covers(position));
+        // Who is about to be taken over by the next camera is not missed.
+        let margin_m = if looking.len() > 1 { 0.5 } else { BORDER_M };
+        let out_of_view = |position: &Vector3<f64>| {
+            this_camera.is_some_and(|camera| !camera.covers(position, margin_m))
+        };
 
         let mut established_before: Vec<TrackId> = Vec::new();
         let mut in_view_before: Vec<TrackId> = Vec::new();
@@ -1506,7 +1513,8 @@ impl CameraAssistedLidarEngine {
             !looking.iter().any(|camera| {
                 let own = views.get(&camera.sensor).and_then(|v| v.health.as_ref());
                 let bearing = bearing_deg(&camera.camera, &track.position);
-                camera.covers(&track.position) && !own.unwrap_or(monitor).is_blind(bearing)
+                camera.covers(&track.position, BORDER_M)
+                    && !own.unwrap_or(monitor).is_blind(bearing)
             })
         };
         self.tracker.set_hidden(hidden);

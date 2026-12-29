@@ -1,6 +1,7 @@
 """Camera-only input: the lens model, and people followed end to end from the
 2D boxes of a camera on a moving robot."""
 
+import contextlib
 import math
 import os
 import threading
@@ -72,47 +73,66 @@ def test_unusable_cameras_are_refused():
 class Scene(Node):
     """A robot that drives at 0.5 m/s, a standing and a walking person."""
 
-    def __init__(self):
+    def __init__(self, cameras=None):
         super().__init__("camera_scene")
         self.tf = TransformBroadcaster(self)
-        self.pub = self.create_publisher(Detection2DArray, "detections", 10)
-        self.info = self.create_publisher(CameraInfo, "camera_info", 10)
+        # name: where it looks, degrees to the left
+        self.cameras = {name + "/" if name else "": math.radians(yaw) for name, yaw in (cameras or {"": 0.0}).items()}
+        self.pub = {c: self.create_publisher(Detection2DArray, c + "detections", 10) for c in self.cameras}
+        self.info = {c: self.create_publisher(CameraInfo, c + "camera_info", 10) for c in self.cameras}
         self.tracks, self.diagnostics = [], []
         self.create_subscription(ObjectWithCovarianceArray, "tracks", self.tracks.append, 10)
         self.create_subscription(DiagnosticArray, "/diagnostics", self.diagnostics.append, 10)
         self.t0 = self.get_clock().now()
 
-    def step(self, calibrated=True):
+    def step(self, calibrated=True, people=None, silent=()):
         now = self.get_clock().now()
         t = (now - self.t0).nanoseconds * 1e-9
-        robot, camera = TransformStamped(), TransformStamped()
-        for tf, parent, child in ((robot, "odom", "base_link"), (camera, "base_link", "camera_optical")):
-            tf.header.stamp, tf.header.frame_id, tf.child_frame_id = now.to_msg(), parent, child
+        robot = TransformStamped()
+        robot.header.stamp, robot.header.frame_id, robot.child_frame_id = now.to_msg(), "odom", "base_link"
         robot.transform.translation.x = ROBOT_SPEED * t
         robot.transform.rotation.w = 1.0
-        camera.transform.translation.z = CAMERA_HEIGHT
-        q = camera.transform.rotation
-        q.x, q.y, q.z, q.w = -0.5, 0.5, -0.5, 0.5  # optical frame looking ahead
-        self.tf.sendTransform([robot, camera])
-        if calibrated:
-            self.info.publish(camera_info())
-        msg = Detection2DArray()
-        msg.header.stamp, msg.header.frame_id = now.to_msg(), "camera_optical"
-        for x, y in ((8.0, 1.0), (7.0, -2.0 + 1.0 * t)):
-            ahead = x - ROBOT_SPEED * t
-            u = WIDTH / 2 - F * y / ahead
-            top, bottom = (HEIGHT / 2 + F * (CAMERA_HEIGHT - z) / ahead for z in (1.7, 0.0))
-            detection = Detection2D()
-            detection.bbox.center.position.x, detection.bbox.center.position.y = u, (top + bottom) / 2
-            detection.bbox.size_x, detection.bbox.size_y = F * 0.5 / ahead, bottom - top
-            hypothesis = ObjectHypothesisWithPose()
-            hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
-            detection.results.append(hypothesis)
-            msg.detections.append(detection)
-        self.pub.publish(msg)
+        transforms, messages = [robot], []
+        for name, yaw in self.cameras.items():
+            camera = TransformStamped()
+            camera.header.stamp, camera.header.frame_id = now.to_msg(), "base_link"
+            camera.child_frame_id = name.replace("/", "_") + "camera_optical"
+            camera.transform.translation.z = CAMERA_HEIGHT
+            # An optical frame that looks ahead, turned to the left.
+            c, s = math.cos(yaw / 2) / 2, math.sin(yaw / 2) / 2
+            q = camera.transform.rotation
+            q.x, q.y, q.z, q.w = -c - s, c - s, s - c, c + s
+            transforms.append(camera)
+            msg = Detection2DArray()
+            msg.header.stamp, msg.header.frame_id = now.to_msg(), camera.child_frame_id
+            for x, y in people(t) if people else ((8.0, 1.0), (7.0, -2.0 + 1.0 * t)):
+                dx = x - ROBOT_SPEED * t
+                ahead, left = dx * math.cos(yaw) + y * math.sin(yaw), y * math.cos(yaw) - dx * math.sin(yaw)
+                if ahead < 0.3 or abs(left) > ahead:  # sees 90 degrees
+                    continue
+                u = WIDTH / 2 - F * left / ahead
+                top, bottom = (HEIGHT / 2 + F * (CAMERA_HEIGHT - z) / ahead for z in (1.7, 0.0))
+                detection = Detection2D()
+                detection.bbox.center.position.x, detection.bbox.center.position.y = u, (top + bottom) / 2
+                detection.bbox.size_x, detection.bbox.size_y = F * 0.5 / ahead, bottom - top
+                hypothesis = ObjectHypothesisWithPose()
+                hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
+                detection.results.append(hypothesis)
+                msg.detections.append(detection)
+            messages.append((name, msg))
+        self.tf.sendTransform(transforms)
+        for name, msg in messages:
+            if calibrated:
+                info = camera_info()
+                info.header.frame_id = msg.header.frame_id
+                self.info[name].publish(info)
+            if name not in silent:
+                self.pub[name].publish(msg)
 
 
-def test_people_from_the_boxes_of_a_moving_camera():
+@contextlib.contextmanager
+def tracked(scene_cameras=None, **parameters):
+    """A scene and the tracker node, both running."""
     if not Path(CLI).exists():
         if REQUIRED:
             pytest.fail(f"robot-perception not built at {CLI}")
@@ -120,17 +140,16 @@ def test_people_from_the_boxes_of_a_moving_camera():
     rclpy.init()
     try:
         tracker = TrackerNode(parameter_overrides=[
-            Parameter("engine_executable", value=CLI), Parameter("mode", value="camera_only")])
-        scene = Scene()
+            Parameter(name, value=value) for name, value in
+            {"engine_executable": CLI, "mode": "camera_only", **parameters}.items()])
+        scene = Scene(scene_cameras)
         executors = []
         for node in (tracker, scene):
             executor = SingleThreadedExecutor()
             executor.add_node(node)
             threading.Thread(target=executor.spin, daemon=True).start()
             executors.append(executor)
-        for k in range(55):
-            scene.step(calibrated=k >= 15)
-            time.sleep(0.1)
+        yield scene
         time.sleep(1.2)
         for executor in executors:
             executor.shutdown()
@@ -138,6 +157,37 @@ def test_people_from_the_boxes_of_a_moving_camera():
         scene.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_a_person_walks_from_one_camera_into_the_next():
+    cameras = {"front": 0.0, "left": 90.0, "right": -90.0}
+
+    def people(t):  # past the left side of the robot, to behind it
+        return [(5.0 - 1.2 * t, 2.0)]
+
+    with tracked(cameras, cameras=list(cameras)) as scene:
+        for k in range(50):
+            scene.step(people=people, silent=("right/",) if k >= 25 else ())
+            time.sleep(0.1)
+        messages = [s.message for a in scene.diagnostics for s in a.status]
+    assert any("right: no detections" in m for m in messages), messages
+    assert all(m in ("ok", "") or m.startswith("right: no detections") for m in messages[1:]), messages
+    assert len(scene.tracks) >= 90
+    ids = {o.id for m in scene.tracks for o in m.objects}
+    assert len(ids) == 1, ids
+    last = scene.tracks[-1]
+    t = last.header.stamp.sec + last.header.stamp.nanosec * 1e-9 - scene.t0.nanoseconds * 1e-9
+    p, (x, y) = last.objects[0].pose.pose.position, people(t)[0]
+    assert math.hypot(p.x - x, p.y - y) < 0.35, (p.x, p.y, t)
+    stamps = [m.header.stamp.sec * 10**9 + m.header.stamp.nanosec for m in scene.tracks]
+    assert stamps == sorted(stamps)
+
+
+def test_people_from_the_boxes_of_a_moving_camera():
+    with tracked() as scene:
+        for k in range(55):
+            scene.step(calibrated=k >= 15)
+            time.sleep(0.1)
     messages = [s.message for a in scene.diagnostics for s in a.status]
     assert any("no camera_info" in m for m in messages), messages
     assert len(scene.tracks) >= 30

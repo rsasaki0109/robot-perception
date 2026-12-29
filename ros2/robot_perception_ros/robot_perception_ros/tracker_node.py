@@ -93,6 +93,16 @@ class TrackerNode(Node):
         person_height = p("person_height", 1.7).value
         pitch_std = p("camera_pitch_std", 0.01).value
         self.rectified = p("rectified", True).value
+        # Several cameras: their names. Each has the topics <name>/detections
+        # and <name>/camera_info. An image waits for older ones of the others
+        # for up to `camera_wait` seconds: the engine takes them in order.
+        names = [name for name in p("cameras", [""]).value if name]
+        self.camera_wait = p("camera_wait", 0.05).value
+        if names and not self.camera_only:
+            raise ValueError("`cameras` needs mode camera_only")
+        if len(set(names)) < len(names):
+            raise ValueError("`cameras` has a name twice")
+        self.sources = [camera.Source(name, camera.CAMERA_SENSOR_ID + k) for k, name in enumerate(names or [""])]
         if self.camera_only:
             engine_args += ["--ground-z", str(ground_z), "--person-height", str(person_height),
                             "--camera-pitch-std", str(pitch_std)]
@@ -144,7 +154,7 @@ class TrackerNode(Node):
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.queue = deque()  # (array, when it was received, `self.waiting` at that time)
+        self.queue = deque()  # (array, when it was received, `self.waiting` at that time, its source)
         self.waiting = convert.AwakeClock()
         # Runs only while an array waits.
         self.queue_timer = self.create_timer(0.02, self.drain_queue)
@@ -162,26 +172,18 @@ class TrackerNode(Node):
         # busy; it leaves out all but the newest. Raw, so that those are not
         # decoded.
         # Humble's rclpy cannot tell when an array was received.
-        on_message = self.on_message if hasattr(Subscription, "CallbackType") else lambda msg: self.on_message(msg, {})
         self.array_type, self.read_array = ((Detection2DArray, camera.read) if self.camera_only
                                             else (Detection3DArray, detections.read))
-        self.detections = self.create_subscription(self.array_type, "detections", on_message, self.MAX_WAITING,
-                                                   raw=True)
-        self.camera = None  # known once camera_info and the camera's place on the robot are
-        self.camera_info = None
-        self.camera_problem = "no camera_info"
-        if self.camera_only:
-            self.camera_info_sub = self.create_subscription(CameraInfo, "camera_info", self.on_camera_info,
-                                                            qos_profile_sensor_data)
+        for source in self.sources:
+            self.subscribe(source)
 
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
-        json.dump(convert.setup_document(self.tracking_frame), self.setup_file)
+        json.dump((camera if self.camera_only else convert).setup_document(self.tracking_frame), self.setup_file)
         self.setup_file.close()
         # So that the engine answers a scan it rejects, too: see `watch_engine`.
         if "--emit-diagnostics" not in engine_args:
             engine_args += ["--emit-diagnostics"]
         self.command = [executable, "stream", "--setup", self.setup_file.name, "--mode", mode, *engine_args]
-        self.sequence = 0
         self.objects = ArrayWriter(tracks.Objects(), self.tracking_frame)
         self.markers = ArrayWriter(markers.Markers(), self.tracking_frame)
         self.last_marker_ids = set()
@@ -199,11 +201,9 @@ class TrackerNode(Node):
         self.invalid = 0
         self.ignored_classes = convert.IgnoredClasses()
         self.max_backlog = p("max_backlog", 2).value
-        self.backlog = convert.Backlog(self.max_backlog)
-        self.last_message_time = None
+        self.backlog = convert.Backlog(self.max_backlog * len(self.sources))
         self.start_time = self.get_clock().now()
-        if not self.camera_only:
-            self.start_engine()
+        self.start_engine()
         if self.engine_timeout > 0.0:
             threading.Thread(target=self.watch_engine, daemon=True).start()
         self.create_timer(1.0, self.publish_diagnostics)
@@ -259,78 +259,116 @@ class TrackerNode(Node):
         with self.engine_lock:
             return self.engine is not None and self.engine.poll() is None
 
-    def on_camera_info(self, info):
-        self.camera_info = info
+    def subscribe(self, source):
+        def with_info(msg, info):
+            self.on_message(msg, info, source)
 
-    def place_camera(self):
-        """Starts the engine for the camera, once its calibration and its place
-        on the robot are known; `camera_problem` says what is missing."""
-        info = self.camera_info
+        prefix = source.name + "/" if source.name else ""
+        source.subscription = self.create_subscription(
+            self.array_type, prefix + "detections",
+            with_info if hasattr(Subscription, "CallbackType") else lambda msg: with_info(msg, {}),
+            self.MAX_WAITING, raw=True)
+        if self.camera_only:
+            source.info_subscription = self.create_subscription(
+                CameraInfo, prefix + "camera_info", lambda info: setattr(source, "info", info),
+                qos_profile_sensor_data)
+
+    def place_camera(self, source):
+        """Whether the calibration of the camera and its place on the robot are
+        known; `source.problem` says what is missing."""
+        info = source.info
+        if source.camera is not None:
+            return True
         if info is None:
             return False
         try:
             model = camera.Camera(info, self.rectified)
             tf = self.tf_buffer.lookup_transform(self.base_frame, info.header.frame_id, Time())
         except ValueError as error:
-            self.camera_problem = str(error)
+            source.problem = str(error)
             return False
         except TransformException:
-            self.camera_problem = f"no transform {info.header.frame_id} -> {self.base_frame}"
+            source.problem = f"no transform {info.header.frame_id} -> {self.base_frame}"
             return False
         q, t = tf.transform.rotation, tf.transform.translation
-        with open(self.setup_file.name, "w") as setup:
-            json.dump(model.setup_document(self.tracking_frame, convert.quaternion_to_matrix(q.x, q.y, q.z, q.w),
-                                           [t.x, t.y, t.z]), setup)
-        self.camera = model
-        self.start_engine()
+        model.place(convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z])
+        source.camera = model
         return True
 
-    def on_message(self, msg, info):
-        self.last_message_time = self.get_clock().now()
-        arrays = [(msg, info), *self.arrived()]
+    def on_message(self, msg, info, source):
+        source.last_message_time = self.get_clock().now()
+        arrays = [(msg, info), *self.arrived(source)]
         keep = self.MAX_ARRIVED if self.max_backlog else len(arrays)
         self.backlog.skip(max(len(arrays) - keep, 0))
         for msg, info in arrays[-keep:]:
             # When it reached this process, which is earlier if the node is busy.
             received = info.get("received_timestamp")
             waited = max(time.time() - received * 1e-9, 0.0) if received else 0.0
-            self.queue.append((msg, time.monotonic() - waited, self.waiting.read(time.monotonic())))
+            entry = (msg, time.monotonic() - waited, self.waiting.read(time.monotonic()), source)
+            if len(self.sources) == 1:
+                self.queue.append(entry)
+            else:
+                self.sort_in(entry)
         self.drain_queue()
         if self.queue and self.queue_timer.is_canceled():
             self.queue_timer.reset()
 
-    def arrived(self):
+    def sort_in(self, entry):
+        """Several cameras: the queue is in the order of the stamps."""
+        msg, received, since, source = entry
+        msg = self.read_array(msg)
+        source.newest_ns, source.arrived_at = msg.stamp_ns, time.monotonic()
+        at = len(self.queue)
+        while at > 0 and self.queue[at - 1][0].stamp_ns > msg.stamp_ns:
+            at -= 1
+        self.queue.insert(at, (msg, received, since, source))
+
+    def arrived(self, source):
         """Takes the arrays that wait in the subscription: [(serialized, info)]."""
-        arrays, handle = [], self.detections.handle
+        arrays, handle = [], source.subscription.handle
         with handle:
             while len(arrays) < self.MAX_WAITING and (taken := handle.take_message(self.array_type, True)):
                 arrays.append(taken)
         return arrays
 
+    def keep_newest(self):
+        """Leaves only the newest waiting array of each source; how many went."""
+        newest = {entry[3].sensor_id: entry for entry in self.queue}
+        kept = [entry for entry in self.queue if newest[entry[3].sensor_id] is entry]
+        gone = len(self.queue) - len(kept)
+        self.queue = deque(kept)
+        return gone
+
     def drain_queue(self):
-        """Processes queued arrays in arrival order while their transform is
+        """Processes queued arrays in order while their transform is
         available; drops the oldest once it has waited longer than
         `tf_timeout`. That is counted from when this node got to it, without
         times when the node stood still: after those its transform may have
-        arrived but not been read yet. While the engine or this node is behind, only the
-        newest array waits; the older ones are skipped."""
-        if self.camera_only and self.camera is None and not self.place_camera():
-            while len(self.queue) > 1:
-                self.queue.popleft()
-            return
+        arrived but not been read yet. While the engine or this node is behind,
+        only the newest array of each camera waits; the older ones are skipped."""
+        if self.camera_only:
+            unplaced = [s.sensor_id for s in self.sources if not self.place_camera(s)]
+            if unplaced:
+                if len(self.sources) == 1:
+                    self.keep_newest()  # it waits for its camera
+                    return
+                self.queue = deque(e for e in self.queue if e[3].sensor_id not in unplaced)
         while self.queue:
             if self.backlog.busy(time.monotonic()):
-                self.backlog.skip(len(self.queue) - 1)
-                while len(self.queue) > 1:
-                    self.queue.popleft()
+                self.backlog.skip(self.keep_newest())
                 return
-            msg, received, since = self.queue[0]
+            msg, received, since, source = self.queue[0]
             if isinstance(msg, bytes):
                 msg = self.read_array(msg)
-                self.queue[0] = (msg, received, since)
+                self.queue[0] = (msg, received, since, source)
+            waited = self.waiting.read(time.monotonic()) - since
+            if waited < self.camera_wait and any(
+                    other is not source and other.may_send_older(msg.stamp_ns, time.monotonic())
+                    for other in self.sources):
+                return
             transform = self.lookup(msg)
             if transform is None:
-                if self.waiting.read(time.monotonic()) - since < self.tf_timeout.nanoseconds * 1e-9:
+                if waited < self.tf_timeout.nanoseconds * 1e-9:
                     return
                 self.queue.popleft()
                 self.untransformed += 1
@@ -339,7 +377,7 @@ class TrackerNode(Node):
                     f"within {self.tf_timeout.nanoseconds * 1e-9:.2f} s", throttle_duration_sec=2.0)
                 continue
             self.queue.popleft()
-            self.on_detections(msg, received, *transform)
+            self.on_detections(msg, received, source, *transform)
         self.queue_timer.cancel()
 
     def source_frame(self, msg):
@@ -360,7 +398,7 @@ class TrackerNode(Node):
         q, t = tf.transform.rotation, tf.transform.translation
         return convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z]
 
-    def on_detections(self, msg, received, rotation, translation):
+    def on_detections(self, msg, received, source, rotation, translation):
         accepted, landmarks = [], []
         for name, score, covariance, position, orientation, size in msg.items:
             if name is not None and name in self.landmark_classes:
@@ -379,7 +417,7 @@ class TrackerNode(Node):
                 continue
             if self.camera_only:
                 if convert.is_finite((*position, *size), (), score) and min(size) > 0.0:
-                    accepted.append((self.camera.box(position, size), label, score))
+                    accepted.append((source.camera.box(position, size), label, score))
                 else:
                     self.invalid += 1
                 continue
@@ -395,12 +433,12 @@ class TrackerNode(Node):
                 "shape": self.box_shape(orientation, size, rotation),
             })
 
-        self.sequence += 1
+        source.sequence += 1
         now_ns = self.get_clock().now().nanoseconds
         if self.camera_only:
-            line = camera.batch_record(accepted, self.sequence, msg.stamp_ns, now_ns, (rotation, translation))
+            line = camera.batch_record(accepted, source, msg.stamp_ns, now_ns, (rotation, translation))
         else:
-            line = convert.lidar_batch_record(accepted, self.tracking_frame, self.sequence, msg.stamp_ns,
+            line = convert.lidar_batch_record(accepted, self.tracking_frame, source.sequence, msg.stamp_ns,
                                               now_ns, landmarks,
                                               # Unknown when the detector already uses the tracking frame.
                                               None if msg.frame_id == self.tracking_frame
@@ -478,16 +516,17 @@ class TrackerNode(Node):
         if self.invalid:
             problems.append((convert.DIAGNOSTIC_WARN, f"{self.invalid} invalid detections left out"))
         self.untransformed = self.invalid = 0
-        if self.camera_only and self.camera is None:
-            problems.append((convert.DIAGNOSTIC_ERROR, self.camera_problem))
-        elif not self.engine_running():
+        if self.camera_only:
+            problems.extend((convert.DIAGNOSTIC_ERROR, s.label(s.problem)) for s in self.sources if s.camera is None)
+        if not self.engine_running():
             problems.append((convert.DIAGNOSTIC_ERROR, "engine process not running"
                              + (", restarting" if self.restart_engine else "")))
         now = self.get_clock().now()
-        silent_since = self.last_message_time or self.start_time
-        if now - silent_since > self.input_timeout:
-            silent = (now - silent_since).nanoseconds * 1e-9
-            problems.append((convert.DIAGNOSTIC_ERROR, f"no detections for {silent:.1f} s"))
+        for source in self.sources:
+            silent_since = source.last_message_time or self.start_time
+            if now - silent_since > self.input_timeout:
+                silent = (now - silent_since).nanoseconds * 1e-9
+                problems.append((convert.DIAGNOSTIC_ERROR, source.label(f"no detections for {silent:.1f} s")))
         level, message, values = convert.diagnostic_status(health, problems)
         status = DiagnosticStatus(level=bytes([level]), name=f"{self.get_name()}: tracking",
                                   message=message, hardware_id=self.hardware_id,

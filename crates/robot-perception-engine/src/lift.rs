@@ -243,15 +243,14 @@ pub fn lift_box(
 }
 
 /// Whether a camera would see somebody at `position` (in its own frame).
-/// Close to the left and right border it may not.
-pub(crate) fn in_view(position: &Vector3<f64>, calibration: &Calibration) -> bool {
-    const MARGIN_M: f64 = 0.1;
+/// Closer than `margin_m` to the left and right border it may not.
+pub(crate) fn in_view(position: &Vector3<f64>, calibration: &Calibration, margin_m: f64) -> bool {
     let k = &calibration.intrinsics;
     let depth = position.z;
     let reach = |border: f64| (border - k.cx) / k.fx * depth;
     depth > calibration.near_plane
-        && position.x > reach(0.0) + MARGIN_M
-        && position.x < reach(f64::from(k.image_width)) - MARGIN_M
+        && position.x > reach(0.0) + margin_m
+        && position.x < reach(f64::from(k.image_width)) - margin_m
 }
 
 /// Turns a camera batch into a batch of positions in the LiDAR frame, and says

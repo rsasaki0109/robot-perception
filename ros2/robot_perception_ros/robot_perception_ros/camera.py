@@ -10,7 +10,7 @@ from vision_msgs.msg import Detection2DArray
 from robot_perception_ros import convert
 from robot_perception_ros.detections import NO_COVARIANCE, Detection, Detections
 
-CAMERA_SENSOR_ID = 2
+CAMERA_SENSOR_ID = 2  # of the first camera
 CAMERA_FRAME = "camera"
 
 
@@ -28,6 +28,26 @@ def read(data):
             NO_COVARIANCE, (middle.x, middle.y), None, (box.size_x, box.size_y)))
     stamp = message.header.stamp
     return Detections(stamp.sec * 1_000_000_000 + stamp.nanosec, message.header.frame_id, items)
+
+
+class Source:
+    """One camera of the node: what arrived from it and what is known about it."""
+
+    SILENT_S = 1.0  # as in the engine
+
+    def __init__(self, name, sensor_id):
+        self.name, self.sensor_id = name, sensor_id  # name "" for the only one
+        self.subscription = self.info = self.camera = self.last_message_time = None
+        self.problem = "no camera_info"
+        self.sequence = 0
+        self.newest_ns, self.arrived_at = -1, float("-inf")
+
+    def label(self, text):
+        return f"{self.name}: {text}" if self.name else text
+
+    def may_send_older(self, stamp_ns, now):
+        """Whether an image from before `stamp_ns` may still come, `now` in monotonic seconds."""
+        return self.newest_ns < stamp_ns and now - self.arrived_at < self.SILENT_S
 
 
 class Camera:
@@ -96,17 +116,18 @@ class Camera:
                 float(self.width) if u + w / 2 > self.width - inside else right,
                 float(self.height) if v + h / 2 > self.height - inside else bottom]
 
-    def setup_document(self, tracking_frame, rotation, translation):
-        """The engine's setup for a camera at (rotation, translation) on the robot."""
-        document = convert.setup_document(tracking_frame)
-        rotation = convert.matmul(rotation, self.rotation)
-        document.update({
-            "camera_frame": CAMERA_FRAME,
-            "camera_to_reference": pose_values(rotation, translation),
+    def place(self, rotation, translation):
+        """The camera is at (rotation, translation) on the robot."""
+        self.record = {
+            "camera_to_reference": pose_values(convert.matmul(rotation, self.rotation), translation),
             "intrinsics": {"fx": self.fx, "fy": self.fy, "cx": self.cx, "cy": self.cy, "skew": 0.0,
                            "image_width": self.width, "image_height": self.height},
-        })
-        return document
+        }
+
+
+def setup_document(tracking_frame):
+    """The engine's setup; every batch says which camera it is from."""
+    return {**convert.setup_document(tracking_frame), "camera_frame": CAMERA_FRAME}
 
 
 def pose_values(rotation, translation):
@@ -114,18 +135,19 @@ def pose_values(rotation, translation):
     return [v for row, t in zip(rotation, translation) for v in (*row, t)] + [0.0, 0.0, 0.0, 1.0]
 
 
-def batch_record(boxes, sequence, event_time_ns, arrival_time_ns, base_pose):
-    """One `camera_batch` input line. `boxes` holds (box, class id, score);
+def batch_record(boxes, source, event_time_ns, arrival_time_ns, base_pose):
+    """One `camera_batch` input line of a `Source`. `boxes` holds (box, class id, score);
     `base_pose` is the robot's (rotation, translation) in the tracking frame."""
     return json.dumps({
         "type": "camera_batch",
         "schema_version": convert.SCHEMA_VERSION,
-        "sensor_id": CAMERA_SENSOR_ID,
-        "sequence": sequence,
+        "sensor_id": source.sensor_id,
+        "sequence": source.sequence,
         "event_time_ns": event_time_ns,
         "arrival_time_ns": arrival_time_ns,
         "frame_id": CAMERA_FRAME,
         "detections": [{"detection_id": k, "bbox": box, "class": label, "score": score}
                        for k, (box, label, score) in enumerate(boxes)],
         "reference_pose": pose_values(*base_pose),
+        "camera": source.camera.record,
     })
