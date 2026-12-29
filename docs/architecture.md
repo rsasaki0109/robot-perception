@@ -2,13 +2,19 @@
 
 ## Overview
 
-`robot-perception` is a small Cargo workspace with two crates:
+Robot Perception takes the detections of a LiDAR or camera detector and the robot's pose, and gives the
+objects around the robot, their uncertainty and the health of its inputs. It is a Cargo workspace,
+with ROS 2 packages on top:
 
 - `robot-perception-core` — the tracking library. It has no file I/O, networking or
   media dependencies. Its only runtime dependencies are `nalgebra` and
   `thiserror`.
-- `robot-perception` — a thin binary around the library that performs file I/O,
-  synthetic scenario generation and HTML visualization.
+- `robot-perception-engine` — the live pipeline around it: calibration, reordering, ego poses, camera
+  association, health and recovery ([operations.md](operations.md)).
+- `robot-perception` — the command line program: `stream`, file I/O, evaluation, synthetic scenarios
+  and HTML visualization.
+- `robot-perception-wasm` — the 2D tracker for the browser demo.
+- `ros2/` — the ROS 2 node, which runs `robot-perception stream`, the Nav2 costmap layer and examples.
 
 The processing pipeline is:
 
@@ -188,7 +194,7 @@ robot-perception/
   scripts/soak/                     long runs of the ROS 2 node with simulated people
   scripts/runpod/                   GPU detector runs (OpenPCDet, Ultralytics) on a RunPod pod
   docs/                             architecture, data format, algorithms, camera-lidar, datasets, evaluation
-  assets/                           demo assets (hero image)
+  assets/                           demo assets (animations)
   .github/workflows/                CI and the GitHub Pages deployment of web/
 ```
 

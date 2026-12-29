@@ -10,6 +10,10 @@ with the scripts in `scripts/hero/`, and carry their licences:
 
 | file | data | licence |
 | --- | --- | --- |
-| `compare_ab3dmot.gif`, `hero.gif` | CODa | CC BY-NC-SA 4.0 |
-| `hero_mid360.gif` | GrandTour | MIT |
+| `perception.webp` | CrowdBot_v2 (changed: half of the view removed for 2 s, our output added) | CC BY 4.0 |
+| `compare_ab3dmot.gif`, `hero.webp` | CODa | CC BY-NC-SA 4.0 |
+| `hero_mid360.webp` | GrandTour | MIT |
 | `blind_side.gif` | CrowdBot_v2 (changed: half of the view removed for 2 s, tracks added) | CC BY 4.0 |
+
+`hero.webp` and `hero_mid360.webp` are the GIFs of `render_hero.py`, made smaller with
+`ffmpeg -i hero.gif -c:v libwebp_anim -quality 62 -compression_level 5 -loop 0 hero.webp`.
