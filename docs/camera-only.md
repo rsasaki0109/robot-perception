@@ -130,6 +130,8 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
   too far. So a value can be wrong by about 0.006 rad, and the engine only reports it. Check it before you change the setup.
 - People who sit look like a wrong pitch. They are left out by the shape of their box (wider than 0.45 of its height).
 - A slope looks the same as a wrong pitch, and a wrong `person_height` changes it a little.
+- The detector matters little: [all four sizes of YOLOX](#which-detector) agree within 0.005 rad. In sequence 0016 KITTI's own error of about 0.02 rad is right at the limit,
+  and with `yolox_s` and `yolox_tiny` the fault showed in 11 and 3 of 151 images.
 - **Near the ground**, on [the small robot](#on-a-small-robot) with boxes from labels, 7 of the 8 windows had enough people. With a right setup it found
   -0.012 to +0.006 rad, never a fault. With 0.04 rad added it found +0.030 to +0.045 and -0.048 to -0.030 rad, a fault in all 14 cases. With the LiDAR's frame
   taken as level, which it is not, it raised a fault in 4 of the 5 windows where the labels say the ground rises by more than 0.03; in the fifth it found 0.019.
