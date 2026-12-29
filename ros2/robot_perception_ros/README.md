@@ -88,7 +88,7 @@ The detector says in its log how long an image takes. If they come faster, it ta
 | parameter of `person_detector` | default | |
 | --- | --- | --- |
 | `model` | | YOLOX `.onnx` file |
-| `min_score` | `0.3` | boxes below it are dropped |
+| `min_score` | `0.3` | boxes below it are dropped; [what a higher one costs](../../docs/camera-only.md#tracks-where-nobody-is) |
 | `threads` | `2` | CPU threads for the network, `0` for all |
 | `classes` | `["person"]` | also `bicycle`, `car`, `motorcycle`, `bus`, `truck`; the tracker needs them in its `class_map` |
 | `compressed` | `false` | take JPEG or PNG from `image/compressed` |

@@ -87,6 +87,27 @@ The time is per image with 2 and with 4 threads of a 2.1 GHz Xeon, without a GPU
 - **Few images are enough.** With every third image only, 3.3 a second, the errors up to 15 m stayed the same and 0 to 3 % fewer labels were found.
 - Within 5 m there are only a few dozen labels in these recordings: too few to compare the networks.
 
+### Tracks where nobody is
+
+In the same 451 images, with the labels of all people, also those who sit or ride, `min_score` of the ROS 2 node from 0.3 to 0.6. People and tracks are summed over the images; a track counts as
+false if it is inside the image and no labelled person is there:
+
+| `min_score` | `yolox_s`: false tracks | longest | labels found at 5 to 10 / 10 to 15 / 15 to 25 m | `yolox_tiny`: false tracks | longest | labels found |
+| --- | --- | --- | --- | --- | --- | --- |
+| **0.3** | 114 of 4423 | 1.7 s | 84 / 84 / 72 % | 136 of 3916 | 1.6 s | 83 / 83 / 48 % |
+| 0.4 | 70 of 3780 | 1.4 s | 82 / 83 / 63 % | 58 of 3202 | 1.2 s | 79 / 79 / 37 % |
+| 0.5 | 51 of 3374 | 1.1 s | 81 / 80 / 53 % | 46 of 2545 | 0.9 s | 74 / 69 / 25 % |
+| 0.6 | 39 of 2994 | 1.1 s | 79 / 77 / 43 % | 10 of 2014 | 0.6 s | 67 / 59 / 13 % |
+
+- **0.3 stays the default.** About 3 % of the tracks are false, and with `yolox_s` only 21 of the 114 are within 10 m. A higher value costs more people than it removes false tracks.
+- Most of them are not things taken for people: they are tracks of real people that went on for a moment after the last detection. We looked at the images of all tracks
+  that never met a labelled person, 15 with both networks. Things were three: a dark bush next to a door, a scooter and bags, all 13 m away or more, each for about 2 s or less while the car drove past.
+- People who left the image are kept for 3 s on purpose and are not counted here.
+- These are three streets seen from a moving car. **A robot that stands in front of a poster, a mannequin or a mirror will see somebody there as long as the detector does.**
+  More images do not help then. Try your building, and raise `min_score` if it is needed.
+
+[`scripts/camera/false_tracks.py`](../scripts/camera/false_tracks.py) counts them.
+
 ### On a small robot
 
 CODa: a Clearpath Husky among people on a campus, its camera 0.5 to 0.8 m above the ground. **No detector ran on images here.** The boxes were made
