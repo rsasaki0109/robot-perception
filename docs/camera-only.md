@@ -101,7 +101,7 @@ false if it is inside the image and no labelled person is there:
 
 - **0.3 stays the default.** About 3 % of the tracks are false, and with `yolox_s` only 21 of the 114 are within 10 m. A higher value costs more people than it removes false tracks.
 - Most of them are not things taken for people: they are tracks of real people that went on for a moment after the last detection. We looked at the images of all tracks
-  that never met a labelled person, 15 with both networks. Things were three: a dark bush next to a door, a scooter and bags, all 13 m away or more, each for at most 2 s while the car drove past.
+  that never met a labelled person, 15 with both networks. Things were three: a dark bush next to a door, a scooter and bags, all 13 m away or more, each for about 2 s or less while the car drove past.
 - People who left the image are kept for 3 s on purpose and are not counted here.
 - These are three streets seen from a moving car. **A robot that stands in front of a poster, a mannequin or a mirror will see somebody there as long as the detector does.**
   More images do not help then. Try your building, and raise `min_score` if it is needed.
