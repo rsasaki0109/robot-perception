@@ -15,18 +15,18 @@ class Still:
 class SimulationTest(unittest.TestCase):
     def test_boxes_of_the_camera(self):
         # 5 m ahead of a camera at 0.5 m: feet 64 pixels below the middle, head 153.6 above.
-        box = image_box(5.0, 0.0, 1.7, 0.0, Still())
+        box = image_box(5.0, 0.0, 1.7, 0.0, Still(), 640.0)
         for value, expected in zip(box, (608, 206.4, 672, 424)):
             self.assertAlmostEqual(value, expected)
         # Somebody to the left is left in the image; a camera that looks down sees everything higher.
-        self.assertLess(image_box(5.0, 2.0, 1.7, 0.0, Still())[2], WIDTH / 2)
-        self.assertLess(image_box(5.0, 0.0, 1.7, 0.02, Still())[3], box[3])
+        self.assertLess(image_box(5.0, 2.0, 1.7, 0.0, Still(), 640.0)[2], WIDTH / 2)
+        self.assertLess(image_box(5.0, 0.0, 1.7, 0.02, Still(), 640.0)[3], box[3])
 
     def test_what_the_camera_does_not_see(self):
-        near = image_box(0.8, 0.0, 1.7, 0.0, Still())
+        near = image_box(0.8, 0.0, 1.7, 0.0, Still(), 640.0)
         self.assertEqual((near[1], near[3]), (0.0, HEIGHT))
-        self.assertIsNone(image_box(-2.0, 0.0, 1.7, 0.0, Still()))
-        self.assertIsNone(image_box(3.0, 3.5, 1.7, 0.0, Still()))
+        self.assertIsNone(image_box(-2.0, 0.0, 1.7, 0.0, Still(), 640.0))
+        self.assertIsNone(image_box(3.0, 3.5, 1.7, 0.0, Still(), 640.0))
 
     def test_who_crosses_meets_the_path_of_the_robot(self):
         rng = random.Random(1)

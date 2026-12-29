@@ -225,7 +225,8 @@ def tracks_from_record(record, include_tentative=False, include_duplicates=False
     if record.get("type") != "lidar_frame":
         return None
     keep = {"confirmed", "tentative"} if include_tentative else {"confirmed"}
-    kept = [t for t in record["tracks"] if t["lifecycle"] in keep]
+    # Somebody the sensor cannot see now has not left.
+    kept = [t for t in record["tracks"] if t["lifecycle"] in keep or t.get("out_of_sight")]
     listed = {t["track_id"] for t in kept}
     tracks = []
     for track in kept:

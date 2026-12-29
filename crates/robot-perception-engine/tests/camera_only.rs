@@ -190,3 +190,58 @@ fn lidar_batches_are_ignored() {
     engine.poll(t).unwrap();
     assert!(engine.lidar_frames().is_empty());
 }
+
+#[test]
+fn who_leaves_the_view_is_remembered_and_not_missed() {
+    // The robot turns away from two people at 90 degrees per second.
+    let turned = |k: i64| {
+        let angle = (k - 20).clamp(0, 10) as f64 * 9.0_f64.to_radians();
+        let turn = nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), angle);
+        RigidTransform3D::new(*turn.matrix(), Vector3::zeros()).unwrap()
+    };
+    let places = [Vector3::new(4.0, 0.0, 0.0), Vector3::new(6.0, -1.0, 0.0)];
+    let mut engine = engine(None);
+    let mut remembered_s = 0.0;
+    for k in 0..80 {
+        let camera = compose(&turned(k), &calibration().camera_to_reference);
+        let to_camera = inverse(&camera);
+        let mut batch = image(0);
+        batch.sequence = k as u64;
+        batch.event_time = Timestamp::from_nanos(k * PERIOD_NS);
+        batch.reference_pose = Some(turned(k));
+        batch.detections.clear();
+        for (id, place) in places.iter().enumerate() {
+            let pixel = |z: f64| {
+                let p = to_camera.transform_position(&(place + Vector3::new(0.0, 0.0, z)));
+                calibration().intrinsics.project(&p)
+            };
+            if let (Some(feet), Some(head)) = (pixel(0.0), pixel(1.7)) {
+                if feet.x > 0.0 && feet.x < 1280.0 {
+                    batch.detections.push(CameraDetection {
+                        detection_id: id as u64,
+                        bbox: BBox2D::from_corners(feet.x - 25.0, head.y, feet.x + 25.0, feet.y),
+                        class_label: Some(ClassLabel::new(2)),
+                        score: 0.9,
+                    });
+                }
+            }
+        }
+        let seen = batch.detections.len();
+        give(&mut engine, batch);
+        let Some(frame) = engine.lidar_frames().last() else {
+            continue; // waits in the reorder buffer
+        };
+        let health = frame.health.as_ref().unwrap();
+        assert!(!health.faults.contains(&"all_tracks_missed".into()), "{k}");
+        let out = frame.tracks.iter().filter(|t| t.out_of_sight).count();
+        if k > 5 && k < 50 {
+            assert_eq!(frame.tracks.len(), 2, "{k}");
+        }
+        if seen == 2 {
+            assert_eq!(out, 0, "{k}");
+        } else if out == 2 {
+            remembered_s += 0.1;
+        }
+    }
+    assert!((2.5..3.5).contains(&remembered_s), "{remembered_s}");
+}

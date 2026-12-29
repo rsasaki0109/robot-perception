@@ -1997,7 +1997,7 @@ impl Cartesian3DTracker {
 
     /// How long (ns, up to `outage_hold_ns`) nothing has been detected at
     /// `now`; 0 while that is no outage.
-    fn outage_ns(&self, now: Timestamp) -> i64 {
+    pub fn outage_ns(&self, now: Timestamp) -> i64 {
         let Some((last, count)) = self.last_detections else {
             return 0;
         };

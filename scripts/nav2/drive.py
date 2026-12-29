@@ -6,7 +6,7 @@ The tracker node, the costmap layer and Nav2 are the real ones. The robot, the
 people and what the detector finds are simulated, in real time:
 
     lidar   3D detections all around with 5 cm of noise
-    camera  the 2D boxes of one camera 0.5 m above the ground that sees 90 degrees ahead
+    camera  the 2D boxes of one camera 0.5 m above the ground that sees 90 degrees ahead (--view)
     none    no layer, for comparison
 
 Both sensors run at 10 Hz, miss every 20th person and arrive 80 ms after their
@@ -39,7 +39,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KINDS = ("crosses", "stands", "comes")
-WIDTH, HEIGHT, FOCAL = 1280, 720, 640.0
+WIDTH, HEIGHT = 1280, 720
 CAMERA_X, CAMERA_Z = 0.2, 0.5
 MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
 BODY = 0.5
@@ -57,21 +57,21 @@ def scenario(kind, rng):
     return x, side * speed * (x / 0.7 + 0.5 + rng.uniform(-0.5, 0.5)), 0.0, -side * speed
 
 
-def image_box(ahead, left, tall, pitch, noise):
+def image_box(ahead, left, tall, pitch, noise, focal):
     """(x0, y0, x1, y1) of somebody `ahead` and `left` of the camera, or None if not in the image.
 
     pitch: how far the camera looks further down than the robot thinks.
     """
     if ahead < 0.3:
         return None
-    edges = [WIDTH / 2 - FOCAL * (left + BODY / 2) / ahead, 0.0, WIDTH / 2 - FOCAL * (left - BODY / 2) / ahead, 0.0]
+    edges = [WIDTH / 2 - focal * (left + BODY / 2) / ahead, 0.0, WIDTH / 2 - focal * (left - BODY / 2) / ahead, 0.0]
     for index, z in ((1, tall), (3, 0.0)):
-        edges[index] = HEIGHT / 2 - FOCAL * math.tan(math.atan2(z - CAMERA_Z, ahead) + pitch)
+        edges[index] = HEIGHT / 2 - focal * math.tan(math.atan2(z - CAMERA_Z, ahead) + pitch)
     error = 0.02 * (edges[3] - edges[1])
     limits = (WIDTH, HEIGHT) * 2
     x0, y0, x1, y1 = (min(max(e + noise.gauss(0, error), 0.0), limit) for e, limit in zip(edges, limits))
     # A detector needs to see a good part of somebody.
-    if x1 - x0 < 0.4 * FOCAL * BODY / ahead or y1 - y0 < 20:
+    if x1 - x0 < 0.4 * focal * BODY / ahead or y1 - y0 < 20:
         return None
     return x0, y0, x1, y1
 
@@ -97,11 +97,15 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--kinds", nargs="+", choices=KINDS, default=KINDS)
     parser.add_argument("--engine", default=str(HERE.parents[1] / "target/release/robot-perception"))
-    parser.add_argument("--json", type=Path, help="also write every run here")
+    parser.add_argument("--json", type=Path, help="also write every run here, with a trace at 10 Hz: "
+                        "robot x, y, heading, speed; person x, y; nearest track x, y, vx, vy")
     parser.add_argument("--log", type=Path, default=Path(os.devnull), help="output of the nodes")
+    parser.add_argument("--view", type=float, default=90.0, help="what the camera sees from left to right, degrees")
     args = parser.parse_args()
+    focal = WIDTH / 2 / math.tan(math.radians(args.view / 2))
 
     import rclpy
+    from derived_object_msgs.msg import ObjectWithCovarianceArray
     from geometry_msgs.msg import PoseStamped, TransformStamped, Twist, TwistStamped
     from nav2_msgs.action import ComputePathToPose, FollowPath
     from nav_msgs.msg import Odometry
@@ -121,7 +125,7 @@ def main():
     detections = node.create_publisher(Detection2DArray if camera else Detection3DArray, "detections", 10)
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
-    world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": []}
+    world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": []}
     waiting = []  # (when to publish, detections)
 
     def command(message):
@@ -130,6 +134,14 @@ def main():
 
     # Newer versions of Nav2 send stamped commands.
     node.create_subscription(Twist if distro in ("humble", "jazzy") else TwistStamped, "cmd_vel", command, 10)
+
+    node.create_subscription(ObjectWithCovarianceArray, "tracks", lambda m: world.update(tracks=m.objects), 2)
+
+    def tracked(person):
+        """x, y, vx, vy of the track nearest to the person, as the robot has it; [] without tracks."""
+        states = [(o.pose.pose.position, o.twist.twist.linear) for o in world["tracks"]]
+        near = min(states, key=lambda t: math.hypot(t[0].x - person[0], t[0].y - person[1]), default=None)
+        return [near[0].x, near[0].y, near[1].x, near[1].y] if near else []
 
     def sense(stamp, person):
         array = (Detection2DArray if camera else Detection3DArray)()
@@ -141,7 +153,7 @@ def main():
                 dx, dy = person[0] - robot["x"], person[1] - robot["y"]
                 c, s = math.cos(robot["a"]), math.sin(robot["a"])
                 box = image_box(c * dx + s * dy - CAMERA_X, c * dy - s * dx, world["tall"],
-                                world["pitch"] + noise.gauss(0, 0.005), noise)
+                                world["pitch"] + noise.gauss(0, 0.005), noise, focal)
                 if box:
                     detection = Detection2D(results=[hypothesis])
                     middle = detection.bbox.center.position
@@ -189,12 +201,13 @@ def main():
         if ticks[0] % 5 == 0:
             waiting.append((now + DELAY, sense(stamp, person)))
             if person:
-                world["trace"].append([round(v, 2) for v in (robot["x"], robot["y"], robot["a"], robot["v"], *person)])
+                world["trace"].append([round(v, 2) for v in (
+                    robot["x"], robot["y"], robot["a"], robot["v"], *person, *tracked(person))])
             if camera:
                 info = CameraInfo(width=WIDTH, height=HEIGHT, distortion_model="plumb_bob", d=[0.0] * 5)
                 info.header.stamp, info.header.frame_id = stamp, "camera_optical"
-                info.k = [FOCAL, 0.0, WIDTH / 2, 0.0, FOCAL, HEIGHT / 2, 0.0, 0.0, 1.0]
-                info.p = [FOCAL, 0.0, WIDTH / 2, 0.0, 0.0, FOCAL, HEIGHT / 2, 0.0, 0.0, 0.0, 1.0, 0.0]
+                info.k = [focal, 0.0, WIDTH / 2, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 1.0]
+                info.p = [focal, 0.0, WIDTH / 2, 0.0, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 0.0, 1.0, 0.0]
                 calibration.publish(info)
         while waiting and waiting[0][0] <= now:
             detections.publish(waiting.pop(0)[1])
@@ -294,7 +307,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     process.kill()
     if args.json:
-        args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "runs": runs}))
+        args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "view": args.view, "runs": runs}))
     print(f"{args.sensor}, {distro}\n{summary(runs)}", flush=True)
     os._exit(0)  # rclpy's threads do not matter any more
 
