@@ -18,6 +18,11 @@ source install/setup.bash
 python3 -m pytest -v -p no:cacheprovider "$packages/robot_perception_examples/test"
 build/robot_perception_nav2/test_tracks_layer
 
+# From images to tracks; its detector needs a network and onnxruntime, which are not here.
+ros2 launch robot_perception_ros camera.launch.py --show-args | tee arguments.txt
+for name in model image camera_info rectified engine_executable; do grep -q "'$name'" arguments.txt; done
+test -x install/robot_perception_ros/lib/robot_perception_ros/detector_node
+
 cat > params.yaml <<'YAML'
 robot_perception_node:
   ros__parameters:

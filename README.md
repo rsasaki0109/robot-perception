@@ -27,7 +27,7 @@ It runs on the CPU, in Rust.
 
 | Sensor | What it finds | Start with |
 | --- | --- | --- |
-| **Cameras**, one or more | People in view, on flat ground: at 5 to 15 m typically 0.2 to 0.7 m off along the view and 0.05 m across, on KITTI | 2D boxes, for example from YOLO, and `camera_info`: [how](docs/camera-only.md) |
+| **Cameras**, one or more | People in view, on flat ground: at 5 to 15 m typically 0.2 to 0.7 m off along the view and 0.05 m across, on KITTI | Images and `camera_info`; a YOLOX detector for the CPU is included, or bring 2D boxes of your own: [how](docs/camera-only.md) |
 | **LiDAR** | People, bicycles and vehicles all around | 3D detections, for example from CenterPoint or PV-RCNN |
 | **Both** | Positions from the LiDAR, the camera helps to tell what is what | [Camera and LiDAR](docs/camera-lidar.md) |
 
@@ -85,7 +85,7 @@ cargo run --release -p robot-perception -- stream --setup cam-demo-out/setup.jso
 
 ### On a ROS 2 robot
 
-The node takes the boxes of a camera (`vision_msgs/Detection2DArray` and `camera_info`) or 3D detections
+It takes the images of a camera, the boxes of your own detector in them (`vision_msgs/Detection2DArray`) or 3D detections
 (`vision_msgs/Detection3DArray`), and TF:
 
 ```sh
@@ -97,9 +97,11 @@ cd ~/ros2_ws
 colcon build --packages-select robot_perception_ros robot_perception_nav2
 source install/setup.bash
 
-# with a camera
-ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only \
-  detections:=/yolo/detections camera_info:=/camera/camera_info engine_executable:=$engine
+# with a camera; it finds the people itself, on the CPU
+pip install onnxruntime   # Ubuntu 24.04: with --break-system-packages, or in a virtual environment
+curl -LO https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
+ros2 launch robot_perception_ros camera.launch.py model:=$PWD/yolox_s.onnx \
+  image:=/camera/image_rect camera_info:=/camera/camera_info engine_executable:=$engine
 
 # or with a LiDAR
 ros2 launch robot_perception_ros tracker.launch.py \

@@ -73,6 +73,34 @@ The detector is not included: any node publishing `Detection3DArray` works
 ## A camera instead of a LiDAR
 
 ```bash
+pip install onnxruntime   # Ubuntu 24.04: with --break-system-packages, or in a virtual environment
+curl -LO https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
+ros2 launch robot_perception_ros camera.launch.py model:=$PWD/yolox_s.onnx \
+    image:=/camera/image_rect camera_info:=/camera/camera_info \
+    engine_executable:=/path/to/robot-perception/target/release/robot-perception
+```
+
+This starts two nodes: `detector_node` finds people in the images, on the CPU, and the tracker node places and follows them. It needs
+the same `camera_info` and TF as below. For raw images, which are not rectified, add `rectified:=false`; for `<image>/compressed`, `compressed:=true`.
+The detector says in its log how long an image takes. If they come faster, it takes the newest and leaves out the others.
+[Which network?](../../docs/camera-only.md#which-detector)
+
+| parameter of `person_detector` | default | |
+| --- | --- | --- |
+| `model` | | YOLOX `.onnx` file |
+| `min_score` | `0.3` | boxes below it are dropped |
+| `threads` | `2` | CPU threads for the network, `0` for all |
+| `classes` | `["person"]` | also `bicycle`, `car`, `motorcycle`, `bus`, `truck`; the tracker needs them in its `class_map` |
+| `compressed` | `false` | take JPEG or PNG from `image/compressed` |
+| `cameras` | `[""]` | names of several cameras, `<name>/image` each; the time for an image counts for every one |
+
+Uncompressed images of 1 MB and more often do not arrive if the camera's driver publishes them as best effort: in a test on one computer, 12 to 15 of 80 came
+through, and all of them with a reliable publisher. The detector subscribes as the driver publishes. So set the driver to reliable, or use
+compressed or smaller images, if `/diagnostics` tells of gaps.
+
+### With your own detector
+
+```bash
 ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only \
     detections:=/yolo/detections camera_info:=/camera/camera_info \
     engine_executable:=/path/to/robot-perception/target/release/robot-perception
@@ -91,7 +119,7 @@ Follows people from their boxes in the image; how, how exactly and what it canno
 List their names in a parameter file (`params_file:=cameras.yaml`):
 
 ```yaml
-robot_perception_node:
+/**:  # for the tracker node and, with camera.launch.py, the detector
   ros__parameters:
     cameras: ["left", "right"]
 ```
@@ -231,7 +259,7 @@ release build of `robot-perception` these tests are skipped; with
 stops the node with the launch file.
 `scripts/soak/soak.py` runs the node for minutes or hours, stops its engine now and then,
 and checks memory, delays and ids (`docs/operations.md`, "Long runs").
-`test_camera.py` does the same with a camera on the robot.
+`test_camera.py` does the same with a camera on the robot, and `test_detector.py` tests the detector node without its network.
 `test_track_receiver.py` tests the example for programs that use the tracks; the C++ example has
 its own tests, which `ros_launch_check.sh` runs.
 `rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`
