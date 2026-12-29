@@ -137,6 +137,7 @@ Sensors get covered, detectors stall, localization jumps. Every scan comes with 
 | The localization jumps | Moves the picture along: 97 to 100 % keep their id |
 | Poses arrive late | Measures the delay, and corrects it if you like |
 | Your error model is wrong | Says which value fits |
+| A camera is not where you think, after a bump | Says by how much, from the people it sees |
 | The engine or the node crashes, or cannot keep up | Starts again, or skips scans instead of falling behind |
 
 The numbers were measured by [breaking LiDAR recordings on purpose](docs/operations.md#does-it-notice-real-faults).

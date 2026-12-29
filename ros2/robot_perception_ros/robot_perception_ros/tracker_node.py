@@ -175,6 +175,7 @@ class TrackerNode(Node):
         # Humble's rclpy cannot tell when an array was received.
         self.array_type, self.read_array = ((Detection2DArray, camera.read) if self.camera_only
                                             else (Detection3DArray, detections.read))
+        self.camera_names = {source.sensor_id: source.name for source in self.sources}
         for source in self.sources:
             self.subscribe(source)
 
@@ -477,7 +478,7 @@ class TrackerNode(Node):
         else:
             self.engine_failures = 0
             if frame["health"] is not None:
-                self.health.add(frame["health"])
+                self.health.add(convert.with_camera_names(frame["health"], self.camera_names))
             if frame["pose_jump_shift"] is not None:
                 self.jump_pub.publish(self.transform_message(frame, frame["pose_jump_shift"]))
             if self.correction_pub is not None:

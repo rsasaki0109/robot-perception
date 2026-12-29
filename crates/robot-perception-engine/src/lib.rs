@@ -25,6 +25,7 @@
 #![warn(missing_docs)]
 
 pub mod camera;
+mod camera_angle;
 pub mod diagnostics;
 mod duplicates;
 pub mod engine;
@@ -57,6 +58,7 @@ pub use camera::{
     associate_camera, CameraAssociationConfig, CameraDetectionMatch, ClassEvidence,
     ClassEvidenceConfig,
 };
+pub use camera_angle::CameraAngle;
 pub use diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
 };

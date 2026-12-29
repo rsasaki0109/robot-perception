@@ -468,6 +468,28 @@ class Backlog:
         return problems, values
 
 
+def with_camera_names(health, names):
+    """The health of one camera's image with `camera_angles`, {key: text} for
+    the diagnostics. names: {sensor id of the engine: name of the camera}."""
+    def name(sensor):
+        return names.get(sensor) or "camera"
+
+    angles = {}
+    pitch = health.get("camera_pitch")
+    if pitch:
+        angles[f"camera_pitch {name(pitch['sensor_id'])}"] = (
+            f"{abs(pitch['error_rad']):.3f} rad further {'down' if pitch['error_rad'] > 0 else 'up'} than TF says "
+            f"(+- {pitch['std_rad']:.3f}, {pitch['people']} people)")
+    for yaw in health.get("camera_yaw") or []:
+        # The same for both cameras: say it once.
+        if yaw["sensor_id"] < yaw["other_sensor_id"]:
+            angles[f"camera_yaw {name(yaw['sensor_id'])} / {name(yaw['other_sensor_id'])}"] = (
+                f"{abs(yaw['error_rad']):.3f} rad: the first looks further {'right' if yaw['error_rad'] > 0 else 'left'} "
+                f"or the second further {'left' if yaw['error_rad'] > 0 else 'right'} than TF says "
+                f"(+- {yaw['std_rad']:.3f}, {yaw['people']} people)")
+    return {**health, "camera_angles": angles} if angles else health
+
+
 def merge_health(before, after):
     """The later health with the worst status, all faults and the summed
     events of both."""
@@ -481,6 +503,9 @@ def merge_health(before, after):
                 "pose_delay_corrected_ms", "understated_position_std", "overstated_position_std"):
         if after.get(key) is None and before.get(key) is not None:
             after = {**after, key: before[key]}
+    angles = {**(before.get("camera_angles") or {}), **(after.get("camera_angles") or {})}
+    if angles:  # each image has those of its own camera
+        after = {**after, "camera_angles": angles}
     return {**after, "status": max(before, after, key=level).get("status"),
             "faults": list(dict.fromkeys([*before.get("faults", []), *after.get("faults", [])])),
             "events": events}
@@ -519,6 +544,7 @@ def diagnostic_status(health, problems=()):
         for item in health.get("overstated_position_std") or []:
             values.append((f"position_std class {item.get('class_label')}",
                            f"{item['suggested_std_m']:.2f} m is enough ({item['claimed_std_m']:.2f} m given)"))
+        values.extend(sorted((health.get("camera_angles") or {}).items()))
         for item in health.get("detection_gaps") or []:
             reach = f"above {item['from_m']:.0f}" if item.get("to_m") is None else f"{item['from_m']:.0f}-{item['to_m']:.0f}"
             values.append((f"detection_gaps class {item.get('class_label')} {reach} m", f"{item['gaps_per_minute']:.1f} per minute"))

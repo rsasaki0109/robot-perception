@@ -20,6 +20,7 @@ to trust them, and hands them to Nav2.
   delays of the ego pose, heading errors, and position errors configured too small or too large.
 - People whom the sensor cannot see, behind a cover or outside a camera's image, stay in the output (`out_of_sight`)
   and in Nav2's costmap for up to 3 s.
+- `camera_pitch` and `camera_yaw`: a camera that looks elsewhere than the setup says, found from the people it sees.
 - `detection_gaps`: how often the detector loses objects, by class and distance.
 - Ids survive outages of the sensor, a covered side of the LiDAR and jumps of the localization.
 - Covariance, 95 % ellipse and `id_change_probability` of every track; calibration against labelled data.
