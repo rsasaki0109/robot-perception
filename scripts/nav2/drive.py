@@ -16,6 +16,11 @@ border of the image, and the people are 1.7 +- 0.1 m tall. The camera is not
 quite where the robot thinks: its pitch is wrong by 0.01 rad (standard deviation, new for
 every run) and shakes by 0.005 rad.
 
+With --detector the camera's boxes are as late, as few and as bad as those of person_detector on
+a CPU: one image after the other, the newest first, each camera in turn, 37 ms (yolox_tiny) or 109 ms
+(yolox_s) for each; 4 % of the height as noise; people missed for several images in a row, and more often
+when they are small in the network's input (see MISSES).
+
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
 does by default, the path is planned again every second.
@@ -44,6 +49,13 @@ WIDTH, HEIGHT = 1280, 720
 CAMERA_X, CAMERA_Z = 0.2, 0.5
 MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
 BODY = 0.5
+# Seconds per image with 2 threads of a 2.1 GHz Xeon, and width of the network's input.
+DETECTORS = {"yolox_tiny": (0.037, 416), "yolox_s": (0.109, 640)}
+ARRIVES = 0.03  # until an image has reached the detector
+# How often somebody is missed who was found in the image 0.1 s before, and who was missed there, by
+# the height in the network's input. Measured with both networks on KITTI (3 x 15 s), people
+# whom nothing hides. Nobody was found below 16 pixels.
+MISSES = ((24, 0.12, 0.83), (32, 0.08, 0.75), (48, 0.045, 0.67), (64, 0.04, 0.73), (math.inf, 0.01, 0.85))
 
 
 def scenario(kind, rng):
@@ -58,23 +70,68 @@ def scenario(kind, rng):
     return x, side * speed * (x / 0.7 + 0.5 + rng.uniform(-0.5, 0.5)), 0.0, -side * speed
 
 
-def image_box(ahead, left, tall, pitch, noise, focal):
+def image_box(ahead, left, tall, pitch, noise, focal, rough=0.02):
     """(x0, y0, x1, y1) of somebody `ahead` and `left` of the camera, or None if not in the image.
 
     pitch: how far the camera looks further down than the robot thinks.
+    rough: noise of each edge, as a part of the height.
     """
     if ahead < 0.3:
         return None
     edges = [WIDTH / 2 - focal * (left + BODY / 2) / ahead, 0.0, WIDTH / 2 - focal * (left - BODY / 2) / ahead, 0.0]
     for index, z in ((1, tall), (3, 0.0)):
         edges[index] = HEIGHT / 2 - focal * math.tan(math.atan2(z - CAMERA_Z, ahead) + pitch)
-    error = 0.02 * (edges[3] - edges[1])
+    error = rough * (edges[3] - edges[1])
     limits = (WIDTH, HEIGHT) * 2
     x0, y0, x1, y1 = (min(max(e + noise.gauss(0, error), 0.0), limit) for e, limit in zip(edges, limits))
     # A detector needs to see a good part of somebody.
     if x1 - x0 < 0.4 * focal * BODY / ahead or y1 - y0 < 20:
         return None
     return x0, y0, x1, y1
+
+
+class Misses:
+    """Whether a detector finds somebody, image by image (0.1 s apart)."""
+
+    def __init__(self):
+        self.missed = None
+
+    def found(self, pixels, noise):
+        """pixels: height in the network's input."""
+        if pixels < 16:
+            self.missed = True
+            return False
+        _, after_hit, after_miss = next(row for row in MISSES if pixels < row[0])
+        if self.missed is None:  # comes into the image
+            after_hit = after_miss = after_hit / (1 + after_hit - after_miss)
+        self.missed = noise.random() < (after_miss if self.missed else after_hit)
+        return not self.missed
+
+
+class Detector:
+    """When results come out of a detector that looks at one image after the other."""
+
+    def __init__(self, seconds, names):
+        self.seconds, self.free_at = seconds, 0.0
+        self.waiting = {}  # camera -> (arrival, result), the newest only
+        self.turn = dict.fromkeys(names, 0.0)  # when each camera was looked at last
+
+    def add(self, name, arrival, result):
+        self.waiting.setdefault(name, []).append((arrival, result))
+
+    def results(self, now):
+        """[(when it is ready, camera, result)] of the image it starts with now, if any."""
+        if now < self.free_at:
+            return []
+        for name, images in self.waiting.items():
+            there = [image for image in images if image[0] <= now]
+            self.waiting[name] = there[-1:] + images[len(there):]
+        ready = [name for name, images in self.waiting.items() if images and images[0][0] <= now]
+        if not ready:
+            return []
+        name = min(ready, key=self.turn.get)
+        self.turn[name], self.free_at = now, now + self.seconds
+        return [(self.free_at, name, self.waiting[name].pop(0)[1])]
 
 
 def summary(runs):
@@ -104,7 +161,10 @@ def main():
     parser.add_argument("--view", type=float, default=90.0, help="what the camera sees from left to right, degrees")
     parser.add_argument("--yaws", type=float, nargs="+", default=[0.0],
                         help="where each camera looks, degrees to the left; 0 70 -70: one ahead and one on each side")
+    parser.add_argument("--detector", choices=DETECTORS, help="the camera's boxes as from this network on a CPU")
     args = parser.parse_args()
+    if args.detector and args.sensor != "camera":
+        parser.error("--detector needs --sensor camera")
     focal = WIDTH / 2 / math.tan(math.radians(args.view / 2))
 
     import rclpy
@@ -133,7 +193,9 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": []}
-    waiting = []  # (when to publish, detections)
+    waiting = []  # (when to publish, camera, detections)
+    detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
+    misses = {}
 
     def command(message):
         twist = getattr(message, "twist", message)
@@ -156,7 +218,7 @@ def main():
     def sense(stamp, person, name, yaw):
         array = (Detection2DArray if camera else Detection3DArray)()
         array.header.stamp, array.header.frame_id = stamp, optical(name) if camera else "odom"
-        if person and noise.random() >= MISSED:
+        if person and (detector or noise.random() >= MISSED):
             hypothesis = ObjectHypothesisWithPose()
             hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
             if camera:
@@ -165,7 +227,12 @@ def main():
                 ahead, left = c * dx + s * dy - CAMERA_X, c * dy - s * dx
                 c, s = math.cos(yaw), math.sin(yaw)
                 box = image_box(c * ahead + s * left, c * left - s * ahead, world["tall"],
-                                world["pitch"] + noise.gauss(0, 0.005), noise, focal)
+                                world["pitch"] + noise.gauss(0, 0.005), noise, focal,
+                                0.04 if detector else 0.02)
+                if detector and box:
+                    pixels = (box[3] - box[1]) * DETECTORS[args.detector][1] / WIDTH
+                    if not misses.setdefault(name, Misses()).found(pixels, noise):
+                        box = None
                 if box:
                     detection = Detection2D(results=[hypothesis])
                     middle = detection.bbox.center.position
@@ -214,7 +281,12 @@ def main():
             if distance < world["closest"]:
                 world.update(closest=distance, speed=robot["v"])
         if ticks[0] % 5 == 0:
-            waiting.extend((now + DELAY, name, sense(stamp, person, name, yaw)) for name, yaw in sensors)
+            for name, yaw in sensors:
+                array = sense(stamp, person, name, yaw)
+                if detector:
+                    detector.add(name, now + ARRIVES, array)
+                else:
+                    waiting.append((now + DELAY, name, array))
             if person:
                 world["trace"].append([round(v, 2) for v in (
                     robot["x"], robot["y"], robot["a"], robot["v"], *person, *tracked(person))])
@@ -224,6 +296,8 @@ def main():
                 info.k = [focal, 0.0, WIDTH / 2, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 1.0]
                 info.p = [focal, 0.0, WIDTH / 2, 0.0, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 0.0, 1.0, 0.0]
                 calibration[name].publish(info)
+        if detector:
+            waiting.extend(detector.results(now))
         while waiting and waiting[0][0] <= now:
             _, name, array = waiting.pop(0)
             detections[name].publish(array)
@@ -297,6 +371,7 @@ def main():
             for number in range(args.runs):
                 kind = args.kinds[number % len(args.kinds)]
                 x, y, vx, vy = scenario(kind, rng)
+                misses.clear()
                 world.update(tall=rng.gauss(1.7, 0.1), pitch=rng.gauss(0, 0.01), closest=math.inf, trace=[])
                 x0, y0, c, s = robot["x"], robot["y"], math.cos(robot["a"]), math.sin(robot["a"])
                 goal = PoseStamped()
@@ -324,8 +399,9 @@ def main():
                 except subprocess.TimeoutExpired:
                     process.kill()
     if args.json:
-        args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "view": args.view, "runs": runs}))
-    print(f"{args.sensor}, {distro}\n{summary(runs)}", flush=True)
+        args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "view": args.view,
+                                         "detector": args.detector, "runs": runs}))
+    print(f"{args.sensor}{f' with {args.detector}' if args.detector else ''}, {distro}\n{summary(runs)}", flush=True)
     os._exit(0)  # rclpy's threads do not matter any more
 
 

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, image_box, scenario, summary  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, image_box, scenario, summary  # noqa: E402
 
 
 class Still:
@@ -35,6 +35,30 @@ class SimulationTest(unittest.TestCase):
             meets = -y / vy
             self.assertEqual(vx, 0.0)
             self.assertLessEqual(abs(meets - x / 0.7 - 0.5), 0.5 + 1e-9)
+
+    def test_a_slow_detector_takes_the_newest_image_and_each_camera_in_turn(self):
+        detector, looked = Detector(0.11, ["left", "right"]), []
+        for tick in range(100):
+            now = tick * 0.02
+            if tick % 5 == 0:
+                for name in ("left", "right"):
+                    detector.add(name, now + 0.03, now)
+            looked += [(ready, name, taken) for ready, name, taken in detector.results(now + 1e-9)]
+        self.assertEqual([name for _, name, _ in looked[:4]], ["left", "right", "left", "right"])
+        self.assertAlmostEqual(looked[0][0], 0.04 + 0.11, places=6)
+        ages = [ready - taken for ready, _, taken in looked]
+        self.assertTrue(0.14 - 1e-6 <= min(ages) and max(ages) <= 0.03 + 0.1 + 0.02 + 0.11 + 1e-6, ages)
+        for one in ("left", "right"):
+            taken = [t for _, name, t in looked if name == one]
+            self.assertEqual(taken, sorted(set(taken)))
+
+    def test_people_are_missed_for_several_images(self):
+        misses, noise = Misses(), random.Random(1)
+        seen = [misses.found(70, noise) for _ in range(20000)]
+        self.assertAlmostEqual(seen.count(False) / len(seen), 0.01 / (0.01 + 0.15), delta=0.02)
+        after = [b for a, b in zip(seen, seen[1:]) if not a]
+        self.assertAlmostEqual(after.count(False) / len(after), 0.85, delta=0.03)
+        self.assertFalse(any(misses.found(15, noise) for _ in range(20)))
 
     def test_summary(self):
         run = {"kind": "stands", "closest_m": 0.4, "speed": 0.0, "seconds": 12.2, "arrived": True}
