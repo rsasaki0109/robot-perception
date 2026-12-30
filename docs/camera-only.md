@@ -240,9 +240,24 @@ on the angle, up to 0.35 rad. This was only tested in simulation, 20 s with 12 o
 | right, with 24 or 40 people | in none of 32 | none of 32 |
 
 - The angle was right within 0.005 rad. In 96 more runs of right cameras whose images overlap by 4 degrees or not at all, there was no fault either.
+- **While the robot turns**, a time stamp that is off in one camera looks like an angle: 0.05 s at 1 rad/s are 0.05 rad. But it changes sides when the robot turns the other way.
+  So images taken at more than 0.2 rad/s count only if turning left and turning right give the same angle. A robot that only ever turns one way gets no answer until it stands or drives straight.
 - It needs people who walk differently. While all walk side by side, somebody and their neighbour look like one person, and nothing is reported.
 - A camera turned so far outwards that the images no longer overlap is not found.
 - A wrong height gives wrong positions, and so a wrong `camera_yaw`, too. Correct the height first.
+
+**While driving** (simulation again, 24 people in 22 x 22 m, 20 s, two cameras whose images overlap by 27 degrees, 12 runs each):
+
+| The robot, with a right setup | Runs with a fault |
+| --- | --- |
+| drives, weaves with up to 1 rad/s or spins; also with poses 0.1 s late, or time stamps of one camera 0.02 to 0.1 s late | `camera_yaw` in none of 216 (29 before turning was treated apart); `camera_pitch` and `camera_height` as below |
+| nods by 0.02 rad when it brakes and speeds up at 1 m/s² | none of 12 |
+| nods by 0.04 rad | `camera_pitch` in 5 of 12, `camera_height` in 1, for 1 % of the time |
+| shakes by 0.03 rad | `camera_pitch` and `camera_height` in 1 of 12, for less than 1 % of the time |
+
+A fault that comes and goes while the robot brakes is thus no wrong setup. With 0.05 rad added to the pitch or 0.5 m to the height, the fault came in all 120 runs, whether the robot stood, drove or turned. Turned by 0.05 or
+0.2 rad against the other camera, it came in 12 and 15 of 24 runs while the robot stood and drove straight, as few people were in both images, in 20 and 24 of 24 while it weaved with 0.5 and 1 rad/s, and
+never while it only spun.
 
 **Far off, nobody gets a position:** with `base_link` above the ground and no `ground_z`, a height typed wrongly, or the camera's body frame
 where its optical one belongs, there may be boxes and yet no tracks. `camera_no_position` says so when more than half of the people within 15 m,
