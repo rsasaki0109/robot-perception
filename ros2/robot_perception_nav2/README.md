@@ -48,7 +48,7 @@ the global one a person who passes makes the planner change the way.
 | `enabled` | `true` | |
 
 If the robot does not move, look for "no tracks yet" or "the newest tracks are X s old" in Nav2's log. An
-empty array of tracks is fine; no array means that the tracker or the detector is down.
+empty array of tracks is fine (also from a covered camera, unless the detector has [`stop_when_blind`](../../docs/camera-only.md#stop-while-a-camera-cannot-see)); no array means that the tracker or the detector is down.
 
 ### With a slow detector
 

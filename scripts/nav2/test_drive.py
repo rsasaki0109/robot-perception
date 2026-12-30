@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, image_box, scenario, summary  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, image_box, scenario, stop, summary  # noqa: E402
 
 
 class Still:
@@ -27,6 +27,13 @@ class SimulationTest(unittest.TestCase):
         self.assertEqual((near[1], near[3]), (0.0, HEIGHT))
         self.assertIsNone(image_box(-2.0, 0.0, 1.7, 0.0, Still(), 640.0))
         self.assertIsNone(image_box(3.0, 3.5, 1.7, 0.0, Still(), 640.0))
+
+    def test_when_the_robot_stood_and_drove_on(self):
+        speed = lambda t: 0.8 if t < 5 or t > 11 else 0.0  # noqa: E731
+        motion = [(k / 50, 0.8 * min(k / 50, 5.0), speed(k / 50)) for k in range(700)]
+        self.assertEqual(stop({"covered": (2.0, 10.0), "motion": motion}), (3.0, 2.4, 5.0, 1.0))
+        motion = [(k / 50, 0.8 * k / 50, 0.8) for k in range(700)]
+        self.assertEqual(stop({"covered": (2.0, 10.0), "motion": motion}), (None, None, 0.0, None))
 
     def test_who_crosses_meets_the_path_of_the_robot(self):
         rng = random.Random(1)

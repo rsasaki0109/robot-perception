@@ -183,6 +183,48 @@ def test_needs_a_model_and_known_classes(ros):
         DetectorNode(parameter_overrides=[Parameter("classes", value=["unicorn"])])
 
 
+def test_stops_the_detections_while_a_camera_is_blind(ros):
+    """Those of the other camera, too: without tracks the robot stops."""
+    with pytest.raises(ValueError, match="check_images"):
+        DetectorNode(list, parameter_overrides=[Parameter("stop_when_blind", value=True), Parameter("check_images", value=False)])
+    node = DetectorNode(lambda pixels: [], parameter_overrides=[
+        Parameter("cameras", value=["left", "right"]), Parameter("stop_when_blind", value=True)])
+    node.times = None  # nothing to measure with this clock
+    clock = [100.0]
+
+    class Out:
+        def __init__(self):
+            self.count = 0
+
+        def publish(self, _):
+            self.count += 1
+
+    outs = Out(), Out()
+
+    def show(right, seconds):
+        """How many detections came of each camera."""
+        before = [out.count for out in outs]
+        for k in range(round(10 * seconds)):
+            clock[0] += 0.1
+            for view, out, make in zip(node.views, outs, (scene, right)):
+                if make:
+                    node.look(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out)
+        return [out.count - n for out, n in zip(outs, before)]
+
+    from unittest import mock
+    try:
+        with mock.patch("robot_perception_ros.detector_node.time.monotonic", lambda: clock[0]):
+            assert show(None, 1) == [0, 0], "the other camera has not started"
+            assert min(show(scene, 4)) >= 39
+            covered = show(taped, 10)
+            assert 25 <= covered[0] <= 32 and 25 <= covered[1] <= 32, "goes on for 3 s"
+            assert show(taped, 2) == [0, 0]
+            assert min(show(scene, 2)) >= 12, "goes on by itself"
+            assert show(None, 5)[0] <= 21, "no images for 2 s"
+    finally:
+        node.destroy_node()
+
+
 def test_two_cameras_and_a_detector_that_is_too_slow(ros):
     """Images of 50 a second to a detector for 10: it takes the newest, and both cameras get their turn."""
     def slow(pixels):
