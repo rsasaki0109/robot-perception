@@ -80,6 +80,11 @@ impl TimeOffset {
     /// Pairs agree if they are this close to each other (rad). People walk on
     /// during the offset, so they agree less than without one.
     const AGREE: f64 = 0.015;
+    /// ... and at least this close in the end (rad).
+    const MIN_REACH: f64 = 0.006;
+    const ROUNDS: usize = 5;
+    /// Part of the offset that adds to its standard deviation.
+    const PART: f64 = 0.1;
     const MIN_COUNT: f64 = 5.0;
     const MIN_PEOPLE: usize = 8;
     /// More must agree on an angle than on any other, by so many times the
@@ -129,12 +134,10 @@ impl TimeOffset {
             .collect();
         pairs.sort_by_key(|(_, p)| std::cmp::Reverse(p.last_ns));
         pairs.truncate(Self::MAX_PAIRS);
-        // Smaller offsets first: of several that explain it, the smallest.
         let mut best: Option<Agreement> = None;
-        for k in 0..=2 * Self::STEPS {
-            let steps = if k % 2 == 0 { k / 2 } else { -(k + 1) / 2 };
+        for steps in -Self::STEPS..=Self::STEPS {
             let found = Self::agreement(&pairs, f64::from(steps) * Self::STEP);
-            if found.people > best.as_ref().map_or(0, |b| b.people) {
+            if found.score > best.as_ref().map_or(0.0, |b| b.score) {
                 best = Some(found);
             }
         }
@@ -144,46 +147,57 @@ impl TimeOffset {
         if best.people < Self::MIN_PEOPLE || !clear {
             return None;
         }
-        // The line through those pairs: angle over turn rate.
-        let points: Vec<(f64, f64)> = best
-            .pairs
-            .iter()
-            .map(|&i| {
-                (
-                    pairs[i].1.rate / pairs[i].1.count,
-                    pairs[i].1.without(0.0).0,
-                )
-            })
-            .collect();
-        let n = points.len() as f64;
-        let rate = points.iter().map(|p| p.0).sum::<f64>() / n;
-        let turn = points.iter().map(|p| p.1).sum::<f64>() / n;
-        let squares = points.iter().map(|p| (p.0 - rate).powi(2)).sum::<f64>();
-        let rate_std = (squares / n).sqrt();
-        if rate_std < Self::MIN_RATE_STD {
-            return None;
+        let pairs: Vec<&Pair> = best.pairs.iter().map(|&i| pairs[i].1).collect();
+        Self::fit(&pairs, best.offset, best.turn).map(|(offset, std)| (offset, std, best.people))
+    }
+
+    /// (offset, its standard deviation): the line through everything these
+    /// pairs were seen at, angle over turn rate. Starts from about that line.
+    fn fit(pairs: &[&Pair], mut offset: f64, mut turn: f64) -> Option<(f64, f64)> {
+        let mut std = 0.0;
+        for _ in 0..Self::ROUNDS {
+            // Pairs far from the line are other people who only look like one.
+            let off = |p: &Pair| p.without(offset).0 - turn;
+            let mut away: Vec<f64> = pairs.iter().map(|p| off(p).abs()).collect();
+            away.sort_by(f64::total_cmp);
+            let reach = (6.0 * away[away.len() / 2]).clamp(Self::MIN_REACH, Self::AGREE);
+            let weight = |p: &Pair| (1.0 - (off(p) / reach).powi(2)).max(0.0).powi(2);
+            let sum = |of: fn(&Pair) -> f64| pairs.iter().map(|p| weight(p) * of(p)).sum::<f64>();
+            let n = sum(|p| p.count);
+            if n <= 0.0 {
+                return None;
+            }
+            let (rate, mean) = (sum(|p| p.rate) / n, sum(|p| p.turn) / n);
+            let squares = sum(|p| p.rate_rate) - n * rate * rate;
+            if squares < n * Self::MIN_RATE_STD.powi(2) {
+                return None;
+            }
+            let slope = (sum(|p| p.turn_rate) - n * rate * mean) / squares;
+            // What the images of one pair have in common does not average
+            // out: so the spread of what every pair says of the slope counts.
+            let level = mean - slope * rate;
+            let pull = |p: &Pair| {
+                let with_rate = p.turn_rate - level * p.rate - slope * p.rate_rate;
+                let alone = p.turn - level * p.count - slope * p.rate;
+                weight(p) * (with_rate - rate * alone)
+            };
+            std = pairs.iter().map(|p| pull(p).powi(2)).sum::<f64>().sqrt() / squares;
+            (offset, turn) = (slope, level);
         }
-        let offset = points
-            .iter()
-            .map(|p| (p.0 - rate) * (p.1 - turn))
-            .sum::<f64>()
-            / squares;
-        let rest = points
-            .iter()
-            .map(|p| (p.1 - turn - offset * (p.0 - rate)).powi(2))
-            .sum::<f64>();
-        let std = (rest / n).sqrt() / ((best.people as f64).sqrt() * rate_std);
-        Some((offset, std, best.people))
+        // Measured on real images: twice that, and a part of the offset, as
+        // people walk on during it and are put to a wrong place.
+        Some((offset, (2.0 * std).hypot(Self::PART * offset)))
     }
 
     /// The angle on which most people agree with this offset.
     fn agreement(pairs: &[(&(u64, u64), &Pair)], offset: f64) -> Agreement {
-        let mut turns: Vec<(f64, usize)> = pairs
+        let mut turns: Vec<(f64, usize, f64)> = pairs
             .iter()
             .enumerate()
             .filter_map(|(i, (_, pair))| {
                 let (mean, spread) = pair.without(offset);
-                (spread < Self::MAX_SPREAD && mean.abs() < Self::MAX_TURN).then_some((mean, i))
+                (spread < Self::MAX_SPREAD && mean.abs() < Self::MAX_TURN)
+                    .then_some((mean, i, spread))
             })
             .collect();
         turns.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -195,10 +209,10 @@ impl TimeOffset {
         // How many different people: see `Turns` in `camera_angle`.
         let counted: Vec<(usize, f64)> = turns
             .iter()
-            .map(|&(turn, _)| {
+            .map(|&(turn, ..)| {
                 let near = around(turn);
-                let first: BTreeSet<u64> = near.iter().map(|&(_, i)| pairs[i].0 .0).collect();
-                let second: BTreeSet<u64> = near.iter().map(|&(_, i)| pairs[i].0 .1).collect();
+                let first: BTreeSet<u64> = near.iter().map(|&(_, i, _)| pairs[i].0 .0).collect();
+                let second: BTreeSet<u64> = near.iter().map(|&(_, i, _)| pairs[i].0 .1).collect();
                 (first.len().min(second.len()), turn)
             })
             .collect();
@@ -207,7 +221,16 @@ impl TimeOffset {
             .copied()
             .max_by_key(|(people, _)| *people)
             .unwrap_or((0, 0.0));
+        // Many pairs that hardly change: both speak for an offset.
+        let most = Self::AGREE.powi(2) + Self::MAX_SPREAD.powi(2);
+        let score = around(peak)
+            .iter()
+            .map(|(turn, _, spread)| 1.0 - ((turn - peak).powi(2) + spread.powi(2)) / most)
+            .sum();
         Agreement {
+            score,
+            offset,
+            turn: peak,
             people,
             others: counted
                 .iter()
@@ -215,12 +238,15 @@ impl TimeOffset {
                 .map(|(people, _)| *people)
                 .max()
                 .unwrap_or(0),
-            pairs: around(peak).iter().map(|&(_, i)| i).collect(),
+            pairs: around(peak).iter().map(|&(_, i, _)| i).collect(),
         }
     }
 }
 
 struct Agreement {
+    score: f64,
+    offset: f64,
+    turn: f64,
     people: usize,
     /// How many agree on the next best angle.
     others: usize,

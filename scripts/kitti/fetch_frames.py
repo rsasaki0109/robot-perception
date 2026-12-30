@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Extracts a few frames of one KITTI tracking sequence from the official ZIP
 archives over HTTP range requests, without downloading the whole archive
-(image_2 is ~16 GB, velodyne ~37 GB).
+(image_2 and image_3, the right camera, are ~16 GB each, velodyne ~37 GB).
 
 usage: fetch_frames.py --kitti-root <dir> --sequence 0019 --first 160 --last 280 [--parts image_2 velodyne]
 
@@ -20,8 +20,8 @@ import zipfile
 from pathlib import Path
 
 BASE = "https://s3.eu-central-1.amazonaws.com/avg-kitti"
-MEMBER_DIR = {"image_2": "image_02", "velodyne": "velodyne"}
-SUFFIX = {"image_2": ".png", "velodyne": ".bin"}
+MEMBER_DIR = {"image_2": "image_02", "image_3": "image_03", "velodyne": "velodyne"}
+SUFFIX = {"image_2": ".png", "image_3": ".png", "velodyne": ".bin"}
 
 
 class HttpRangeFile(io.RawIOBase):
