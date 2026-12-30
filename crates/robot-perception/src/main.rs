@@ -277,6 +277,10 @@ struct TrackerArgs {
     /// turned against the setup by more than this (rad); 0 disables. Default 0.02.
     #[arg(long)]
     health_max_camera_angle_rad: Option<f64>,
+    /// `camera_only`: report `camera_height` when a camera is higher or lower
+    /// than the setup says by more than this (m); 0 disables. Default 0.2.
+    #[arg(long)]
+    health_max_camera_height_error_m: Option<f64>,
     /// Health: `unmatched_detections` when more than this share of the
     /// detections (0-1, over 5 scans, and 2 detections more) belongs to no
     /// established track for 7 scans in a row; 1 disables. Default 0.15.
@@ -370,6 +374,7 @@ impl TrackerArgs {
             health_max_refused_share: self.health_max_refused_share,
             health_max_position_std_ratio: self.health_max_position_std_ratio,
             health_max_camera_angle_rad: self.health_max_camera_angle_rad,
+            health_max_camera_height_error_m: self.health_max_camera_height_error_m,
             health_max_unmatched_share: self.health_max_unmatched_share,
             health_max_nis: self.health_max_nis,
             adaptive_noise: self.adaptive_noise,

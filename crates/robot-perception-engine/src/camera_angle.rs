@@ -17,6 +17,8 @@ use nalgebra::{Vector2, Vector3};
 use robot_perception_core::SensorId;
 use serde::{Deserialize, Serialize};
 
+use crate::camera_height::BoxSlopes;
+
 /// An angle by which a camera seems to be turned against the setup.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CameraAngle {
@@ -50,6 +52,8 @@ pub(crate) struct BoxAngles {
     pub pitch: Option<(f64, f64)>,
     /// How much a difference in height, relative to the mean, changes it.
     pub height_share: f64,
+    /// The same for the height of the camera, `None` as for `pitch`.
+    pub slopes: Option<BoxSlopes>,
     /// Neither side of the box is at the border of the image.
     pub whole_width: bool,
 }

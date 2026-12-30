@@ -358,6 +358,16 @@ def test_cameras_that_look_elsewhere_are_named():
     assert "camera_yaw right / left" not in values
 
 
+def test_the_height_of_a_camera_is_compared_with_tf():
+    summary = convert.HealthSummary()
+    summary.add(convert.with_camera_names({"status": "degraded", "faults": ["camera_height"], "camera_height": {
+        "sensor_id": 2, "height_m": 0.93, "std_m": 0.05, "setup_m": 0.6, "people": 21}}, {2: "left"}))
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "camera_height"
+    assert dict(values)["camera_height left"] == (
+        "0.93 m above the ground (+- 0.05, 21 people), TF and ground_z say 0.60 m")
+
+
 def test_people_without_a_position_say_what_to_check():
     summary = convert.HealthSummary()
     summary.add(convert.with_camera_names({"status": "degraded", "faults": ["camera_no_position"], "unplaced_people": {

@@ -36,6 +36,7 @@ use crate::camera::{
     ClassEvidence, ClassEvidenceConfig,
 };
 use crate::camera_angle::{BoxAngles, CameraAngles, SeenPerson};
+use crate::camera_height::CameraHeights;
 use crate::camera_place::UnplacedPeople;
 use crate::diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
@@ -574,6 +575,7 @@ pub struct CameraAssistedLidarEngine {
     /// `camera_only`: how many people who are near got a position in it.
     near_people: Option<UnplacedPeople>,
     camera_angles: CameraAngles,
+    camera_heights: CameraHeights,
     /// The camera `health` belongs to; the monitors of the others are in `views`.
     camera: Option<SensorId>,
     counters: EngineCounters,
@@ -631,6 +633,7 @@ impl CameraAssistedLidarEngine {
             box_angles: Vec::new(),
             near_people: None,
             camera_angles: CameraAngles::default(),
+            camera_heights: CameraHeights::default(),
             camera: None,
             counters: EngineCounters::default(),
             log: DiagnosticLog::default(),
@@ -736,6 +739,7 @@ impl CameraAssistedLidarEngine {
         self.health.note_reset();
         self.views.clear();
         self.camera_angles = CameraAngles::default();
+        self.camera_heights = CameraHeights::default();
         self.counters.timeline_resets += 1;
         self.log.push(DiagnosticEvent {
             arrival_time,
@@ -1425,6 +1429,8 @@ impl CameraAssistedLidarEngine {
             .collect();
         let associations = self.class_associations(&core_batch, &snapshots, &report, &strong);
         let box_angles = std::mem::take(&mut self.box_angles);
+        let near_people = self.near_people.take();
+        let mut camera_height = None;
         let (camera_pitch, camera_yaw) = match self.camera {
             // One for each detection, unless invalid ones were left out.
             Some(sensor) if box_angles.len() == core_batch.observations.len() => {
@@ -1443,12 +1449,24 @@ impl CameraAssistedLidarEngine {
                         })
                     })
                     .collect();
+                let height_std = lift.person_height_std / lift.person_height;
+                camera_height = near_people.and_then(|near| {
+                    self.camera_heights.update(
+                        sensor,
+                        batch.event_time.as_nanos(),
+                        near.camera_height_m,
+                        people
+                            .iter()
+                            .filter_map(|p| Some((p.track_id, p.angles.slopes?))),
+                        (lift.person_height, height_std),
+                    )
+                });
                 self.camera_angles.update(
                     sensor,
                     batch.event_time.as_nanos(),
                     lidar_pose.translation(),
                     &people,
-                    lift.person_height_std / lift.person_height,
+                    height_std,
                 )
             }
             _ => (None, Vec::new()),
@@ -1456,7 +1474,8 @@ impl CameraAssistedLidarEngine {
         let health = self.health.frame(ScanFacts {
             camera_pitch,
             camera_yaw,
-            near_people: self.near_people.take(),
+            camera_height,
+            near_people,
             associations,
             event_ns: batch.event_time.as_nanos(),
             latency_ns: (arrival_time.as_nanos() != i64::MAX).then(|| {

@@ -240,9 +240,36 @@ camera as the setup has it; the ROS 2 node says in its log and in `/diagnostics`
 | right, also with `yolox_tiny` | in none of 12 |
 | camera at 0 m, or at 2.1 or 2.5 m, instead of 0.63 to 1.67 m | in all 18, after 2.0 to 2.1 s, or 4.5 s where nobody was near before |
 | its body frame instead of the optical one, or upside down | in all 12, just as fast |
-| camera at 0.1, 0.3, 1.2 or 1.5 m | in none of 24: there are positions, but wrong ones. `camera_pitch` showed in 17 |
+| camera at 0.1, 0.3, 1.2 or 1.5 m | in none of 24: there are positions, but wrong ones. See [below](#its-height) |
 
-So **a height that is wrong by some decimetres can go unnoticed**, and `camera_pitch` can mean a wrong height. Measure it. People who are only far away raise nothing.
+People who are only far away raise nothing.
+
+### Its height
+
+A wrong pitch is the same angle for everybody, a wrong height a larger one for those who are near. So people at different distances tell the two apart, whatever
+height the setup has. From 8 people on, `health.camera_height` says how high the camera is, how sure that is, and what the setup says. The fault `camera_height` is raised
+when they differ by more than 0.2 m (`--health-max-camera-height-error-m`) beyond two standard deviations.
+
+With a right height in the setup it found, in 6 pieces of KITTI and CODa with `yolox_s` and `yolox_tiny`, 3 pieces with `yolox_l` and the 8 windows with boxes from labels:
+
+- **0.01 to 0.26 m off** at the end of the 10 to 16 s, and up to 0.3 m in the first seconds. **Never a fault** in these 23 runs, nor in 46 more with 0.05 rad added to the pitch.
+- With `yolox_s` and `yolox_tiny` it came out 0.06 to 0.10 m too high on the small robot, and up to 0.16 m too low on KITTI's car.
+
+The same runs with a height that is wrong on purpose:
+
+| Setup too high / too low by | CODa (0.51 to 0.76 m): `camera_height` | any of the three faults | KITTI (1.67 m): `camera_height` | any of the three faults |
+| --- | --- | --- | --- | --- |
+| 0.2 m | 1 / 5 of 14 | 8 / 10 | 2 / 0 of 9 | 8 / 0 |
+| 0.3 m | 5 / 12 of 14 | 9 / 13 | 2 / 3 of 9 | 9 / 3 |
+| 0.4 m | 11 / 13 of 14 | 13 / 13 | 2 / 5 of 9 | 9 / 5 |
+| 0.5 m | 12 of 14 / 12 of 13 | 13 / 12 | 1 / 8 of 9 | 9 / 9 |
+
+- "Any" also counts `camera_pitch` and `camera_no_position`. In 6 of the 14 runs on CODa `camera_pitch` shows with the right height, too, mostly as those windows have a tilt left in the setup.
+- **An error of 0.3 m can go unnoticed, and 0.4 m with a camera at head height, so measure the height.** That is not better than a ruler, but it finds a wrong number in the setup, a forgotten `ground_z` or a mast that was changed.
+- Most faults came within 3 s, some after 5 to 14 s. People have to be at different distances and seen whole.
+- `camera_pitch` takes the height as right. If both faults show, correct the height first, then see whether `camera_pitch` stays.
+- In the table above, the 24 cases with 0.1 to 1.5 m now raise `camera_height` in 21; the other 3 are 0.16 m off.
+- It is relative to `person_height`: where people are 5 % smaller, for example, it says 5 % too much. The method and its limits were chosen on these same recordings.
 
 ## Driving with Nav2
 

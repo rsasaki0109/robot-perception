@@ -27,6 +27,7 @@
 //! | `position_std_too_large` | degraded | for a class, the detections claim a position standard deviation more than `max_position_std_ratio` times what their spread around an even motion, and 0.15 m for errors that do not show in it, account for: objects next to each other are mixed up and the reported covariance is far too large ([`FrameHealth::overstated_position_std`] names the class and a standard deviation that is enough) |
 //! | `camera_pitch` | degraded | the camera looks further up or down than the setup says by more than `max_camera_angle_rad`: distances are wrong ([`FrameHealth::camera_pitch`]) |
 //! | `camera_yaw` | degraded | people seen by two cameras are in different directions by more than `max_camera_angle_rad`: one of the two is turned against the setup ([`FrameHealth::camera_yaw`]) |
+//! | `camera_height` | degraded | the camera is higher or lower than the setup says by more than `max_camera_height_error_m`: distances are wrong ([`FrameHealth::camera_height`]) |
 //! | `camera_no_position` | degraded | most people near the camera get no position: its height, its frame or the ground is not where the setup says ([`FrameHealth::unplaced_people`]) |
 //! | `filter_inconsistent` | degraded | moving average of the scans' mean NIS above `max_nis_average`: the measurement or motion noise is larger than configured, so the reported covariance is too small |
 //! | `detections_rejected` | degraded | single detections were invalid and left out; the rest of the batch was used |
@@ -46,6 +47,7 @@ use robot_perception_core::RigidTransform3D;
 use serde::{Deserialize, Serialize};
 
 use crate::camera_angle::CameraAngle;
+use crate::camera_height::CameraHeight;
 use crate::camera_place::{UnplacedMonitor, UnplacedPeople};
 use crate::error::{EngineError, EngineResult};
 use crate::gaps::{DetectionGaps, GapMonitor};
@@ -105,6 +107,10 @@ pub struct HealthConfig {
     /// setup by more than this (rad), beyond twice the estimate's standard
     /// deviation; 0 disables.
     pub max_camera_angle_rad: f64,
+    /// `camera_height` when a camera is higher or lower than the setup says by
+    /// more than this (m), beyond twice the estimate's standard deviation; 0
+    /// disables.
+    pub max_camera_height_error_m: f64,
     /// `repeated_detections` after this many identical scans in a row; 0
     /// disables (a noise-free simulation repeats itself legitimately).
     pub repeated_scans: u32,
@@ -141,6 +147,7 @@ impl Default for HealthConfig {
             max_refused_share: 0.002,
             max_position_std_ratio: 4.0,
             max_camera_angle_rad: 0.02,
+            max_camera_height_error_m: 0.2,
             repeated_scans: 3,
             max_period_ratio: 1.5,
             pose_jump_m: 0.5,
@@ -207,6 +214,11 @@ impl HealthConfig {
         if !(self.max_camera_angle_rad.is_finite() && self.max_camera_angle_rad >= 0.0) {
             return Err(EngineError::config(
                 "health: max_camera_angle_rad must be finite and >= 0",
+            ));
+        }
+        if !(self.max_camera_height_error_m.is_finite() && self.max_camera_height_error_m >= 0.0) {
+            return Err(EngineError::config(
+                "health: max_camera_height_error_m must be finite and >= 0",
             ));
         }
         let positive = |v: f64| v.is_finite() && v > 0.0;
@@ -345,6 +357,10 @@ pub struct FrameHealth {
     /// some of the same people.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub camera_yaw: Vec<CameraAngle>,
+    /// `camera_only`: how high this frame's camera is, from at least 8 people
+    /// seen whole at different distances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_height: Option<CameraHeight>,
     /// `camera_only`: most people near this frame's camera get no position
     /// (`camera_no_position`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +430,7 @@ pub(crate) struct ScanFacts {
     pub noise_scale: Option<[f64; 2]>,
     pub camera_pitch: Option<CameraAngle>,
     pub camera_yaw: Vec<CameraAngle>,
+    pub camera_height: Option<CameraHeight>,
     /// People near the camera in this image.
     pub near_people: Option<UnplacedPeople>,
 }
@@ -1009,6 +1026,12 @@ impl HealthMonitor {
                     .any(|a| a.exceeds(c.max_camera_angle_rad)),
                 "camera_yaw",
             ),
+            (
+                facts
+                    .camera_height
+                    .is_some_and(|h| h.exceeds(c.max_camera_height_error_m)),
+                "camera_height",
+            ),
             (unplaced_people.is_some(), "camera_no_position"),
         ] {
             if raised {
@@ -1058,6 +1081,7 @@ impl HealthMonitor {
             overstated_position_std,
             camera_pitch: facts.camera_pitch,
             camera_yaw: facts.camera_yaw,
+            camera_height: facts.camera_height,
             unplaced_people,
             detection_gaps,
             scan_nis: facts.scan_nis,
@@ -1087,6 +1111,7 @@ mod tests {
             sightings: Vec::new(),
             camera_pitch: None,
             camera_yaw: Vec::new(),
+            camera_height: None,
             near_people: None,
             positions: Vec::new(),
             pose: None,
