@@ -28,6 +28,8 @@ image are published when its result comes. The simulation itself runs on the oth
 With --cover the lens of one camera is covered 2 s after the start of a run, for 8 s (black images to the real
 person_detector, which then has no boxes), and nobody is in the way: when does the robot stand, and drive on? --stop-when-blind is
 the parameter of person_detector; with --own-detector that of image_check_node, through which the boxes then go.
+With --sensor lidar --cover 0, everything on the left of the LiDAR is covered instead, where four people stand along the way, and
+--stop-when-blind is the parameter of the tracker node.
 
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
@@ -209,12 +211,12 @@ def main():
     parser.add_argument("--cpus", type=int, help="cores for Nav2, the tracker and the detector together")
     parser.add_argument("--max-age", type=float, default=0.5, help="of the tracks in the costmap layer (s)")
     parser.add_argument("--layer", default="", help="more parameters of the costmap layer, as in \"prediction_time: 0.0\"")
-    parser.add_argument("--cover", type=int, metavar="K", help="with --network: covers the lens of camera K (0: the first) in every run")
-    parser.add_argument("--stop-when-blind", action="store_true", help="with --network: parameter of the detector")
+    parser.add_argument("--cover", type=int, metavar="K", help="covers the lens of camera K (0: the first; needs --network) or the left of the LiDAR in every run")
+    parser.add_argument("--stop-when-blind", action="store_true", help="with --cover: parameter of the detector or the tracker node")
     parser.add_argument("--own-detector", action="store_true", help="with --network: like a detector without that parameter")
     args = parser.parse_args()
-    if args.cover is not None and not (args.network and 0 <= args.cover < len(args.yaws)):
-        parser.error("--cover needs --network, and the number of a camera")
+    if args.cover is not None and args.sensor != "lidar" and not (args.network and 0 <= args.cover < len(args.yaws)):
+        parser.error("--cover needs --network and the number of a camera, or --sensor lidar")
     if args.network and not (args.detector and args.images):
         parser.error("--network needs --detector and --images")
     if args.cpus and args.cpus >= os.cpu_count():
@@ -252,7 +254,7 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": []}
+             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": []}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -340,11 +342,21 @@ def main():
                     detection.bbox.size_x, detection.bbox.size_y = box[2] - box[0], box[3] - box[1]
                     array.detections.append(detection)
             else:
-                detection = Detection3D(results=[hypothesis])
-                middle = detection.bbox.center.position
-                middle.x, middle.y = person[0] + noise.gauss(0, 0.05), person[1] + noise.gauss(0, 0.05)
-                array.detections.append(detection)
+                add(array, hypothesis, person)
+        for other in world["group"]:
+            hypothesis = ObjectHypothesisWithPose()
+            hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
+            left = math.sin(math.atan2(other[1] - robot["y"], other[0] - robot["x"]) - robot["a"]) > 0
+            covered = world["covered"][0] <= time.monotonic() < world["covered"][1]
+            if noise.random() >= MISSED and not (left and covered):
+                add(array, hypothesis, other)
         return array
+
+    def add(array, hypothesis, person):
+        detection = Detection3D(results=[hypothesis])
+        middle = detection.bbox.center.position
+        middle.x, middle.y = person[0] + noise.gauss(0, 0.05), person[1] + noise.gauss(0, 0.05)
+        array.detections.append(detection)
 
     period, ticks = 0.02, [0]
 
@@ -440,6 +452,7 @@ def main():
         try:
             start(sys.executable, "-m", "robot_perception_ros.tracker_node", "--ros-args",
                   "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}",
+                  "-p", f"stop_when_blind:={str(args.stop_when_blind).lower()}",
                   *(("-p", f"cameras:={json.dumps(names)}") if camera and names else ()))
             if photos:
                 start("nice", "-n", str(args.nice), sys.executable, "-m", "robot_perception_ros.detector_node", "--ros-args",
@@ -508,6 +521,10 @@ def main():
                 goal.pose.orientation.z, goal.pose.orientation.w = math.sin(robot["a"] / 2), math.cos(robot["a"] / 2)
                 world["person"] = (x0 + c * x - s * y, y0 + s * x + c * y, c * vx - s * vy, s * vx + c * vy,
                                    time.monotonic())
+                if args.cover is not None and not camera:  # the person on the right
+                    world["person"] = (*(x0 + c * x + s * abs(y), y0 + s * x - c * abs(y)), 0.0, 0.0, time.monotonic())
+                    # Those of the last run stay: gone at once, they would look like covered ones.
+                    world["group"] = world["group"][-4:] + [(x0 + c * a - s * b, y0 + s * a + c * b) for a, b in ((2, 3), (4, 4), (6, 3), (8, 4))]
                 time.sleep(0.8)
                 began = time.monotonic()
                 world["motion"] = []

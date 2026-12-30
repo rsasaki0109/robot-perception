@@ -111,6 +111,10 @@ class TrackerNode(Node):
         if self.camera_only:
             engine_args += ["--ground-z", str(ground_z), "--person-height", str(person_height),
                             "--camera-pitch-std", str(pitch_std)]
+        # Without tracks the Nav2 layer stops the robot. In camera_only the detector node does this.
+        self.stop_when_blind = p("stop_when_blind", False).value and not self.camera_only
+        if self.stop_when_blind:
+            engine_args += ["--health-blind-sector-hold-ms", "0"]
         fgo_lag = p("fgo_lag", 0).value
         if fgo_lag > 0:
             engine_args += ["--fgo-lag", str(fgo_lag)]
@@ -498,7 +502,13 @@ class TrackerNode(Node):
             if self.correction_pub is not None:
                 self.correction_pub.publish(
                     self.transform_message(frame, frame["pose_correction"] or convert.IDENTITY_4X4))
-            self.publish(frame)
+            direction = (frame["health"] or {}).get("blind_direction_deg") if self.stop_when_blind else None
+            if direction is None:
+                self.publish(frame)
+            else:
+                text = f"no tracks are published: people around {direction:.0f} deg were lost at once, is the LiDAR covered?"
+                self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
+                self.get_logger().error(text, throttle_duration_sec=5.0)
             stamp_ns = frame["timestamp_ns"]
             self.backlog.published(stamp_ns, time.monotonic(),
                                    (self.get_clock().now().nanoseconds - stamp_ns) * 1e-9)
