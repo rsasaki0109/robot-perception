@@ -497,7 +497,7 @@ def with_camera_names(health, names):
             angles[f"camera_yaw {name(yaw['sensor_id'])} / {name(yaw['other_sensor_id'])}"] = (
                 f"{abs(yaw['error_rad']):.3f} rad: the first looks further {'right' if yaw['error_rad'] > 0 else 'left'} "
                 f"or the second further {'left' if yaw['error_rad'] > 0 else 'right'} than TF says "
-                f"(+- {yaw['std_rad']:.3f}, {yaw['people']} people)")
+                f"(+- {yaw['std_rad']:.3f}, {yaw['people']} people){fault('camera_yaw')}")
     unplaced = health.get("unplaced_people")
     if unplaced:
         angles[f"camera_no_position {name(unplaced['sensor_id'])}"] = (

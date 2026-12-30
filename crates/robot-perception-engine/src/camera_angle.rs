@@ -9,9 +9,12 @@
 //! height and wrong by far with hidden feet; the median of many people is not.
 //!
 //! **Yaw.** Somebody whom two cameras see at once is in the same direction for
-//! both. If one of the two is turned, that shows, but not which of them.
+//! both. If one of the two is turned, that shows, but not which of them. With
+//! more than a few degrees the two are no longer taken for one person, so all
+//! pairs of people at a similar distance are compared: those that are one
+//! person agree on the angle, the others are spread.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use nalgebra::{Vector2, Vector3};
 use robot_perception_core::SensorId;
@@ -151,10 +154,115 @@ fn weighted_median(values: &mut [(f64, f64)]) -> f64 {
     0.0
 }
 
+/// Two people, each seen by another camera at about the same time.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pair {
+    count: u32,
+    sum: f64,
+    squares: f64,
+    last_ns: i64,
+}
+
+/// By how much one camera is turned against another, from pairs of tracks.
+#[derive(Debug, Clone, Default)]
+struct Turns(BTreeMap<(u64, u64), Pair>);
+
+impl Turns {
+    /// Larger angles are not reported (rad) ...
+    const MAX_TURN: f64 = 0.35;
+    /// ... but looked at up to this one. Cameras that see no one together have
+    /// more and more pairs of different people towards large angles: then most
+    /// agree at the end of the range, which is no angle found.
+    const MAX_PAIR_TURN: f64 = 0.45;
+    /// Pairs are followed up to this one: two people who pass each other would
+    /// else seem to keep their angle at the end of the range.
+    const MAX_SEEN_TURN: f64 = 0.6;
+    /// Distances of one person from two boxes differ by less than this factor.
+    const MAX_RATIO: f64 = 1.35;
+    /// The angle between one person and itself stays the same (rad).
+    const MAX_SPREAD: f64 = 0.02;
+    /// Pairs agree if they are this close to each other (rad).
+    const AGREE: f64 = 0.01;
+    /// Pairs of two different people that walk stay alike for a moment only.
+    const MIN_COUNT: u32 = 5;
+    /// More must agree on the angle found than on any other, by so many times
+    /// the square root of those: chance varies that much.
+    const CLEARLY: f64 = 3.0;
+    /// The newest ones count.
+    const MAX_PAIRS: usize = 150;
+
+    fn add(&mut self, tracks: (u64, u64), now: i64, turn: f64) {
+        let pair = self.0.entry(tracks).or_default();
+        pair.count += 1;
+        pair.sum += turn;
+        pair.squares += turn * turn;
+        pair.last_ns = now;
+        if self.0.len() > 4 * Self::MAX_PAIRS {
+            let oldest = self.0.iter().min_by_key(|(_, p)| p.last_ns);
+            if let Some(tracks) = oldest.map(|(tracks, _)| *tracks) {
+                self.0.remove(&tracks);
+            }
+        }
+    }
+
+    /// (angle, its standard deviation, number of people who agree on it)
+    fn estimate(&self) -> Option<(f64, f64, usize)> {
+        let mut pairs: Vec<(i64, f64, (u64, u64))> = self
+            .0
+            .iter()
+            .filter(|(_, p)| p.count >= Self::MIN_COUNT)
+            .filter_map(|(tracks, p)| {
+                let n = f64::from(p.count);
+                let mean = p.sum / n;
+                let spread = (p.squares / n - mean * mean).max(0.0).sqrt();
+                (spread < Self::MAX_SPREAD && mean.abs() < Self::MAX_PAIR_TURN)
+                    .then_some((p.last_ns, mean, *tracks))
+            })
+            .collect();
+        pairs.sort_by_key(|(last_ns, ..)| std::cmp::Reverse(*last_ns));
+        pairs.truncate(Self::MAX_PAIRS);
+        pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // The pairs within `AGREE` of an angle.
+        let around = |turn: f64| {
+            let first = pairs.partition_point(|p| p.1 < turn - Self::AGREE);
+            let end = pairs.partition_point(|p| p.1 <= turn + Self::AGREE);
+            &pairs[first..end]
+        };
+        // How many different people they are: somebody next to a group that
+        // walks along makes many pairs, but is only one.
+        let people = |turn: f64| {
+            let near = around(turn);
+            let count = |id: fn(&(u64, u64)) -> u64| {
+                let ids: BTreeSet<u64> = near.iter().map(|(.., tracks)| id(tracks)).collect();
+                ids.len()
+            };
+            count(|t| t.0).min(count(|t| t.1))
+        };
+        let counted: Vec<(usize, f64)> = pairs.iter().map(|p| (people(p.1), p.1)).collect();
+        let (agree, peak) = *counted.iter().max_by_key(|(agree, _)| *agree)?;
+        let others = counted
+            .iter()
+            .filter(|(_, turn)| (*turn - peak).abs() > 2.0 * Self::AGREE)
+            .map(|(agree, _)| *agree)
+            .max()
+            .unwrap_or(0) as f64;
+        let clear = agree as f64 >= others + Self::CLEARLY * others.sqrt();
+        if agree < People::MIN_PEOPLE || !clear || peak.abs() > Self::MAX_TURN {
+            return None;
+        }
+        let near: Vec<f64> = around(peak).iter().map(|(_, turn, _)| *turn).collect();
+        let middle = near[near.len() / 2];
+        let mut off: Vec<f64> = near.iter().map(|turn| (turn - middle).abs()).collect();
+        off.sort_by(f64::total_cmp);
+        let std = 1.25 * 1.4826 * off[off.len() / 2] / (agree as f64).sqrt();
+        Some((middle, std, agree))
+    }
+}
+
 /// Where a person was seen last, by which camera.
 #[derive(Debug, Clone)]
 struct Seen {
-    sensor: SensorId,
+    track_id: u64,
     now: i64,
     position: Vector3<f64>,
 }
@@ -173,8 +281,9 @@ pub(crate) struct SeenPerson {
 pub(crate) struct CameraAngles {
     pitch: BTreeMap<SensorId, People>,
     /// By (camera, other camera), the smaller id first.
-    yaw: BTreeMap<(SensorId, SensorId), People>,
-    last: HashMap<u64, Vec<Seen>>,
+    yaw: BTreeMap<(SensorId, SensorId), Turns>,
+    /// By camera: who was in its last image.
+    last: BTreeMap<SensorId, Vec<Seen>>,
 }
 
 impl CameraAngles {
@@ -194,9 +303,10 @@ impl CameraAngles {
         height_std: f64,
     ) -> (Option<CameraAngle>, Vec<CameraAngle>) {
         self.last.retain(|_, seen| {
-            seen.retain(|s| (now - s.now).abs() <= Self::SAME_TIME_NS);
-            !seen.is_empty()
+            (seen.first()).is_some_and(|s| (now - s.now).abs() <= Self::SAME_TIME_NS)
         });
+        self.last.remove(&sensor);
+        let mut in_view = Vec::new();
         for person in people {
             if let Some((value, variance)) = person.angles.pitch {
                 self.pitch.entry(sensor).or_default().add(
@@ -210,31 +320,43 @@ impl CameraAngles {
             if !person.angles.whole_width {
                 continue;
             }
-            let seen = self.last.entry(person.track_id).or_default();
-            for other in seen.iter().filter(|s| s.sensor != sensor) {
-                let then = other.position + person.velocity * ((now - other.now) as f64 * 1e-9);
-                let (here, there) = ((person.position - eye).xy(), (then - eye).xy());
-                if here.norm() < 1.0 || there.norm() < 1.0 {
-                    continue;
+            for (other_sensor, seen) in &self.last {
+                for other in seen {
+                    let then = other.position + person.velocity * ((now - other.now) as f64 * 1e-9);
+                    let (here, there) = ((person.position - eye).xy(), (then - eye).xy());
+                    let (near, far) =
+                        (here.norm().min(there.norm()), here.norm().max(there.norm()));
+                    // Positive if this camera sees the person further left.
+                    let turn = angle(&there, &here);
+                    if near < 1.0
+                        || far > near * Turns::MAX_RATIO
+                        || turn.abs() > Turns::MAX_SEEN_TURN
+                    {
+                        continue;
+                    }
+                    let (key, tracks, turn) = if sensor < *other_sensor {
+                        (
+                            (sensor, *other_sensor),
+                            (person.track_id, other.track_id),
+                            turn,
+                        )
+                    } else {
+                        (
+                            (*other_sensor, sensor),
+                            (other.track_id, person.track_id),
+                            -turn,
+                        )
+                    };
+                    self.yaw.entry(key).or_default().add(tracks, now, turn);
                 }
-                // Positive if this camera sees the person further left.
-                let turn = angle(&there, &here);
-                let (key, turn) = if sensor < other.sensor {
-                    ((sensor, other.sensor), turn)
-                } else {
-                    ((other.sensor, sensor), -turn)
-                };
-                let variance = (0.1 / here.norm()).powi(2);
-                let pair = self.yaw.entry(key).or_default();
-                pair.add(person.track_id, now, turn, variance, 0.0);
             }
-            seen.retain(|s| s.sensor != sensor);
-            seen.push(Seen {
-                sensor,
+            in_view.push(Seen {
+                track_id: person.track_id,
                 now,
                 position: person.position,
             });
         }
+        self.last.insert(sensor, in_view);
         let found = |(error_rad, std_rad, people)| CameraAngle {
             sensor_id: sensor.value(),
             other_sensor_id: None,
@@ -251,8 +373,8 @@ impl CameraAngles {
             .yaw
             .iter()
             .filter(|((a, b), _)| *a == sensor || *b == sensor)
-            .filter_map(|((a, b), people)| {
-                let estimate = found(people.estimate(0.0, 0.0)?);
+            .filter_map(|((a, b), turns)| {
+                let estimate = found(turns.estimate()?);
                 let (other, sign) = if *a == sensor { (b, 1.0) } else { (a, -1.0) };
                 Some(CameraAngle {
                     other_sensor_id: Some(other.value()),
@@ -294,5 +416,34 @@ mod tests {
             }
         }
         assert!(people.0.len() <= 2 * People::MAX_PEOPLE);
+    }
+
+    #[test]
+    fn people_agree_on_a_turn_and_different_ones_do_not() {
+        let turns = |same: u64, turn: f64| {
+            let mut turns = Turns::default();
+            for a in 0..10u64 {
+                for b in 0..10u64 {
+                    // Different ones are more often far apart.
+                    let other = (((a * 37 + b * 91) % 89) as f64 / 89.0).sqrt() * 0.44;
+                    let value = if a == b && a < same { turn } else { other };
+                    for n in 0..6 {
+                        turns.add((a, 100 + b), n, value + 0.002 * (n % 2) as f64);
+                    }
+                }
+            }
+            turns.estimate()
+        };
+        let (turn, std, people) = turns(10, 0.12).unwrap();
+        assert!((turn - 0.121).abs() < 0.01 && std < 0.01 && people >= 10);
+        assert_eq!(turns(0, 0.0), None);
+        // One person next to a group that walks along.
+        let mut one = Turns::default();
+        for b in 0..12 {
+            for n in 0..6 {
+                one.add((1, b), n, 0.1);
+            }
+        }
+        assert_eq!(one.estimate(), None);
     }
 }

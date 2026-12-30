@@ -287,15 +287,17 @@ fn crowd_with(errors: &[(f64, f64)], too_high: f64) -> Vec<FrameHealth> {
             let yaw = if errors.len() == 1 {
                 0.0
             } else {
-                [0.7, -0.7][sensor]
+                [0.6, -0.6][sensor]
             };
             let to_camera = inverse(&turned(yaw - right, *down));
             let mut detections = Vec::new();
             for person in 0..24 {
-                // Each walks across at 0.8 m/s, 3 to 11 m ahead; between 1.55
-                // and 1.8 m tall; every sixth has hidden feet.
+                // Each walks across at 0.5 to 1.2 m/s, half of them to the
+                // left, 3 to 11 m ahead; between 1.55 and 1.8 m tall; every sixth has hidden feet.
                 let start = f64::from(person) * 1.7 % 16.0;
-                let across = (start + 0.08 * k as f64) % 16.0 - 8.0;
+                let speed = 0.05 + 0.01 * f64::from(person * 5 % 8);
+                let speed = if person % 2 == 0 { speed } else { -speed };
+                let across = (start + speed * k as f64).rem_euclid(16.0) - 8.0;
                 let ahead = 3.0 + f64::from(person) / 3.0;
                 let tall = 1.7 + 0.03 * f64::from(person * 7 % 10 - 5);
                 let feet = if person % 6 == 0 { 0.5 } else { 0.0 };
@@ -374,13 +376,16 @@ fn a_camera_turned_against_its_neighbour_is_reported() {
     let health = crowd(&[(0.0, 0.0), (0.0, 0.0)]);
     assert_eq!(health[0].camera_yaw.len(), 1);
     assert!(health[0].camera_yaw[0].error_rad.abs() < 0.005);
-    // The right one looks further right than the setup says.
-    let health = crowd(&[(0.0, 0.0), (0.0, 0.05)]);
-    for (own, other, error) in [(0, 1, -0.05), (1, 0, 0.05)] {
-        let found = health[own].camera_yaw[0];
-        assert_eq!(found.other_sensor_id, Some(10 + other));
-        assert!((found.error_rad - error).abs() < 0.01, "{found:?}");
-        assert!(health[own].faults.iter().any(|f| f == "camera_yaw"));
+    // The right one looks further right than the setup says, or further left.
+    // (Much further right, and the two images would not overlap at all.)
+    for right in [0.05, -0.1, -0.25] {
+        let health = crowd(&[(0.0, 0.0), (0.0, right)]);
+        for (own, other, error) in [(0, 1, -right), (1, 0, right)] {
+            let found = health[own].camera_yaw[0];
+            assert_eq!(found.other_sensor_id, Some(10 + other));
+            assert!((found.error_rad - error).abs() < 0.01, "{found:?}");
+            assert!(health[own].faults.iter().any(|f| f == "camera_yaw"));
+        }
     }
 }
 

@@ -13,7 +13,7 @@ process); the node only converts messages and applies TF.
 | in, `camera_only` | `detections`, `camera_info` | `vision_msgs/Detection2DArray`, `sensor_msgs/CameraInfo`, see [below](#a-camera-instead-of-a-lidar) |
 | out | `tracks` | `derived_object_msgs/ObjectWithCovarianceArray` in `tracking_frame` |
 | out | `tracks/markers` | `visualization_msgs/MarkerArray`, only while someone subscribes (body, velocity arrow, ID, 95 % position ellipse; an ID followed by `?` may belong to someone else, see `id_change_probability` in `docs/operations.md`) |
-| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `camera_pitch NAME` and `camera_yaw A / B`: by how much a camera [looks elsewhere](../../docs/camera-only.md#is-the-camera-where-you-think) than TF says, `camera_height NAME`: how high it is, `camera_no_position NAME`: people nearby get no position, and what to check, `detection_gaps class N 15-20 m`: how often the detections of tracked objects of a class pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, `processing_delay_ms`: how long the node needed at most, `track_age_ms`: how old the tracks were at most when published, `ignored_classes`: classes left out because `class_map` lacks them (a warning if that is all there is), no detections for `input_timeout` |
+| out | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` at 1 Hz: the worst engine health since the last message (`ok` / `degraded` / `failed` with fault codes, `blind_direction_deg` for a blind side of the LiDAR, `pose_delay_ms`: how late the ego poses are, once known; `pose_delay` above 50 ms, `pose_delay_corrected_ms` with `follow_pose_delay`, `position_std class N`: the position error that the detections of a class need when theirs is too small, or that is enough when it is far too large, `camera_pitch NAME` and `camera_yaw A / B`: by how much a camera [looks elsewhere](../../docs/camera-only.md#is-the-camera-where-you-think) than TF says, `camera_height NAME`: how high it is, `camera_no_position NAME`: people nearby get no position, and what to check, `camera_info NAME` and `detections NAME`: the topics of each of several cameras, `detection_gaps class N 15-20 m`: how often the detections of tracked objects of a class pause at that distance), engine process down or crashed, scans skipped or tracks late because of overload, `processing_delay_ms`: how long the node needed at most, `track_age_ms`: how old the tracks were at most when published, `ignored_classes`: classes left out because `class_map` lacks them (a warning if that is all there is), no detections for `input_timeout` |
 | out | `tracks/pose_jump` | `geometry_msgs/TransformStamped`, only when the ego pose jumped in `tracking_frame`: the transform the tracks of this scan were moved by. Apply it to positions remembered from earlier scans |
 | out | `tracks/pose_correction` | `geometry_msgs/TransformStamped` just before the tracks of every scan, only with `follow_pose_delay` or `pose_correction`: what the ego pose from TF was corrected by, the identity if by nothing. TF itself is not changed: to get the tracks relative to the robot, use (this transform) x (TF from the robot to `tracking_frame` at the same stamp) as the robot's pose |
 | out | `tracks/smoothed` | with `smooth_lag` > 0: the same tracks re-estimated with the next `smooth_lag` scans, published that many scans late (same IDs, 23-29 % lower median velocity error on CODa) |
@@ -111,19 +111,24 @@ says for every step from the camera to the tracks `OK`, `CHECK` with what to do,
 ```
 OK      /camera/camera_info: 1242x375, frame optical
 OK      place of optical: 1.17 m above the ground by TF and ground_z (-1.73). Compare it with a ruler
-OK      /detections: 9.1 images a second
-OK      delay of the boxes: 63 ms after the time stamp of their image
+OK      /detections: 10.0 images a second
+OK      delay of the boxes: 66 ms after the time stamp of their image
+OK      people: 758 boxes
+CHECK   camera_height: 1.78 m above the ground (+- 0.13, 19 people), TF and ground_z say 1.17 m
+UNSURE  camera_pitch: correct the height first
 OK      pose of the robot: base_link in odom is known for the images
-OK      people: 1254 boxes, up to 17 people at once in the tracks
-OK      age of the tracks: 67 ms
-CHECK   camera_height camera: 1.72 m above the ground (+- 0.13, 23 people), TF and ground_z say 1.17 m
-OK      camera_pitch camera: 0.017 rad further up than TF says (+- 0.005, 23 people), if its height is right
+OK      tracks: up to 15 people at once, 70 ms after the time stamp of the image
 ```
 
 It ends after 15 s if everything is known by then, and after 2 minutes at the latest (`--seconds`). Its exit code is 0 if all is well, 1 if there is something to check, 2 if something
 is not known. The height and the pitch need [8 people](../../docs/camera-only.md#its-height), but the same ones may come and go: in a simulation it took three people 42 to
 77 s, and two 66 to 148 s. The tracker remembers them, so the command can be run again. The height is relative to how tall these people are: with two of 1.85 and 1.9 m,
 a camera at 1.2 m came out 0.16 to 0.23 m too low.
+
+With [several cameras](#several-cameras) every line begins with the name of its camera, so the wrong one is named. Two cameras whose images overlap are also compared
+with each other (`camera_yaw left / right`); it takes up to 45 s to find [8 people whom both see](../../docs/camera-only.md#is-the-camera-where-you-think). If there are none, a `NOTE` says so, and the exit code
+stays 0: images that do not overlap cannot be compared, so compare the directions of such cameras yourself.
+
 With `use_sim_time`, add `--ros-args -p use_sim_time:=true`. With your own detector it works, too.
 
 ### With your own detector

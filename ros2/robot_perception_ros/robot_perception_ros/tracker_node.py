@@ -183,6 +183,10 @@ class TrackerNode(Node):
         for source in self.sources:
             self.subscribe(source)
 
+        # With several cameras: which topic is whose.
+        self.topic_values = [(f"{what} {source.name}", subscription.topic_name) for source in self.sources if source.name
+                             for what, subscription in (("camera_info", source.info_subscription), ("detections", source.subscription))]
+
         self.setup_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump((camera if self.camera_only else convert).setup_document(self.tracking_frame), self.setup_file)
         self.setup_file.close()
@@ -542,7 +546,7 @@ class TrackerNode(Node):
         level, message, values = convert.diagnostic_status(health, problems)
         status = DiagnosticStatus(level=bytes([level]), name=f"{self.get_name()}: tracking",
                                   message=message, hardware_id=self.hardware_id,
-                                  values=[KeyValue(key=k, value=v) for k, v in values + delay_values + class_values])
+                                  values=[KeyValue(key=k, value=v) for k, v in values + delay_values + class_values + self.topic_values])
         array = DiagnosticArray(status=[status])
         array.header.stamp = now.to_msg()
         self.diagnostics_pub.publish(array)
