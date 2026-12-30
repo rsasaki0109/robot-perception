@@ -472,7 +472,7 @@ A lens cap, a dirty lens or a driver that repeats its last image look like an em
 80 % of them had nothing to see in 45 % of the image or more (`too dark`, `too bright`, `nothing to see`), were `blurred`, or were `always exactly the same`. `check_camera` shows it, too.
 Where 70 % of the image or more shows nothing, **1 s is enough**: then `yolox_s` found only 8 % of the people.
 
-On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was taken for a bad one**, with room to spare: at most 11 % of an image had nothing in it, and the sharpness was at least 0.53 where the limit is 0.3.
+On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, 15 by day and one of 10 s on a lit campus at night) **no image was taken for a bad one**, with room to spare: at most 11 % of an image had nothing in it, and the sharpness was at least 0.53 where the limit is 0.3.
 117 of them were spoilt on purpose, with the noise of a camera added; what `yolox_s` still finds is from 52 of the 2326:
 
 | The image | Taken for a bad one | People found, of those in the good image |
@@ -484,7 +484,7 @@ On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was
 | blurred by 16, 8, 4, 2 pixels (of 1242) | 100 / 97 / 27 / 0 % | 0 / 20 / 69 / 90 % |
 | fog that leaves 5, 15, 30 % of the contrast | 100 / 11 / 0 % | 15 / 72 / 88 % |
 
-- These are computed, not real dirt, drops or nights, and there were no indoor images. A plain wall right in front of the camera may well be taken for a cover.
+- These are computed, not real dirt, drops or dark nights, and there were no indoor images. A plain wall right in front of the camera may well be taken for a cover.
 - Less than about 45 % of the image is not noticed here, but [a spot](#a-spot-on-the-lens) is, later.
 - By default it only warns, and the robot drives on. It can [stop](#stop-while-a-camera-cannot-see) instead.
 - A simulated camera without noise that stands still gives the same image again and again. Set `check_images: false` there.
@@ -505,7 +505,10 @@ Spots with a soft edge were put into the images of KITTI, CODa and Argoverse 2 w
 | only blurs, like a drop | 0 of 48 |
 
 - Without a spot, 0 of 187 mixtures of 10 s each from two or three different streets had one. **With 10 s of a single street it was 7 of 92**, all from cameras that look ahead: a truck in front and clouds.
-  So who drives behind the same vehicle or person for minutes, or down one long straight way, may get a false warning. There were no recordings long enough to tell how often.
+  So who drives behind the same vehicle or person for minutes may get a false warning; no recording had that.
+- **Down a long, straight way there was none**: a small robot (CODa, sequences 9 and 20) on two campus walks with people, 154 and 170 s, chosen as the straightest. What is taken for a spot changes at most 0.35 times as much as
+  its surroundings; over any 120 images the least was 0.65 to 0.7, over 30 images 0.35 to 0.4. That is why it takes 120. Opaque spots put into these images were found in all of 36 runs and those that let 20 % through
+  in 11 of 12, after 120 to 122 s and in the right place.
 - The robot's own body at the edge of the image is no spot, as it does not change on all sides. For the same reason spots that touch the edge are not found, nor any in front of something that hardly changes, like the sky.
 - It takes about 1 ms for one image a second.
 
