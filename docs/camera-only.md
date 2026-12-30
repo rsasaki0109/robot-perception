@@ -280,6 +280,25 @@ The simulation now has that, the detector's time per image, which the cameras sh
 - [Steadier speeds](#speed) and no way ahead for people who stand changed little here, as only one person is there. `yolox_s` and two cameras, the same people before and after, 21 runs each:
   stands 1.25 / 0.99 and 1.33 / 1.14 m, comes towards the robot 0.93 / 0.22 m (3 under 0.5 m) and 0.93 / 0.23 m (4), crosses 1.26 / 0.62 and 1.33 / 0.61 m.
 
+**Somebody who walks straight at the robot** is what remains. With `yolox_s` and two cameras, the robot came closer than 0.5 m in 25 of 294 runs (9 %), and stood still in 24 of them.
+In 14 of the 18 runs under 0.6 m that were looked at, it had turned from one side to the other while the person came, in the other 108 only in 7: both ways around are equally long, and it starts anew.
+Then it stands within the uncertainty of the person's position, where Nav2 finds no way out ("Optimizer fail to compute path"), and the person walks on. This was tried against it, runs under 0.5 m:
+
+| | runs under 0.5 m | |
+| --- | --- | --- |
+| as it is | **25 of 294** | |
+| `prediction_time` 3 s, 4.5 s | 9 of 84, 8 of 42 | |
+| the uncertainty of the position as a cost, not as an obstacle | 5 of 42 | stands 0.3 s instead of 1.0 s |
+| a cost on one side of the person, 1 to 2.5 m wide | 23 of 126 | passes on the other side in 82 %, but no farther away |
+| the same and `prediction_time` 3 s | 13 of 84 | |
+| the last three together, `prediction_time` 3 to 4.5 s | 7 of 84 | |
+| a new path 3 times a second instead of once | 8 of 42 | |
+| MPPI follows the path less strictly, with more samples | 8 of 42 | |
+| `inflation_radius` 1.5 m, `cost_scaling_factor` 1.5 | 14 of 126 | median 1.1 to 1.3 m instead of 0.8 to 0.9 m, but not the worst runs |
+
+None is better than what chance does: the same settings gave 1 to 5 in 42 runs. So nothing was changed. **Do not count on the robot to step aside** for somebody who does not look: let it stop and be seen or heard.
+To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at least 100 runs.
+
 **With everything on the same few cores.** Here the detector really runs, on real images for two cameras (640x480, 10 a second each), on the same cores as the tracker and Nav2.
 6 runs each with people who cross; "late" is how often Nav2 said that its control loop missed its rate of 20 a second, in about 2 minutes:
 

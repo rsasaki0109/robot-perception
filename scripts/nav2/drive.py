@@ -178,6 +178,7 @@ def main():
     parser.add_argument("--nice", type=int, default=0, help="with --network: gives the detector a lower priority (up to 19)")
     parser.add_argument("--cpus", type=int, help="cores for Nav2, the tracker and the detector together")
     parser.add_argument("--max-age", type=float, default=0.5, help="of the tracks in the costmap layer (s)")
+    parser.add_argument("--layer", default="", help="more parameters of the costmap layer, as in \"prediction_time: 0.0\"")
     args = parser.parse_args()
     if args.network and not (args.detector and args.images):
         parser.error("--network needs --detector and --images")
@@ -376,7 +377,7 @@ def main():
         return condition()
 
     settings = (HERE / "nav2.yaml").read_text()
-    settings = settings.replace('::TracksLayer"}', f'::TracksLayer", max_age: {args.max_age}}}')
+    settings = settings.replace('::TracksLayer"}', f'::TracksLayer", max_age: {args.max_age}{args.layer and ', ' + args.layer}}}')
     if args.sensor == "none":
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
     share = Path(f"/opt/ros/{distro}/lib")
