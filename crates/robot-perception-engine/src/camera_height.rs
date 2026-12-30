@@ -8,11 +8,16 @@
 //! different distances agree on `e` only for the right `k`. That tells a wrong
 //! height from a wrong pitch, which [`crate::camera_angle`] alone cannot.
 //!
+//! Those too far away to be tracked count, too. Without them the setup would
+//! choose who is looked at, as it tells the distances: with a height that is too large
+//! hardly anybody would be left, and of those at the limit only some would.
+//!
 //! A robust fit takes the `k` that lets them agree best. Its uncertainty comes from
 //! leaving out some of the people, each tenth in turn.
 
 use std::collections::BTreeMap;
 
+use nalgebra::Vector2;
 use robot_perception_core::SensorId;
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +83,16 @@ impl Person {
     }
 }
 
+/// Somebody without a track, followed from image to image by the direction.
+#[derive(Debug, Clone)]
+struct Followed {
+    id: u64,
+    now: i64,
+    direction: Vector2<f64>,
+    /// Between the slopes of head and feet.
+    height: f64,
+}
+
 /// A box in the fit.
 struct Sample {
     slopes: BoxSlopes,
@@ -89,6 +104,8 @@ struct Sample {
 #[derive(Debug, Clone, Default)]
 struct Monitor {
     people: BTreeMap<u64, Person>,
+    followed: Vec<Followed>,
+    followed_ever: u64,
     fitted_ns: Option<i64>,
     /// Height, standard deviation, people.
     found: Option<(f64, f64, usize)>,
@@ -103,6 +120,14 @@ impl Monitor {
     const INDEPENDENT: f64 = 4.0;
     const EVERY_NS: i64 = 1_000_000_000;
     const GROUPS: usize = 10;
+    /// Somebody without a track is followed over gaps of this length (ns) ...
+    const FOLLOW_NS: i64 = 1_000_000_000;
+    /// ... and steps to the side up to this share of the height,
+    const MAX_ASIDE: f64 = 0.35;
+    /// while the box keeps its height within this factor.
+    const MAX_RATIO: f64 = 1.3;
+    /// Tells their ids from those of tracks.
+    const WITHOUT_TRACK: u64 = 1 << 63;
 
     fn add(&mut self, id: u64, now: i64, slopes: BoxSlopes) {
         self.people.entry(id).or_default().add(now, slopes);
@@ -111,6 +136,37 @@ impl Monitor {
             if let Some(id) = oldest.map(|(id, _)| *id) {
                 self.people.remove(&id);
             }
+        }
+    }
+
+    /// People without a track: their directions in the tracking frame, and boxes.
+    fn add_far(&mut self, now: i64, far: impl Iterator<Item = (Vector2<f64>, BoxSlopes)>) {
+        self.followed.retain(|f| now - f.now <= Self::FOLLOW_NS);
+        for (direction, slopes) in far {
+            let height = slopes.head - slopes.feet;
+            if height <= 0.0 {
+                continue;
+            }
+            let aside = |f: &Followed| (f.direction - direction).norm() / height;
+            let same = (self.followed.iter_mut())
+                .filter(|f| f.now < now && aside(f) < Self::MAX_ASIDE)
+                .filter(|f| f.height.max(height) < Self::MAX_RATIO * f.height.min(height))
+                .min_by(|a, b| aside(a).total_cmp(&aside(b)));
+            let next = Followed {
+                id: same.as_ref().map_or(self.followed_ever, |f| f.id),
+                now,
+                direction,
+                height,
+            };
+            let id = next.id;
+            match same {
+                Some(followed) => *followed = next,
+                None => {
+                    self.followed_ever += 1;
+                    self.followed.push(next);
+                }
+            }
+            self.add(id | Self::WITHOUT_TRACK, now, slopes);
         }
     }
 
@@ -222,7 +278,8 @@ fn cost(k: f64, height_std: f64, samples: &[Sample], left_out: usize) -> f64 {
 pub(crate) struct CameraHeights(BTreeMap<SensorId, Monitor>);
 
 impl CameraHeights {
-    /// `people`: track ids and boxes of an image. `person_height` (m) and its
+    /// `people`: track ids and boxes of an image. `far`: directions in the tracking
+    /// frame and boxes of those without a track. `person_height` (m) and its
     /// relative deviation between people.
     pub(crate) fn update(
         &mut self,
@@ -230,12 +287,14 @@ impl CameraHeights {
         now: i64,
         setup_m: f64,
         people: impl Iterator<Item = (u64, BoxSlopes)>,
+        far: impl Iterator<Item = (Vector2<f64>, BoxSlopes)>,
         (person_height, height_std): (f64, f64),
     ) -> Option<CameraHeight> {
         let monitor = self.0.entry(sensor).or_default();
         for (id, slopes) in people {
             monitor.add(id, now, slopes);
         }
+        monitor.add_far(now, far);
         monitor.update(now, person_height, height_std);
         let (height_m, std_m, people) = monitor.found?;
         Some(CameraHeight {

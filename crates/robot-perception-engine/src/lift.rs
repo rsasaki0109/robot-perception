@@ -326,19 +326,38 @@ pub(crate) fn in_view(position: &Vector3<f64>, calibration: &Calibration, margin
         && position.x < reach(f64::from(k.image_width)) - margin_m
 }
 
-/// Turns a camera batch into a batch of positions in the LiDAR frame, with what
-/// each box says about the camera's angles, and how many people who are near got no
-/// position. Boxes that tell no position are left out.
+/// A whole person whose box tells no position, mostly as too far away.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FarPerson {
+    /// Horizontal direction in the reference frame.
+    pub direction: Vector3<f64>,
+    pub slopes: BoxSlopes,
+}
+
+/// What the boxes of an image tell.
+pub(crate) struct Lifted {
+    /// Positions in the LiDAR frame. Boxes that tell no position are left out.
+    pub batch: LidarBatch,
+    /// For each of them, what it says about the camera's angles.
+    pub angles: Vec<BoxAngles>,
+    /// How many people who are near got no position.
+    pub near: UnplacedPeople,
+    /// People without a position tell the height of the camera nonetheless.
+    pub far: Vec<FarPerson>,
+}
+
+/// Turns a camera batch into positions.
 pub(crate) fn lift_batch(
     batch: &CameraBatch,
     calibration: &Calibration,
     classes: &ClassMap,
     config: &CameraLiftConfig,
-) -> (LidarBatch, Vec<BoxAngles>, UnplacedPeople) {
+) -> Lifted {
     let to_lidar: RigidTransform3D = inverse(&calibration.lidar_to_reference);
     let rotation = to_lidar.rotation();
     let mut detections = Vec::with_capacity(batch.detections.len());
     let mut angles = Vec::with_capacity(batch.detections.len());
+    let mut far = Vec::new();
     let mut near = UnplacedPeople {
         sensor_id: batch.sensor_id.value(),
         camera_height_m: calibration.camera_to_reference.translation().z - config.ground_z,
@@ -354,10 +373,22 @@ pub(crate) fn lift_batch(
             near.boxes += 1;
             near.without_position += usize::from(lifted.is_none());
         }
+        let box_angles = box_angles(&d.bbox, is_person, calibration, config);
         let Some((position, covariance)) = lifted else {
+            if let Some(slopes) = box_angles.slopes {
+                let middle = 0.5 * (d.bbox.x_min + d.bbox.x_max);
+                let k = &calibration.intrinsics;
+                let to_reference = calibration.camera_to_reference.rotation();
+                let mut direction = to_reference * ray(k, middle, k.cy);
+                direction.z = 0.0;
+                far.push(FarPerson {
+                    direction: direction.normalize(),
+                    slopes,
+                });
+            }
             continue;
         };
-        angles.push(box_angles(&d.bbox, is_person, calibration, config));
+        angles.push(box_angles);
         detections.push(LidarDetection {
             position: to_lidar.transform_position(&position),
             covariance: rotation * covariance * rotation.transpose(),
@@ -368,7 +399,7 @@ pub(crate) fn lift_batch(
             velocity: None,
         });
     }
-    let lifted = LidarBatch {
+    let batch = LidarBatch {
         sensor_id: batch.sensor_id,
         sequence: batch.sequence,
         event_time: batch.event_time,
@@ -377,7 +408,12 @@ pub(crate) fn lift_batch(
         landmarks: Vec::new(),
         sensor_pose: None,
     };
-    (lifted, angles, near)
+    Lifted {
+        batch,
+        angles,
+        near,
+        far,
+    }
 }
 
 #[cfg(test)]

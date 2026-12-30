@@ -266,11 +266,12 @@ fn three_cameras() -> [CameraModel; 3] {
 /// 40 degrees to the left and right. Each is really turned by `errors` (down,
 /// right) against what the engine is told. Returns the last health of each.
 fn crowd(errors: &[(f64, f64)]) -> Vec<FrameHealth> {
-    crowd_with(errors, 0.0)
+    crowd_with(errors, 0.0, 3.0)
 }
 
-/// The same with the camera that much higher in the setup than it is.
-fn crowd_with(errors: &[(f64, f64)], too_high: f64) -> Vec<FrameHealth> {
+/// The same with the camera that much higher in the setup than it is, and with the
+/// nearest person that far ahead, the last one 8 m behind.
+fn crowd_with(errors: &[(f64, f64)], too_high: f64, nearest: f64) -> Vec<FrameHealth> {
     let mut engine = engine(None);
     let turned = |yaw: f64, down: f64| {
         let z = nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), yaw);
@@ -298,7 +299,7 @@ fn crowd_with(errors: &[(f64, f64)], too_high: f64) -> Vec<FrameHealth> {
                 let speed = 0.05 + 0.01 * f64::from(person * 5 % 8);
                 let speed = if person % 2 == 0 { speed } else { -speed };
                 let across = (start + speed * k as f64).rem_euclid(16.0) - 8.0;
-                let ahead = 3.0 + f64::from(person) / 3.0;
+                let ahead = nearest + f64::from(person) / 3.0;
                 let tall = 1.7 + 0.03 * f64::from(person * 7 % 10 - 5);
                 let feet = if person % 6 == 0 { 0.5 } else { 0.0 };
                 let pixel = |z: f64| {
@@ -362,13 +363,25 @@ fn a_camera_that_looks_up_or_down_is_reported() {
 #[test]
 fn a_camera_that_is_higher_or_lower_is_reported() {
     for (down, too_high) in [(0.0, 0.0), (0.05, 0.0), (0.0, 0.4), (0.0, -0.4)] {
-        let health = &crowd_with(&[(down, 0.0)], too_high)[0];
+        let health = &crowd_with(&[(down, 0.0)], too_high, 3.0)[0];
         let found = health.camera_height.expect("many people");
         assert!((found.height_m - 0.6).abs() < 0.1, "{too_high}: {found:?}");
         assert!((found.setup_m - 0.6 - too_high).abs() < 1e-9);
         let fault = health.faults.iter().any(|f| f == "camera_height");
         assert_eq!(fault, too_high != 0.0, "{down} {too_high}: {health:?}");
     }
+}
+
+#[test]
+fn people_whom_a_wrong_height_puts_too_far_away_still_tell_it() {
+    // 5 to 13 m ahead; with this setup, all but the first four come out more than 25 m away.
+    let health = &crowd_with(&[(0.0, 0.0)], 2.0, 5.0)[0];
+    let found = health.camera_height.expect("many people");
+    assert!((found.height_m - 0.6).abs() < 0.15, "{found:?}");
+    assert!(
+        health.faults.iter().any(|f| f == "camera_height"),
+        "{health:?}"
+    );
 }
 
 #[test]
