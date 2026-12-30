@@ -12,12 +12,15 @@
 //! both. If one of the two is turned, that shows, but not which of them. With
 //! more than a few degrees the two are no longer taken for one person, so all
 //! pairs of people at a similar distance are compared: those that are one
-//! person agree on the angle, the others are spread.
+//! person agree on the angle, the others are spread. While the robot turns, a
+//! time stamp that is off in one of the cameras looks just like an angle, but
+//! to the other side when the robot turns the other way. So images taken
+//! while it turns count only if both ways give the same angle.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nalgebra::{Vector2, Vector3};
-use robot_perception_core::SensorId;
+use nalgebra::{Matrix3, Vector2, Vector3};
+use robot_perception_core::{RigidTransform3D, SensorId};
 use serde::{Deserialize, Serialize};
 
 use crate::camera_height::BoxSlopes;
@@ -259,6 +262,47 @@ impl Turns {
     }
 }
 
+/// How the robot moves while an image is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Steady,
+    Left,
+    Right,
+}
+
+/// The turns between two cameras, by how the robot moved.
+#[derive(Debug, Clone, Default)]
+struct TurnsByMotion {
+    steady: Turns,
+    left: Turns,
+    right: Turns,
+}
+
+impl TurnsByMotion {
+    /// Angles that differ by less (rad) between turning left and right are the
+    /// same one. More, and the time stamps of a camera are off.
+    const SAME: f64 = 0.02;
+
+    fn of(&mut self, motion: Motion) -> &mut Turns {
+        match motion {
+            Motion::Steady => &mut self.steady,
+            Motion::Left => &mut self.left,
+            Motion::Right => &mut self.right,
+        }
+    }
+
+    fn estimate(&self) -> Option<(f64, f64, usize)> {
+        self.steady.estimate().or_else(|| {
+            let (left, right) = (self.left.estimate()?, self.right.estimate()?);
+            let apart = 0.5 * (left.0 - right.0).abs();
+            (2.0 * apart < Self::SAME).then(|| {
+                let std = (0.5 * left.1.hypot(right.1)).hypot(apart);
+                (0.5 * (left.0 + right.0), std, left.2.max(right.2))
+            })
+        })
+    }
+}
+
 /// Where a person was seen last, by which camera.
 #[derive(Debug, Clone)]
 struct Seen {
@@ -281,27 +325,36 @@ pub(crate) struct SeenPerson {
 pub(crate) struct CameraAngles {
     pitch: BTreeMap<SensorId, People>,
     /// By (camera, other camera), the smaller id first.
-    yaw: BTreeMap<(SensorId, SensorId), Turns>,
+    yaw: BTreeMap<(SensorId, SensorId), TurnsByMotion>,
     /// By camera: who was in its last image.
     last: BTreeMap<SensorId, Vec<Seen>>,
+    /// By camera: when its last image was taken, and how it was turned.
+    turned: BTreeMap<SensorId, (i64, Matrix3<f64>)>,
 }
 
 impl CameraAngles {
     /// Two images this far apart (ns) show a person in about the same place.
     const SAME_TIME_NS: i64 = 100_000_000;
+    /// A robot that turns faster (rad/s) is not steady: a time stamp that is
+    /// 0.1 s off is then an angle at the limit of the fault.
+    const MAX_TURN_RATE: f64 = 0.2;
+    /// Images further apart (ns) do not tell how fast the robot turns.
+    const MAX_GAP_NS: i64 = 1_000_000_000;
     /// Mean height of the people around, relative to the one configured.
     const MEAN_HEIGHT_STD: f64 = 0.03;
 
-    /// `eye`: where the camera is in the tracking frame. `height_std`: relative
+    /// `pose`: where the camera is in the tracking frame. `height_std`: relative
     /// deviation of people's heights.
     pub(crate) fn update(
         &mut self,
         sensor: SensorId,
         now: i64,
-        eye: &Vector3<f64>,
+        pose: &RigidTransform3D,
         people: &[SeenPerson],
         height_std: f64,
     ) -> (Option<CameraAngle>, Vec<CameraAngle>) {
+        let eye = pose.translation();
+        let motion = self.motion(sensor, now, pose);
         self.last.retain(|_, seen| {
             (seen.first()).is_some_and(|s| (now - s.now).abs() <= Self::SAME_TIME_NS)
         });
@@ -317,9 +370,9 @@ impl CameraAngles {
                     person.angles.height_share,
                 );
             }
-            if !person.angles.whole_width {
+            let (Some(motion), true) = (motion, person.angles.whole_width) else {
                 continue;
-            }
+            };
             for (other_sensor, seen) in &self.last {
                 for other in seen {
                     let then = other.position + person.velocity * ((now - other.now) as f64 * 1e-9);
@@ -347,7 +400,8 @@ impl CameraAngles {
                             -turn,
                         )
                     };
-                    self.yaw.entry(key).or_default().add(tracks, now, turn);
+                    let turns = self.yaw.entry(key).or_default().of(motion);
+                    turns.add(tracks, now, turn);
                 }
             }
             in_view.push(Seen {
@@ -384,6 +438,26 @@ impl CameraAngles {
             })
             .collect();
         (pitch, yaw)
+    }
+
+    /// How the robot has moved since the last image of the camera.
+    fn motion(&mut self, sensor: SensorId, now: i64, pose: &RigidTransform3D) -> Option<Motion> {
+        let rotation = *pose.rotation();
+        let (then, before) = self.turned.insert(sensor, (now, rotation))?;
+        let passed = now - then;
+        if !(1..=Self::MAX_GAP_NS).contains(&passed) {
+            return None;
+        }
+        let turn = rotation * before.transpose();
+        let turn = (turn[(1, 0)] - turn[(0, 1)]).atan2(turn[(0, 0)] + turn[(1, 1)]);
+        let rate = turn / (passed as f64 * 1e-9);
+        Some(if rate.abs() < Self::MAX_TURN_RATE {
+            Motion::Steady
+        } else if rate > 0.0 {
+            Motion::Left
+        } else {
+            Motion::Right
+        })
     }
 }
 
@@ -445,5 +519,61 @@ mod tests {
             }
         }
         assert_eq!(one.estimate(), None);
+    }
+
+    #[test]
+    fn a_time_stamp_that_is_off_is_not_an_angle() {
+        // 20 people whom both cameras see while the robot turns at 1 rad/s to
+        // the left and then to the right, one image each 0.1 s.
+        let found = |turned: f64, late_s: f64, ways: &[f64]| {
+            let mut angles = CameraAngles::default();
+            let (mut heading, mut now, mut last) = (0.0, 0, Vec::new());
+            for (way, rate) in ways.iter().enumerate() {
+                for k in 0..10 {
+                    now += 100_000_000;
+                    heading += rate * 0.1;
+                    let rotation = nalgebra::Rotation3::from_euler_angles(0.0, 0.0, heading);
+                    let rotation = rotation.into_inner();
+                    let pose = RigidTransform3D::new(rotation, Vector3::zeros()).unwrap();
+                    for camera in 0..2u32 {
+                        let off = f64::from(camera) * (turned + rate * late_s);
+                        let people: Vec<SeenPerson> = (0..20u32)
+                            .map(|id| {
+                                let speed = 0.05 * (f64::from(id * 7 % 20) - 9.5);
+                                let place = 0.06 * f64::from(id * id * 7 % 101);
+                                let at = place + 0.1 * speed * f64::from(k) + off;
+                                SeenPerson {
+                                    track_id: (way as u64 * 2 + u64::from(camera)) * 100
+                                        + u64::from(id),
+                                    position: 5.0 * Vector3::new(at.cos(), at.sin(), 0.0),
+                                    velocity: 5.0 * speed * Vector3::new(-at.sin(), at.cos(), 0.0),
+                                    angles: BoxAngles {
+                                        pitch: None,
+                                        height_share: 0.0,
+                                        slopes: None,
+                                        whole_width: true,
+                                    },
+                                }
+                            })
+                            .collect();
+                        last = angles
+                            .update(SensorId::new(camera), now, &pose, &people, 0.04)
+                            .1;
+                    }
+                }
+            }
+            last.first().map(|a| a.error_rad)
+        };
+        for ways in [&[0.0][..], &[1.0, -1.0], &[1.0, -1.0, 0.1]] {
+            let error = found(0.1, 0.0, ways).expect("a turned camera");
+            assert!((error - 0.1).abs() < 0.01, "{ways:?}: {error}");
+        }
+        // It could be either.
+        assert_eq!(found(0.1, 0.0, &[1.0]), None);
+        assert_eq!(found(0.0, 0.1, &[1.0]), None);
+        assert_eq!(found(0.0, 0.1, &[1.0, -1.0]), None);
+        // The robot stands again.
+        let error = found(0.0, 0.1, &[1.0, -1.0, 0.0]).unwrap();
+        assert!(error.abs() < 0.01, "{error}");
     }
 }

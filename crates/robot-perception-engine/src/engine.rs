@@ -1464,7 +1464,7 @@ impl CameraAssistedLidarEngine {
                 self.camera_angles.update(
                     sensor,
                     batch.event_time.as_nanos(),
-                    lidar_pose.translation(),
+                    &lidar_pose,
                     &people,
                     height_std,
                 )
