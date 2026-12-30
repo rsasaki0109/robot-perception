@@ -546,7 +546,7 @@ mod tests {
                                     track_id: (way as u64 * 2 + u64::from(camera)) * 100
                                         + u64::from(id),
                                     position: 5.0 * Vector3::new(at.cos(), at.sin(), 0.0),
-                                    velocity: Vector3::zeros(),
+                                    velocity: 5.0 * speed * Vector3::new(-at.sin(), at.cos(), 0.0),
                                     angles: BoxAngles {
                                         pitch: None,
                                         height_share: 0.0,
