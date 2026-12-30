@@ -165,8 +165,9 @@ With boxes from CODa's labels it is 45 before and 41 with the penalty.
   boxes fit it. The penalty makes such tracks more expensive.
 - **The colors** are a histogram of the chest and one of the legs, 200 numbers for each box, about 0.5 ms each. They help less where people wear the same, as in
   a warehouse, or in poor light. That was not measured, nor anything indoors.
-- Both only decide who gets a box. No box that is near enough to a track is refused for its colors: that saved a few changes more, but up to 5 % of the people at 10 to 15 m were then not found.
-  As it is now, the positions and the people found stay the same within about 1 %, and up to 3 % at 15 to 25 m.
+- Both only decide who gets a box. No box that is near enough to a track is refused for its colors: that saved a few changes more, but about 5 % of the people found at 10 to 15 m were then lost.
+  As it is now, about as many people are found (up to 1 % fewer within 15 m, 3 % beyond), and the median errors along the view differ by 0.04 m at most from 5 m on. Not all is as good: with
+  `yolox_s` on KITTI, the 90 % error at 5 to 10 m grew from 0.78 to 1.01 m.
 - They were chosen on CODa, with an eye on KITTI, so KITTI is not an untouched test. In a dense crowd ids still change: do not build on an id for longer than somebody is in plain view.
 
 [`scripts/camera/id_switches.py`](../scripts/camera/id_switches.py) counts them. The other tables on this page are from before these two.
