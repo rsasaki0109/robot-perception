@@ -221,7 +221,7 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
 
     from unittest import mock
     try:
-        with mock.patch("robot_perception_ros.detector_node.time.monotonic", lambda: clock[0]):
+        with mock.patch("robot_perception_ros.views.time.monotonic", lambda: clock[0]):
             assert show(None, 1) == [0, 0], "the other camera has not started"
             assert min(show(scene, 4)) >= 39
             covered = show(taped, 10)
@@ -329,3 +329,68 @@ def test_a_covered_camera_is_named(ros):
     assert said["person_detector: right image"] == (DiagnosticStatus.WARN, lens.SAYS["covered"])
     left, right = command.seen.boxes
     assert left.looks == (False, "ok") and right.looks == (True, lens.SAYS["covered"])
+
+
+def test_the_boxes_of_another_detector_pass_while_every_camera_sees(ros):
+    """image_check_node, with two cameras of which one gets covered."""
+    from diagnostic_msgs.msg import DiagnosticArray
+
+    from robot_perception_ros.image_check_node import ImageCheckNode
+
+    node = ImageCheckNode(parameter_overrides=[Parameter("cameras", value=["left", "right"]), Parameter("stop_when_blind", value=True)])
+    robot, got, said, blind = rclpy.create_node("robot"), {"left": [], "right": []}, {}, []
+    robot.create_subscription(DiagnosticArray, "/diagnostics", lambda m: said.update({s.name: s.message for s in m.status}), 10)
+    cameras = {name: robot.create_publisher(Image, name + "/image", 1) for name in got}
+    detectors = {name: robot.create_publisher(Detection2DArray, name + "/detections_in", 10) for name in got}
+    for name in got:
+        robot.create_subscription(Detection2DArray, name + "/detections", got[name].append, 10)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(robot)
+    k = [0]
+
+    def run(right, until, seconds=15.0):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not until():
+            k[0] += 1
+            for name, pixels in (("left", scene(k[0])), ("right", right(k[0]))):
+                cameras[name].publish(image("rgb8", pixels))
+                message = message_of(image("rgb8", pixels).header, [(0, (1.0, 2.0, 3.0, 8.0), 0.5)])
+                message.header.stamp.sec, message.header.frame_id = k[0], name
+                detectors[name].publish(message)
+            again = time.monotonic() + 0.1
+            while time.monotonic() < again:
+                executor.spin_once(timeout_sec=0.02)
+        return until()
+
+    try:
+        assert run(scene, lambda: min(map(len, got.values())) >= 10)
+        for name, messages in got.items():
+            last = messages[-1]
+            assert last.header.frame_id == name and last.detections[0].bbox.size_y == 6.0
+        covered = lambda k: scene(k, 0.0, 90.0)  # noqa: E731
+        assert run(covered, lambda: node.blind == ["right"] and "covered" in said.get("image_check: right image", ""))
+        assert "right cannot see" in said["image_check: left image"]
+        blind = [len(messages) for messages in got.values()]
+        run(covered, lambda: False, 1.0)
+        assert [len(messages) for messages in got.values()] == blind
+        assert run(scene, lambda: min(len(m) - n for m, n in zip(got.values(), blind)) >= 5)
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        robot.destroy_node()
+
+
+def test_only_warns_by_default(ros):
+    from robot_perception_ros.image_check_node import ImageCheckNode
+
+    node = ImageCheckNode(parameter_overrides=[Parameter("cameras", value=["left"])])
+    try:
+        assert node.count_publishers("left/detections") == 0 == node.count_subscribers("left/detections_in")
+        assert node.views[0].detections == "/left/detections", "by which check_camera knows whose image it is"
+        good = image("rgb8", scene())
+        for _ in range(5):  # faster than needed
+            node.look(good, node.views[0])
+        assert len(node.views[0].watch.history) == 1
+    finally:
+        node.destroy_node()

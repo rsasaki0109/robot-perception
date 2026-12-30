@@ -101,6 +101,24 @@ Uncompressed images of 1 MB and more often do not arrive if the camera's driver 
 through, and all of them with a reliable publisher. The detector subscribes as the driver publishes. So set the driver to reliable, or use
 compressed or smaller images, if `/diagnostics` tells of gaps.
 
+### The images with your own detector
+
+`detector_node` looks at the images itself. With another detector, `image_check_node` tells in `/diagnostics` when [a camera cannot see](../../docs/camera-only.md#a-camera-that-cannot-see):
+
+```bash
+ros2 run robot_perception_ros image_check_node --ros-args -r image:=/camera/image_rect
+```
+
+To [stop the robot](../../docs/camera-only.md#stop-while-a-camera-cannot-see) then, let the boxes go through this node. It passes them on unchanged as `detections`, for the tracker node, but only while every camera sees:
+
+```bash
+ros2 run robot_perception_ros image_check_node --ros-args -p stop_when_blind:=true \
+    -r image:=/camera/image_rect -r detections_in:=/my_detector/boxes
+```
+
+The parameters `compressed` and `cameras` (`<name>/image`, `<name>/detections_in`, `<name>/detections`) are the same as above. It takes `Detection2DArray`. The way through the node took 0.4 ms (median), and
+the node 7 % of a core for 1280x720 images at 10 Hz, 23 % for 1920x1080 at 30 Hz.
+
 ### Check a camera after mounting it
 
 ```bash

@@ -488,7 +488,7 @@ On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was
 - A small spot on the lens, or tape over less than about 45 % of the image, is not noticed.
 - By default it only warns, and the robot drives on. It can [stop](#stop-while-a-camera-cannot-see) instead.
 - A simulated camera without noise that stands still gives the same image again and again. Set `check_images: false` there.
-- It takes about 2 ms for an image. With your own detector there is no such check.
+- It takes about 2 ms for an image. With your own detector, [`image_check_node`](../ros2/robot_perception_ros#the-images-with-your-own-detector) does the same.
 
 ### Stop while a camera cannot see
 
@@ -506,6 +506,7 @@ Simulated drive at up to 0.8 m/s with the real detector (`yolox_tiny`), tracker 
 - **It drives blind first**: more than a metre here, and with half a covered lens, blur or a frozen image, where it waits for 3 s, about 2 m (1.7 to 2.5 m in 10 runs in which it always waited so long). It is no safety function.
 - Whoever covers the whole lens for about 0.8 s stops the robot for a moment. In 42 simulated passes in front of real images for each length, 0.6 s never did, and 0.8 s always.
 - What is taken for a bad image without being one, like a plain wall right in front of the camera, stops the robot, too, and it stays there until the view changes. So it is off by default.
+- With your own detector, its boxes have to go through [`image_check_node`](../ros2/robot_perception_ros#the-images-with-your-own-detector). The robot stood after 1.6 to 1.7 s and 1.0 to 1.2 m then (one and two cameras, 4 runs each, `--own-detector`).
 - Half a covered image stops the detections of the people in the other half.
 - Nav2 ends its action when it waits too long for the costmap. The robot only drives on by itself if the goal is sent again, as Nav2's behaviour trees usually do and the simulation does every second.
 - `require_tracks` of the layer has to be `true`, as it is by default. Everything else that uses the tracks gets none in that time, either.
