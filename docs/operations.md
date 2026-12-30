@@ -1160,8 +1160,8 @@ Measured on 71 pieces of CODa with 6299 scans (10.5 min at 10 Hz, a 128-ring LiD
 | half left | 40, 90, 180, 360 degrees | 0 of 64 |
 
 - All were found after 1.0 s, and were over with the first free scan.
-- **Without a cover it was never blind**, also with only 16 of the rings, and without the points beyond 30, 20, 10 or 5 m. But the limits were chosen on these recordings, and 10 min are not much. In three places somebody
-  stood so close that a part of 30 degrees nearly vanished, for up to 0.6 s. So the wait is 1 s; somebody who leans on the robot for longer stops it.
+- **Without a cover it was never blind**, also with only 16 of the rings, and without the points beyond 30, 20, 10 or 5 m. But the limits were chosen on these recordings, and 10 min are not much. In four places something
+  passed the LiDAR at about 0.4 m and hid a part of 30 degrees, for up to 3 scans in a row. So the wait is 1 s. Somebody who stands that close for longer stops the robot.
 - With `min_range` 1 m instead of 0.5 m, 9 of the 71 pieces have a false alarm.
 - **Not found:** a cover narrower than 40 degrees, a film or dirt that lets half of the points through, and a plate further away than 0.5 m.
 - Real covers, indoor recordings and other LiDARs were not tested. Glass, black walls or an open place without ground in view may give so few points that it looks like a cover. So look at `/diagnostics` for a while before you set `stop_when_blind`.
