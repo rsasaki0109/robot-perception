@@ -65,7 +65,8 @@ bool TracksLayer::circles(std::vector<Circle> & out)
   }
   const double age = (clock_->now() - rclcpp::Time(tracks->header.stamp, clock_->get_clock_type())).seconds();
   if (std::abs(age) > max_age_) {
-    RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "%s: the newest tracks are %.1f s old", name_.c_str(), age);
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "%s: the newest tracks are %.2f s old, max_age is %.2f", name_.c_str(), age,
+      max_age_);
     return false;
   }
   tf2::Transform transform;
