@@ -6,6 +6,7 @@ import sys
 import time
 
 import rclpy
+import yaml
 from derived_object_msgs.msg import ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray
 from rcl_interfaces.srv import GetParameters
@@ -25,6 +26,12 @@ PARAMETERS = ("base_frame", "tracking_frame", "ground_z", "rectified", "min_scor
 FIND_S = 8.0  # for the discovery of the nodes
 ENOUGH_S = 15.0  # it ends sooner than asked if everything is known by then ...
 COMPARE_S = 45.0  # ... and waits so long if hardly anybody is seen by two cameras at once: their images may not overlap
+
+
+def pose_of(tf):
+    """(rotation as rows, translation)"""
+    q, t = tf.rotation, tf.translation
+    return convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z]
 
 
 class CheckNode(Node):
@@ -115,6 +122,22 @@ class CheckNode(Node):
             if value is not None:
                 setattr(self if name == "min_score" else self.seen, name, value)
 
+    def joints(self, frame):
+        """The transforms from the base frame to `frame`, [] if that is not below the base frame."""
+        parents = {name: about["parent"] for name, about in (yaml.safe_load(self.tf_buffer.all_frames_as_yaml()) or {}).items()}
+        found = []
+        while frame != self.seen.base_frame:
+            parent = parents.get(frame)
+            if parent is None or len(found) > len(parents):
+                return []
+            try:
+                tf = self.tf_buffer.lookup_transform(parent, frame, Time()).transform
+            except TransformException:
+                return []
+            found.insert(0, (parent, frame, *pose_of(tf)))
+            frame = parent
+        return found
+
     def finish(self, seconds):
         """What there is to know at the end."""
         self.seen.seconds = seconds
@@ -135,8 +158,8 @@ class CheckNode(Node):
             except TransformException as error:
                 c.transform_error = str(error)
                 continue
-            q, t = tf.rotation, tf.translation
-            c.transform = convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z]
+            c.transform = pose_of(tf)
+            c.joints = self.joints(c.info.header.frame_id)
         for b in self.seen.boxes:
             b.silent = time.monotonic() - self.last.get(b.topic, float("-inf"))
             b.publishers, b.images = self.count_publishers(b.topic), self.detector_images(b.topic)

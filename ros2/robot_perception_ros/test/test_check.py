@@ -4,6 +4,7 @@ import dataclasses
 import math
 import os
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -181,12 +182,92 @@ def test_it_listens_until_two_cameras_are_compared():
         assert (check.is_enough(found, False), check.is_enough(found, True)) == (before, after), found
 
 
+def turned(roll, pitch, yaw):
+    """A rotation as rows, from the angles of a URDF."""
+    (a, b), (c, d), (e, f) = ((math.cos(x), math.sin(x)) for x in (roll, pitch, yaw))
+    return [[e * c, e * d * b - f * a, e * d * a + f * b], [f * c, f * d * b + e * a, f * d * a - e * b], [-d, c * b, c * a]]
+
+
+def transform(parent, child, xyz, rpy):
+    place = TransformStamped()
+    place.header.frame_id, place.child_frame_id = parent, child
+    t, q = place.transform.translation, place.transform.rotation
+    t.x, t.y, t.z = xyz
+    (a, b), (c, d), (e, f) = ((math.cos(x / 2), math.sin(x / 2)) for x in rpy)
+    q.x, q.y = b * c * e - a * d * f, a * d * e + b * c * f
+    q.z, q.w = a * c * f - b * d * e, a * c * e + b * d * f
+    return place
+
+
+def origins(text):
+    """{(parent, child): (xyz, rpy)} of what to put into TF."""
+    number = r"(-?[\d.]+)"
+    three = " ".join([number] * 3)
+    return {(m[0], m[1]): (list(map(float, m[2:5])), list(map(float, m[5:])))
+            for m in re.findall(rf'(\S+) -> (\S+): xyz="{three}" rpy="{three}"', text)}
+
+
+MAST = [("base_link", "mast", [0.1, 0.0, 0.3], [0.0, 0.0, 0.4]), ("mast", "camera_link", [0.0, 0.0, HEIGHT - 0.3], [0.0, 0.0, -0.4]),
+        ("camera_link", "optical", [0.0, 0.0, 0.0], [-math.pi / 2, 0.0, -math.pi / 2])]
+
+
+def with_joint(k, xyz, rpy):
+    """MAST with another joint k."""
+    return [(*joint[:2], xyz, rpy) if i == k else joint for i, joint in enumerate(MAST)]
+
+
+def pose_through(joints):
+    pose = turned(0.0, 0.0, 0.0), [0.0, 0.0, 0.0]
+    for _, _, xyz, rpy in joints:
+        pose = check.product(pose, (turned(*rpy), xyz))
+    return pose
+
+
+@pytest.mark.parametrize("what, said, down, height", [
+    ("camera_height", "0.93 m above the ground (+- 0.05, 21 people), TF and ground_z say 0.60 m (fault)", 0.0, 0.93),
+    ("camera_pitch", "0.050 rad further down than TF says (+- 0.004, 21 people), if its height is right (fault)", 0.05, HEIGHT),
+    ("camera_pitch", "0.050 rad further up than TF says (+- 0.004, 21 people), if its height is right (fault)", -0.05, HEIGHT)])
+@pytest.mark.parametrize("ground_z", [0.0, -0.2])
+def test_what_to_put_into_tf(what, said, down, height, ground_z):
+    joints = MAST if ground_z == 0.0 else with_joint(0, [0.1, 0.0, 0.1], MAST[0][3])
+    seen = good()
+    seen.ground_z = ground_z
+    camera = seen.cameras[0]
+    camera.transform = pose_through(joints)
+    camera.joints = [(parent, child, turned(*rpy), xyz) for parent, child, xyz, rpy in joints]
+    seen.diagnostics.append((what, {f"{what} camera": said}))
+    state, text = next((state, text) for state, name, text in check.verdicts(seen) if name == what)
+    assert state == CHECK and text.startswith(said.removesuffix(" (fault)") + "\n")
+    found = origins(text)
+    assert list(found) == [("base_link", "mast"), ("mast", "camera_link")]
+    for k, (xyz, rpy) in enumerate(found.values()):  # each of them alone
+        rotation, place = pose_through([(*joint[:2], xyz, rpy) if i == k else joint for i, joint in enumerate(joints)])
+        assert place == pytest.approx([0.1, 0.0, height + ground_z], abs=2e-4)
+        assert [row[2] for row in rotation] == pytest.approx([math.cos(down), 0.0, -math.sin(down)], abs=2e-4)
+        assert [row[0] for row in rotation] == pytest.approx([0.0, -1.0, 0.0], abs=2e-4)
+
+
+def test_without_the_joints_it_says_the_pose_of_the_optical_frame():
+    seen = good()
+    seen.diagnostics.append(("camera_height", {"camera_height camera": "0.93 m above the ground (+- 0.05, 21 people), TF (fault)"}))
+    text = next(text for _, what, text in check.verdicts(seen) if what == "camera_height")
+    assert origins(text) == {("base_link", "optical"): ([0.2, 0.0, 0.93], pytest.approx([-math.pi / 2, 0.0, -math.pi / 2], abs=1e-4))}
+
+
+@pytest.mark.parametrize("angles", [(0.1, -0.2, 3.0), (-1.5708, 0.0, -1.5708), (0.3, math.pi / 2, 0.0), (0.3, -math.pi / 2, 0.0)])
+def test_the_angles_are_those_of_a_urdf(angles):
+    ((_, rpy),) = origins("a -> b: " + check.urdf((turned(*angles), [0.0, 0.0, 0.0]))).values()
+    for row, expected in zip(turned(*rpy), turned(*angles)):
+        assert row == pytest.approx(expected, abs=2e-4)
+
+
 class Crowd(Node):
     """People who walk across, 3 to 11 m ahead, seen by cameras at HEIGHT, each turned to the left by its yaw. What TF
     says of a camera, and what it publishes, can be wrong."""
 
     def __init__(self, cameras, turns=False):
         """cameras: {name: {"yaw", "height" and "turned" in TF, "tf", "info", "stops_after", "early": its time stamps (s)}}.
+        "joints" in place of the first three: [(parent, child, xyz, rpy)].
         turns: the robot does, to the left and to the right."""
         super().__init__("crowd")
         self.cameras, self.begin, self.turns = cameras, time.monotonic(), turns
@@ -197,6 +278,9 @@ class Crowd(Node):
             self.pubs[name] = [self.create_publisher(kind, topic, 10)
                                for kind, topic in zip((CameraInfo, Detection2DArray), topics)]
             if not camera.get("tf", True):
+                continue
+            if "joints" in camera:
+                places.extend(transform(*joint) for joint in camera["joints"])
                 continue
             place = TransformStamped()
             place.header.frame_id, place.child_frame_id = "base_link", name + "_optical" if name else "optical"
@@ -284,6 +368,18 @@ def test_the_command_finds_the_tracker_and_judges(height_in_tf, code, expected, 
                          remaps=("detections:=/detections", "camera_info:=/camera_info"))
     assert expected in text, text
     assert found == code, text
+
+
+@pytest.mark.parametrize("k, xyz, rpy, what", [
+    (0, [0.1, 0.0, 0.9], [0.0, 0.0, 0.4], "camera_height"), (1, [0.0, 0.0, HEIGHT - 0.3], [0.0, 0.06, -0.4], "camera_pitch")])
+def test_what_it_says_puts_it_right(k, xyz, rpy, what, monkeypatch, capsys):
+    remaps = "detections:=/detections", "camera_info:=/camera_info"
+    code, text = judged({"": {"joints": with_joint(k, xyz, rpy)}}, 20.0, monkeypatch, capsys, remaps=remaps)
+    assert code == 1 and f"CHECK   {what}: " in text, text
+    found = origins(text)
+    assert list(found) == [joint[:2] for joint in MAST[:2]], text
+    code, text = judged({"": {"joints": with_joint(k, *found[MAST[k][:2]])}}, 20.0, monkeypatch, capsys, remaps=remaps)
+    assert code == 0, text
 
 
 @pytest.mark.parametrize("wrong, expected", [

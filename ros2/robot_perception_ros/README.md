@@ -115,10 +115,18 @@ OK      /detections: 10.0 images a second
 OK      delay of the boxes: 66 ms after the time stamp of their image
 OK      people: 758 boxes
 CHECK   camera_height: 1.78 m above the ground (+- 0.13, 19 people), TF and ground_z say 1.17 m
+        If a ruler agrees, and the people do not stand on a pavement, this puts it right. Then check again:
+        base_link -> camera_link: xyz="0.2000 0.0000 0.0500" rpy="0.0000 0.0000 0.0000"
 UNSURE  camera_pitch: correct the height first
 OK      pose of the robot: base_link in odom is known for the images
 OK      tracks: up to 15 people at once, 70 ms after the time stamp of the image
 ```
+
+For a wrong height or pitch it says what to put into TF: the `<origin>` of a joint in the URDF, or the numbers for `static_transform_publisher`. If several transforms lie between
+`base_frame` and the camera, there is a line for each, and one of them is to be changed. It changes nothing itself: the number is an estimate, so measure first. If the height was right and
+`ground_z` wrong, correct that instead. Of 75 runs on [KITTI and CODa](../../docs/camera-only.md#its-height) with a height off by 0.4 to 0.5 m, a pitch off by 0.05 rad, or both, 63 raised a fault. With these numbers put in, it
+was gone in all 63, after one correction in 49 of them and two in 14. The height was then right within 0.10 m on CODa and 0.18 m on KITTI. The pitch was right within 0.01 rad on CODa where it had been wrong; on
+KITTI it mostly kept KITTI's own error of 0.01 to 0.02 rad, and once the 0.05 rad. In 3 runs a wrong height first looked like a pitch, or left one, of about 0.03 rad.
 
 It ends after 15 s if everything is known by then, and after 2 minutes at the latest (`--seconds`). Its exit code is 0 if all is well, 1 if there is something to check, 2 if something
 is not known. The height and the pitch need [8 people](../../docs/camera-only.md#its-height), but the same ones may come and go: in a simulation it took three people 42 to
