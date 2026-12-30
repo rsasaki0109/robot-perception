@@ -469,6 +469,7 @@ class Backlog:
 
 
 FAULT = " (fault)"  # at the end of a value that is one
+SUSPECTED = " (not sure yet)"  # at the end of a value that may become one within seconds
 
 
 def with_camera_names(health, names):
@@ -490,7 +491,7 @@ def with_camera_names(health, names):
     if height:
         angles[f"camera_height {name(height['sensor_id'])}"] = (
             f"{height['height_m']:.2f} m above the ground (+- {height['std_m']:.2f}, {height['people']} people), "
-            f"TF and ground_z say {height['setup_m']:.2f} m{fault('camera_height')}")
+            f"TF and ground_z say {height['setup_m']:.2f} m{SUSPECTED if height.get('suspected') else fault('camera_height')}")
     for yaw in health.get("camera_yaw") or []:
         # The same for both cameras: say it once.
         if yaw["sensor_id"] < yaw["other_sensor_id"]:

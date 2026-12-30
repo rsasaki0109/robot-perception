@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from robot_perception_ros import camera
-from robot_perception_ros.convert import FAULT
+from robot_perception_ros.convert import FAULT, SUSPECTED
 
 OK, UNSURE, CHECK = "OK", "UNSURE", "CHECK"
 NOTE = "NOTE"  # not known, and maybe never: does not count
@@ -153,8 +153,9 @@ def of_two(seen, what, left, right):
 
 
 def wrong_height(seen, name):
+    """Whether the height is wrong, or may be."""
     found = values_of(seen, "camera_height", name)
-    return found is not None and found[1]
+    return found is not None and (found[1] or found[0].endswith(SUSPECTED))
 
 
 def of_people(seen, b):
@@ -173,7 +174,7 @@ def of_people(seen, b):
         if what == "camera_pitch" and wrong_height(seen, b.name):
             yield UNSURE, what, "correct the height first"
         elif found:
-            yield CHECK if found[1] else OK, what, found[0]
+            yield CHECK if found[1] else UNSURE if found[0].endswith(SUSPECTED) else OK, what, found[0]
         else:
             yield UNSURE, what, PEOPLE_HINT
 

@@ -390,6 +390,9 @@ def test_the_height_of_a_camera_is_compared_with_tf():
     assert message == "camera_height"
     assert dict(values)["camera_height left"] == (
         "0.93 m above the ground (+- 0.05, 21 people), TF and ground_z say 0.60 m (fault)")
+    values = convert.with_camera_names({"faults": [], "camera_height": {
+        "sensor_id": 2, "height_m": 0.93, "std_m": 0.05, "setup_m": 0.6, "people": 21, "suspected": True}}, {2: "left"})["camera_angles"]
+    assert values["camera_height left"].endswith("TF and ground_z say 0.60 m (not sure yet)")
 
 
 def test_people_without_a_position_say_what_to_check():

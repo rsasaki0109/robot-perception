@@ -86,6 +86,15 @@ def test_only_what_is_wrong_is_to_check(change, item):
     assert check.report(check.verdicts(seen))[1] == 1
 
 
+def test_a_height_that_may_be_wrong_is_waited_for():
+    seen = good()
+    seen.diagnostics.append(("camera_pitch", {"camera_height camera": "0.9 m above (not sure yet)",
+                                              "camera_pitch camera": "0.06 rad further up (fault)"}))
+    found = check.verdicts(seen)
+    assert {what for state, what, _ in found if state == UNSURE} == {"camera_height", "camera_pitch"}
+    assert not check.is_enough(found, compared=True)
+
+
 def test_without_people_it_does_not_know():
     seen = good()
     seen.boxes[0].boxes = seen.most_tracks = 0
