@@ -27,7 +27,7 @@ from sensor_msgs.msg import CameraInfo  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose  # noqa: E402
 
-from robot_perception_ros.camera import Camera  # noqa: E402
+from robot_perception_ros.camera import Camera, Source  # noqa: E402
 from robot_perception_ros.tracker_node import TrackerNode  # noqa: E402
 
 CLI = os.environ.get(
@@ -209,3 +209,87 @@ def test_people_from_the_boxes_of_a_moving_camera():
         assert math.hypot(v.x, v.y - speed) < 0.35, (v.x, v.y)
         # Along the view less certain than across.
         assert person.pose.covariance[0] > person.pose.covariance[7]
+
+
+def play(arrivals, wait=0.15):
+    """Feeds (arrival, camera, stamp) in seconds as the node does; (images lost, mean time waited) after the first 10 s."""
+    sources, queue, taken, lost, waits = {name: Source(name, k) for k, name in enumerate("ab")}, [], -1.0, 0, []
+    events = sorted(arrivals)
+    now, end = 0.0, events[-1][0] + 1.0
+    while now < end:
+        while events and events[0][0] <= now:
+            at, name, stamp = events.pop(0)
+            others = [s for s in sources.values() if s.name != name]
+            sources[name].arrive(int(stamp * 1e9), at, others, wait)
+            queue.append((stamp, at, name))
+            queue.sort()
+        while queue:
+            stamp, at, name = queue[0]
+            if any(now - at < s.worth_waiting(int(stamp * 1e9), now, wait) for s in sources.values() if s.name != name):
+                break
+            queue.pop(0)
+            if at > 10.0:
+                waits.append(now - at)
+                lost += stamp < taken
+            taken = max(taken, stamp)
+        now += 0.002
+    return lost, sum(waits) / len(waits)
+
+
+def two_cameras(phase, delay, seconds=40):
+    """Images of 10 a second; the second camera is `phase` behind the first and takes `delay` longer."""
+    return [(k / 10 + shift + 0.03 + more, name, k / 10 + shift)
+            for name, shift, more in (("a", 0.0, 0.0), ("b", phase, delay)) for k in range(seconds * 10)]
+
+
+def in_turn(arrivals, busy):
+    """The same after one detector that needs `busy` seconds for an image, takes the newest, and the cameras in turn."""
+    out, free, turn, waiting = [], 0.0, {"a": -1.0, "b": -1.0}, {}
+    events = sorted(arrivals)
+    while events or waiting:
+        if not waiting:
+            free = max(free, events[0][0])
+        while events and events[0][0] <= free:
+            _, name, stamp = events.pop(0)
+            waiting[name] = stamp
+        name = min(waiting, key=turn.get)
+        turn[name] = free
+        free += busy
+        out.append((free, name, waiting.pop(name)))
+    return out
+
+
+def test_waits_only_for_cameras_that_send_too_late():
+    # The images of one detector on a slow CPU come in order: no waiting.
+    for phase in (0.0, 0.03, 0.07):
+        lost, waited = play(in_turn(two_cameras(phase, 0.0), 0.11))
+        assert lost == 0 and waited < 0.005, (phase, lost, waited)
+    # With a faster one some come in the wrong order: they are waited for.
+    for busy in (0.037, 0.06, 0.08):
+        for phase in (0.0, 0.03, 0.05, 0.07):
+            lost, waited = play(in_turn(two_cameras(phase, 0.0), busy))
+            assert lost == 0 and waited < 0.05, (busy, phase, lost, waited)
+    # The second camera's images are older than those of the first that came before them.
+    for phase, delay in ((0.0, 0.0), (0.09, 0.03), (0.08, 0.05), (0.05, 0.0)):
+        lost, _ = play(two_cameras(phase, delay))
+        assert lost <= 1, (phase, delay, lost)
+    assert play(two_cameras(0.09, 0.03))[1] > 0.005
+
+
+def test_one_image_in_the_wrong_order_brings_the_waiting_back():
+    arrivals = two_cameras(0.05, 0.0)
+    odd = [k for k, (_, name, stamp) in enumerate(arrivals) if name == "b" and int(stamp) in (20, 21)]
+    for k in odd:  # for 2 s this camera needs 60 ms more
+        at, name, stamp = arrivals[k]
+        arrivals[k] = (at + 0.06, name, stamp)
+    lost, _ = play(arrivals)
+    assert lost == 1
+
+
+def test_a_camera_that_was_silent_is_new_again():
+    source, other = Source("a", 2), Source("b", 3)
+    for k in range(100):
+        source.arrive(k * 10**8, k / 10, [other], 0.05)
+    assert source.worth_waiting(10**11, 9.95, 0.05) == 0.0
+    source.arrive(120 * 10**8, 12.0, [other], 0.05)
+    assert source.worth_waiting(13 * 10**9, 12.05, 0.05) == 0.05
