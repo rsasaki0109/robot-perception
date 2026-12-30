@@ -23,7 +23,8 @@ from robot_perception_ros import check, convert
 
 PARAMETERS = ("base_frame", "tracking_frame", "ground_z", "rectified", "min_score")
 FIND_S = 8.0  # for the discovery of the nodes
-ENOUGH_S = 15.0  # it ends sooner than asked if everything is known by then
+ENOUGH_S = 15.0  # it ends sooner than asked if everything is known by then ...
+COMPARE_S = 45.0  # ... and waits so long for people whom two cameras see at once: their images may not overlap
 
 
 class CheckNode(Node):
@@ -34,6 +35,7 @@ class CheckNode(Node):
         self.tracker = None  # (name, namespace)
         self.min_score = 0.0
         self.seen = None
+        self.last = {}  # topic of boxes: when the last ones came
 
     def topics(self, of_node, kind):
         """Names of the topics with messages of the type that a node subscribes to (`of_node` is bound to it)."""
@@ -88,6 +90,7 @@ class CheckNode(Node):
 
     def on_boxes(self, message, boxes):
         boxes.ages.append(self.age(message.header))
+        self.last[boxes.topic] = time.monotonic()
         boxes.boxes += sum(any(r.hypothesis.score >= self.min_score for r in d.results) for d in message.detections)
 
     def on_tracks(self, message):
@@ -115,6 +118,14 @@ class CheckNode(Node):
     def finish(self, seconds):
         """What there is to know at the end."""
         self.seen.seconds = seconds
+        names = {}
+        for _, values in self.seen.diagnostics:
+            for key, topic in values.items():
+                what, _, name = key.partition(" ")
+                if what in ("camera_info", "detections"):
+                    names[topic] = name
+        for topic in (*self.seen.cameras, *self.seen.boxes):
+            topic.name = names.get(topic.topic, "")
         for c in self.seen.cameras:
             c.publishers = self.count_publishers(c.topic)
             if c.info is None:
@@ -127,6 +138,7 @@ class CheckNode(Node):
             q, t = tf.rotation, tf.translation
             c.transform = convert.quaternion_to_matrix(q.x, q.y, q.z, q.w), [t.x, t.y, t.z]
         for b in self.seen.boxes:
+            b.silent = time.monotonic() - self.last.get(b.topic, float("-inf"))
             b.publishers, b.images = self.count_publishers(b.topic), self.detector_images(b.topic)
         return self.seen
 
@@ -151,12 +163,12 @@ def run(node, seconds):
     for b in node.seen.boxes:
         b.ages.clear()
     begin = time.monotonic()
-    code, look_at = 2, ENOUGH_S
-    while code == 2 and (passed := time.monotonic() - begin) < seconds:
+    done, look_at = False, ENOUGH_S
+    while not done and (passed := time.monotonic() - begin) < seconds:
         rclpy.spin_once(node, timeout_sec=min(seconds - passed, 0.2))
         if passed >= look_at:  # is everything known?
             look_at = passed + 1.0
-            code = check.report(check.verdicts(node.finish(passed)))[1]
+            done = check.is_enough(check.verdicts(node.finish(passed)), passed >= COMPARE_S)
     text, code = check.report(check.verdicts(node.finish(time.monotonic() - begin)))
     print("\n" + text)
     return code

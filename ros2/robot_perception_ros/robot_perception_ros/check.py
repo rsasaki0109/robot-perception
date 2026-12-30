@@ -4,18 +4,22 @@ No ROS in here."""
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import combinations
 
 from robot_perception_ros import camera
 from robot_perception_ros.convert import FAULT
 
 OK, UNSURE, CHECK = "OK", "UNSURE", "CHECK"
+NOTE = "NOTE"  # not known, and maybe never: does not count
 
 MIN_RATE = 3.0  # images per second; with 3.3 the positions stayed as good (docs/camera-only.md)
 MAX_AGE_S = 0.5  # the Nav2 layer stops the robot when the tracks are older
 MAX_AHEAD_S = 0.05
+MAX_SILENT_S = 2.0
 MIN_BOXES = 20
 OFTEN = 0.2  # a fault in fewer of the seconds comes and goes
 MIN_UPRIGHT = 0.3  # as in the engine (lift.rs)
+TRACKER_SAYS = "the tracker says"
 PEOPLE_HINT = ("needs at least 8 people seen from head to feet, near and far. The same ones may come and go: whoever was "
                "out of the image for more than 3 s counts again. The tracker remembers them until the next check")
 
@@ -24,6 +28,7 @@ PEOPLE_HINT = ("needs at least 8 people seen from head to feet, near and far. Th
 class Camera:
     """One `camera_info` topic of the tracker."""
     topic: str
+    name: str = ""  # of the camera, if there are several
     info: object = None  # the last message
     publishers: int = 0
     transform: tuple = None  # (rotation as rows, translation) from the optical frame to the base frame
@@ -34,7 +39,9 @@ class Camera:
 class Boxes:
     """One topic with the boxes of a detector."""
     topic: str
+    name: str = ""
     publishers: int = 0
+    silent: float = 0.0  # s since the last message
     ages: list = field(default_factory=list)  # s, from the stamp to the arrival here, of each message
     boxes: int = 0
     images: tuple = ()  # topics of the images that the detector node takes: (name, publishers, best effort)
@@ -69,11 +76,19 @@ def pieces(message):
     return found
 
 
+def values_of(seen, what, name):
+    """The tracker's last word on `what`, like camera_height, for a camera: (text, whether it is a fault) or None."""
+    text = None
+    for _, values in seen.diagnostics:
+        text = values.get(f"{what} {name or 'camera'}", text)
+    return None if text is None else (text.removesuffix(FAULT), text.endswith(FAULT))
+
+
 def of_camera(seen, c):
     """The calibration and the place of a camera."""
     if c.info is None:
-        yield CHECK, c.topic, ("nothing arrives, though somebody publishes it: a reliable subscriber of a best effort topic, or a "
-                               "camera that stands still?" if c.publishers else "nobody publishes it: is the camera running, and the "
+        yield CHECK, c.topic, ("nothing arrives, though somebody publishes it: does the camera send images, and does `ros2 topic "
+                               "echo` show it? If it does, compare the QoS with `ros2 topic info -v`" if c.publishers else "nobody publishes it: is the camera running, and the "
                                "launch argument `camera_info` right?")
         return
     try:
@@ -111,6 +126,9 @@ def of_boxes(seen, b):
             text += ", though there are images: see the log of the detector"
         yield CHECK, b.topic, text
         return
+    if b.silent > MAX_SILENT_S:
+        yield CHECK, b.topic, f"nothing for the last {b.silent:.0f} s: did the camera or the detector stop?"
+        return
     rate = len(b.ages) / seen.seconds
     text = f"{rate:.1f} images a second"
     if rate < MIN_RATE:
@@ -129,60 +147,90 @@ def of_boxes(seen, b):
         yield OK, "delay of the boxes", text
 
 
+def wrong_height(seen, name):
+    found = values_of(seen, "camera_height", name)
+    return found is not None and found[1]
+
+
+def of_people(seen, b):
+    """What the engine makes of the boxes of a camera."""
+    lost = values_of(seen, "camera_no_position", b.name)
+    if lost:
+        yield CHECK, "people", lost[0]
+    elif not b.boxes:
+        yield UNSURE, "people", "nobody was seen: let somebody walk in front of the camera"
+    elif b.boxes < MIN_BOXES:
+        yield UNSURE, "people", f"only {b.boxes} boxes"
+    else:
+        yield OK, "people", f"{b.boxes} boxes"
+    for what in ("camera_height", "camera_pitch"):
+        found = values_of(seen, what, b.name)
+        if what == "camera_pitch" and wrong_height(seen, b.name):
+            yield UNSURE, what, "correct the height first"
+        elif found:
+            yield CHECK if found[1] else OK, what, found[0]
+        else:
+            yield UNSURE, what, PEOPLE_HINT
+
+
 def of_tracks(seen):
-    """The robot's pose, the people and what the engine says of the camera."""
+    """The robot's pose, the tracks and what else the tracker says."""
     said = Counter(piece for message, _ in seen.diagnostics for piece in set(pieces(message)))
-    poses = [text for text in said if text.startswith("no transform to ")]
-    boxes = sum(b.boxes for b in seen.boxes)
-    if poses:
+    if any(text.startswith("no transform to ") for text in said):
         yield CHECK, "pose of the robot", (f"no transform from {seen.base_frame} to {seen.tracking_frame} at the time of the images: is the "
                                            "odometry running, and its clock the same as the camera's?")
     elif seen.track_ages:
         yield OK, "pose of the robot", f"{seen.base_frame} in {seen.tracking_frame} is known for the images"
-    values = {}
-    for _, latest in seen.diagnostics:
-        values.update(latest)
-    lost = {key: text for key, text in values.items() if key.startswith("camera_no_position")}
-    if lost:
-        for key, text in lost.items():
-            yield CHECK, key, text
-    elif not boxes:
-        yield UNSURE, "people", "nobody was seen: let somebody walk in front of the camera"
-    elif seen.most_tracks:
-        yield OK, "people", f"{boxes} boxes, up to {seen.most_tracks} people at once in the tracks"
-    elif boxes < MIN_BOXES:
-        yield UNSURE, "people", f"only {boxes} boxes"
-    elif seen.track_ages:
-        yield CHECK, "people", f"{boxes} boxes, but nobody in the tracks: were they farther than 25 m away, or never seen twice?"
     if seen.track_ages:
         age = median(seen.track_ages)
-        yield (CHECK if age > MAX_AGE_S else OK), "age of the tracks", f"{1e3 * age:.0f} ms" + (
-            ": the Nav2 layer takes them for lost beyond 500 ms" if age > MAX_AGE_S else "")
-    for what in ("camera_height", "camera_pitch"):
-        found = {key: text for key, text in values.items() if key.startswith(what)}
-        for key, text in found.items():
-            wrong = text.endswith(FAULT)
-            yield (CHECK if wrong else OK), key, text.removesuffix(FAULT)
-        if not found:
-            yield UNSURE, what, PEOPLE_HINT
-    known = re.compile(r"camera_height$|camera_pitch$|camera_no_position$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
+        text = f"up to {seen.most_tracks} people at once, {1e3 * age:.0f} ms after the time stamp of the image"
+        if age > MAX_AGE_S:
+            yield CHECK, "tracks", text + ": the Nav2 layer takes them for lost beyond 500 ms"
+        elif not seen.most_tracks and any(b.boxes >= MIN_BOXES for b in seen.boxes):
+            yield CHECK, "tracks", "nobody, though there are boxes: were they farther than 25 m away, or never seen twice?"
+        else:
+            yield OK, "tracks", text
+    follows = any(text.startswith("camera_") for text in said)  # the positions are wrong, too
+    for left, right in combinations([b.name for b in seen.boxes], 2):
+        # The tracker has them in its own order.
+        found = values_of(seen, "camera_yaw", f"{left} / {right}") or values_of(seen, "camera_yaw", f"{right} / {left}")
+        what = f"camera_yaw {left} / {right}"
+        if wrong_height(seen, left) or wrong_height(seen, right):
+            yield UNSURE, what, "correct the height first"
+        elif found:
+            yield CHECK if found[1] else OK, what, found[0]
+        else:
+            yield NOTE, what, "not compared: that needs 8 people whom both see at once, so images that overlap by a whole person"
+    known = re.compile(r"camera_(height|pitch|yaw|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
                        r"(.*: )?(no camera_info$|no transform |no detections for )")
     for text, count in said.items():
-        if count >= max(2, OFTEN * len(seen.diagnostics)) and not known.match(text):
-            yield CHECK, "the tracker says", f"{text}, in {count} of {len(seen.diagnostics)} s: see docs/operations.md"
+        if count >= max(2, OFTEN * len(seen.diagnostics)) and not known.match(text) and not (
+                follows and text.startswith("position_std")):
+            yield CHECK, TRACKER_SAYS, f"{text}, in {count} of {len(seen.diagnostics)} s: see docs/operations.md"
 
 
 def verdicts(seen):
-    """[(OK, UNSURE or CHECK, what, text)]"""
+    """[(OK, UNSURE, CHECK or NOTE, what, text)]. With several cameras, `what` begins with the name."""
     found = []
-    for c in seen.cameras:
-        found.extend(of_camera(seen, c))
-    for b in seen.boxes:
-        found.extend(of_boxes(seen, b))
+    for name in dict.fromkeys(x.name for x in (*seen.cameras, *seen.boxes)):
+        of_this = [v for c in seen.cameras if c.name == name for v in of_camera(seen, c)]
+        for b in seen.boxes:
+            if b.name == name:
+                of_this += [*of_boxes(seen, b), *of_people(seen, b)]
+        found += [(state, f"{name}: {what}" if name else what, text) for state, what, text in of_this]
     if not seen.diagnostics:
         found.append((CHECK, "/diagnostics", "nothing from the tracker: see its log"))
     found.extend(of_tracks(seen))
     return found
+
+
+def is_enough(found, compared):
+    """Whether to stop listening. compared: do not wait any longer for people whom two cameras see at once."""
+    states = {state for state, _, _ in found}
+    if any(state == CHECK and what != TRACKER_SAYS for state, what, _ in found):
+        return True
+    # What the tracker says may follow from two cameras turned against each other: wait for that.
+    return (compared or NOTE not in states) and (CHECK in states or UNSURE not in states)
 
 
 def report(found):
@@ -194,5 +242,5 @@ def report(found):
     elif states[UNSURE]:
         end, code = "Nothing wrong was found, but not everything could be judged.", 2
     else:
-        end, code = "All is well.", 0
+        end, code = "All is well, apart from what the NOTE says could not be compared." if states[NOTE] else "All is well.", 0
     return "\n".join([*lines, "", end]), code

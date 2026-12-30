@@ -228,7 +228,21 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
 
 **Between cameras**, somebody whom two see at once must be in the same direction for both. `health.camera_yaw` has the difference
 from 8 people on, with the fault `camera_yaw`. It cannot tell which of the two is turned. The images must overlap so far that a whole
-person fits, 10 degrees at 3 m. This was only tested in simulation. A single camera's yaw is not checked.
+person fits, 10 degrees at 3 m. A single camera's yaw is not checked.
+
+With more than about 0.05 rad the tracker no longer takes the two for one person. So all pairs of people at a similar distance are compared: those who are one person agree
+on the angle, up to 0.35 rad. This was only tested in simulation, 20 s with 12 or 24 people who walk across 3 to 11 m ahead, and boxes with noise and misses:
+
+| Two cameras | Fault with images that overlap by 21 degrees | by 10 degrees |
+| --- | --- | --- |
+| turned by 0.03 or 0.05 rad | in 24 of 24 | 23 of 24 |
+| turned by 0.07 to 0.3 rad | in 48 of 48 | 39 of 48 |
+| right, with 24 or 40 people | in none of 32 | none of 32 |
+
+- The angle was right within 0.005 rad. In 96 more runs of right cameras whose images overlap by 4 degrees or not at all, there was no fault either.
+- It needs people who walk differently. While all walk side by side, somebody and their neighbour look like one person, and nothing is reported.
+- A camera turned so far outwards that the images no longer overlap is not found.
+- A wrong height gives wrong positions, and so a wrong `camera_yaw`, too. Correct the height first.
 
 **Far off, nobody gets a position:** with `base_link` above the ground and no `ground_z`, a height typed wrongly, or the camera's body frame
 where its optical one belongs, there may be boxes and yet no tracks. `camera_no_position` says so when more than half of the people within 15 m,
