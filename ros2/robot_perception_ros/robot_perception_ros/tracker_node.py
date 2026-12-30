@@ -594,6 +594,10 @@ def main():
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        # Told to end at the wrong moment, which is no error.
+        if rclpy.ok():
+            raise
     finally:
         # On Ctrl-C both the terminal and `ros2 launch` send SIGINT; the second
         # one must not interrupt the cleanup.

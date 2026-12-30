@@ -198,6 +198,50 @@ your program, the time is lost in your program. It includes the time that this c
 an array (with 200 people it showed 30 ms, the tracker took about 15). Compare ages only between
 computers with synchronized clocks.
 
+## Warn people who walk towards the robot
+
+Nav2 cannot always step aside for somebody who does not look
+([measured](../../docs/camera-only.md#driving-with-nav2)). `approach_node` tells your horn, light or voice when to make itself noticed:
+
+```bash
+ros2 launch robot_perception_ros tracker.launch.py approach:=true ...   # or camera.launch.py
+ros2 topic echo /approach/warning
+```
+
+| topic | type | |
+| --- | --- | --- |
+| `approach/warning` | `std_msgs/Bool` | true while somebody walks towards the robot and will be too close within 3 s if both go on as now |
+| `approach/details` | `diagnostic_msgs/DiagnosticArray` | one status for each of them, the soonest first: `id`, `seconds` until then, `closest_m`, `distance_m` now, `direction_deg` (0 ahead, positive to the left). Level ERROR: there are no tracks, so nobody is watched, although `warning` is false |
+
+It needs the tracks and TF from their frame to `base_frame`, which also tells how fast the robot is. All distances are between the centres.
+
+| parameter of `approach` | default | |
+| --- | --- | --- |
+| `base_frame` | `base_link` | the robot |
+| `distance` | `0.6` | what is too close (m): radius of the robot + 0.35. More for a larger robot, or if cars are tracked |
+| `horizon` | `3.0` | how far ahead (s) |
+| `min_speed` | `0.3` | somebody slower towards the robot (m/s) is not warned of: who stands is Nav2's task |
+| `min_speed_deviations` | `1.5` | the same if this speed is less than so many of its standard deviations |
+| `on_after`, `off_after` | `0.3`, `0.5` | for so long (s) it has to be so before the warning starts, and not to be so before it ends |
+| `max_age` | `0.8` | tracks older than this (s) are not used |
+
+Measured with the simulated robot of [`scripts/nav2/drive.py`](../../scripts/nav2/drive.py) and Nav2, in real time, a camera with `yolox_s` and a LiDAR:
+
+| somebody | camera | LiDAR |
+| --- | --- | --- |
+| comes closer than 0.6 m | 9 of 9 warned, 1.4 to 5.8 s before (median 3.9 s) | 1 of 1, 2.7 s before |
+| walks towards the robot, which steps aside | 36 of 75 | 2 of 15 |
+| crosses, not that close | 7 of 14 | 5 of 14 |
+| stands | 0 of 16 | 0 of 16 |
+
+In recordings of 40 more such approaches with the camera, one was missed and nine of ten were found at least 2.5 s before. On real data nobody was as close as in the simulation:
+
+- **LiDAR, a robot in dense crowds** (CODa, 126 s): 13 warnings, about 6 a minute and 0.9 s long. In 10 of them the person really came within 1.5 m. Of the four who came within 0.7 m three were
+  warned of, two of them only 0.4 s before: people in a crowd turn late.
+- **Camera**, both detectors: 2 warnings in 2 x 29 s of CODa and 1 in 2 x 45 s of KITTI, 0.2 to 0.7 s long, all false. Nobody came near there.
+
+**This is no safety function.** It knows only who is tracked: not somebody hidden, outside the image or too near for the camera to see the feet.
+
 ## Parameters
 
 | name | default | meaning |
@@ -261,6 +305,7 @@ stops the node with the launch file.
 `scripts/soak/soak.py` runs the node for minutes or hours, stops its engine now and then,
 and checks memory, delays and ids (`docs/operations.md`, "Long runs").
 `test_camera.py` does the same with a camera on the robot, and `test_detector.py` tests the detector node without its network.
+`test_approach.py` tests the warning of people who come.
 `test_track_receiver.py` tests the example for programs that use the tracks; the C++ example has
 its own tests, which `ros_launch_check.sh` runs.
 `rclpy` is built for one Python version, 3.12 for Jazzy and Kilted (`python3.12 -m pytest test/`
