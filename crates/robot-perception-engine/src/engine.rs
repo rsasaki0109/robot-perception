@@ -574,6 +574,8 @@ pub struct CameraAssistedLidarEngine {
     box_angles: Vec<BoxAngles>,
     /// `camera_only`: how many people who are near got a position in it.
     near_people: Option<UnplacedPeople>,
+    /// People in that image who got no position.
+    far_people: Vec<crate::lift::FarPerson>,
     camera_angles: CameraAngles,
     camera_heights: CameraHeights,
     /// The camera `health` belongs to; the monitors of the others are in `views`.
@@ -632,6 +634,7 @@ impl CameraAssistedLidarEngine {
             views: BTreeMap::new(),
             box_angles: Vec::new(),
             near_people: None,
+            far_people: Vec::new(),
             camera_angles: CameraAngles::default(),
             camera_heights: CameraHeights::default(),
             camera: None,
@@ -1045,7 +1048,12 @@ impl CameraAssistedLidarEngine {
                 return Ok(());
             }
         }
-        let (mut lifted, angles, near) = crate::lift::lift_batch(
+        let crate::lift::Lifted {
+            batch: mut lifted,
+            angles,
+            near,
+            far,
+        } = crate::lift::lift_batch(
             batch,
             &calibration,
             &self.config.class_map,
@@ -1071,6 +1079,7 @@ impl CameraAssistedLidarEngine {
         self.look_with(batch.sensor_id, calibration, batch.event_time);
         self.box_angles = angles;
         self.near_people = Some(near);
+        self.far_people = far;
         self.process_lidar(&lifted, arrival_time)
     }
 
@@ -1430,6 +1439,7 @@ impl CameraAssistedLidarEngine {
         let associations = self.class_associations(&core_batch, &snapshots, &report, &strong);
         let box_angles = std::mem::take(&mut self.box_angles);
         let near_people = self.near_people.take();
+        let far_people = std::mem::take(&mut self.far_people);
         let mut camera_height = None;
         let mut camera_time_offset = Vec::new();
         let camera_angles = match self.camera {
@@ -1451,6 +1461,12 @@ impl CameraAssistedLidarEngine {
                     })
                     .collect();
                 let height_std = lift.person_height_std / lift.person_height;
+                let far = robot_to_tracking.iter().flat_map(|robot| {
+                    let in_tracking = |p: &crate::lift::FarPerson| {
+                        ((robot.rotation() * p.direction).xy(), p.slopes)
+                    };
+                    far_people.iter().map(in_tracking)
+                });
                 camera_height = near_people.and_then(|near| {
                     self.camera_heights.update(
                         sensor,
@@ -1459,6 +1475,7 @@ impl CameraAssistedLidarEngine {
                         people
                             .iter()
                             .filter_map(|p| Some((p.track_id, p.angles.slopes?))),
+                        far,
                         (lift.person_height, height_std),
                     )
                 });
