@@ -95,6 +95,14 @@ def test_a_height_that_may_be_wrong_is_waited_for():
     assert not check.is_enough(found, compared=True)
 
 
+def test_a_pitch_that_may_be_wrong_is_waited_for():
+    seen = good()
+    seen.diagnostics.append(("ok", {"camera_pitch camera": "0.06 rad further up (not sure yet)"}))
+    found = check.verdicts(seen)
+    assert {what for state, what, _ in found if state == UNSURE} == {"camera_pitch"}
+    assert not check.is_enough(found, compared=True)
+
+
 def test_without_people_it_does_not_know():
     seen = good()
     seen.boxes[0].boxes = seen.most_tracks = 0

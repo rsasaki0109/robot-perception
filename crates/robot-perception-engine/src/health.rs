@@ -25,7 +25,7 @@
 //! | `pose_delay` | degraded | the ego poses are later or earlier than the scans by more than `max_pose_delay_ms` (wrong time stamps, latency that is not accounted for), judged by which delay lets the tracks move most evenly |
 //! | `position_std_too_small` | degraded | for a class, more than `max_refused_share` of the detections within 5 minutes were refused by the association gate although a track of the class right next to them got nothing: they scatter more than their covariance says, and the objects change their ids ([`FrameHealth::understated_position_std`] names the class and the standard deviation it needs) |
 //! | `position_std_too_large` | degraded | for a class, the detections claim a position standard deviation more than `max_position_std_ratio` times what their spread around an even motion, and 0.15 m for errors that do not show in it, account for: objects next to each other are mixed up and the reported covariance is far too large ([`FrameHealth::overstated_position_std`] names the class and a standard deviation that is enough) |
-//! | `camera_pitch` | degraded | the camera looks further up or down than the setup says by more than `max_camera_angle_rad`: distances are wrong ([`FrameHealth::camera_pitch`]) |
+//! | `camera_pitch` | degraded | for 2 s, the camera looks further up or down than the setup says by more than `max_camera_angle_rad`: distances are wrong ([`FrameHealth::camera_pitch`]) |
 //! | `camera_yaw` | degraded | people seen by two cameras are in different directions by more than `max_camera_angle_rad`: one of the two is turned against the setup ([`FrameHealth::camera_yaw`]) |
 //! | `camera_height` | degraded | for 4 s, the camera is higher or lower than the setup says by more than `max_camera_height_error_m`: distances are wrong ([`FrameHealth::camera_height`]) |
 //! | `camera_time_offset` | degraded | the time stamps of two cameras are apart by more than `max_camera_time_offset_s` for the same moment: people are misplaced while the robot turns ([`FrameHealth::camera_time_offset`]) |
@@ -107,7 +107,7 @@ pub struct HealthConfig {
     pub max_position_std_ratio: f64,
     /// `camera_pitch` and `camera_yaw` when a camera is turned against the
     /// setup by more than this (rad), beyond twice the estimate's standard
-    /// deviation; 0 disables.
+    /// deviation, the pitch for 2 s; 0 disables.
     pub max_camera_angle_rad: f64,
     /// `camera_height` when a camera is higher or lower than the setup says by
     /// more than this (m), beyond twice the estimate's standard deviation, for
@@ -479,13 +479,30 @@ pub(crate) struct HealthMonitor {
     spread: SpreadMonitor,
     gaps: GapMonitor,
     unplaced: UnplacedMonitor,
-    /// Since when the camera's height has been off.
-    height_off_since: Option<i64>,
+    pitch_off: Lasting,
+    height_off: Lasting,
 }
 
 /// The camera's height has to be off for this long: as more people come, a wrong
 /// first impression goes away, a wrong setup does not.
 const HEIGHT_OFF_NS: i64 = 4_000_000_000;
+/// The same for its pitch, which the robot changes, too, when it brakes.
+const PITCH_OFF_NS: i64 = 2_000_000_000;
+
+/// Something that has to last before it is a fault.
+#[derive(Debug, Clone, Copy, Default)]
+struct Lasting {
+    since: Option<i64>,
+}
+
+impl Lasting {
+    /// Whether it is a fault now, and whether it may become one.
+    fn update(&mut self, now: i64, off: bool, needed_ns: i64) -> (bool, bool) {
+        self.since = off.then(|| self.since.unwrap_or(now));
+        let fault = self.since.is_some_and(|since| now - since >= needed_ns);
+        (fault, off && !fault)
+    }
+}
 
 /// A track counts for `tracks_missed` while its last detection is at most
 /// this old: people who left or are hidden for longer do not.
@@ -854,7 +871,8 @@ impl HealthMonitor {
             spread: SpreadMonitor::default(),
             gaps: GapMonitor::default(),
             unplaced: UnplacedMonitor::default(),
-            height_off_since: None,
+            pitch_off: Lasting::default(),
+            height_off: Lasting::default(),
         }
     }
 
@@ -891,7 +909,8 @@ impl HealthMonitor {
         self.spread = SpreadMonitor::default();
         self.gaps = GapMonitor::default();
         self.unplaced = UnplacedMonitor::default();
-        self.height_off_since = None;
+        self.pitch_off = Lasting::default();
+        self.height_off = Lasting::default();
     }
 
     /// Whether the last scan showed that the corrected delay has ended.
@@ -907,15 +926,18 @@ impl HealthMonitor {
     pub(crate) fn frame(&mut self, facts: ScanFacts) -> FrameHealth {
         let c = &self.config;
         let unplaced_people = self.unplaced.update(facts.event_ns, facts.near_people);
+        let now = facts.event_ns;
+        let mut camera_pitch = facts.camera_pitch;
+        let off = camera_pitch.is_some_and(|a| a.exceeds(c.max_camera_angle_rad));
+        let (pitch_off, suspected) = self.pitch_off.update(now, off, PITCH_OFF_NS);
+        if let Some(pitch) = &mut camera_pitch {
+            pitch.suspected = suspected;
+        }
         let mut camera_height = facts.camera_height;
-        self.height_off_since = camera_height
-            .filter(|h| h.exceeds(c.max_camera_height_error_m))
-            .map(|_| self.height_off_since.unwrap_or(facts.event_ns));
-        let height_off = self
-            .height_off_since
-            .is_some_and(|since| facts.event_ns - since >= HEIGHT_OFF_NS);
+        let off = camera_height.is_some_and(|h| h.exceeds(c.max_camera_height_error_m));
+        let (height_off, suspected) = self.height_off.update(now, off, HEIGHT_OFF_NS);
         if let Some(height) = &mut camera_height {
-            height.suspected = self.height_off_since.is_some() && !height_off;
+            height.suspected = suspected;
         }
         let scan_gap_ns = self.last_scan_ns.map(|last| facts.event_ns - last);
         self.last_scan_ns = Some(facts.event_ns);
@@ -1053,12 +1075,7 @@ impl HealthMonitor {
                 !overstated_position_std.is_empty(),
                 "position_std_too_large",
             ),
-            (
-                facts
-                    .camera_pitch
-                    .is_some_and(|a| a.exceeds(c.max_camera_angle_rad)),
-                "camera_pitch",
-            ),
+            (pitch_off, "camera_pitch"),
             (
                 facts
                     .camera_yaw
@@ -1121,7 +1138,7 @@ impl HealthMonitor {
             pose_delay_corrected_ms: facts.corrected_delay_ms,
             understated_position_std,
             overstated_position_std,
-            camera_pitch: facts.camera_pitch,
+            camera_pitch,
             camera_yaw: facts.camera_yaw,
             camera_yaw_pending: facts.camera_yaw_pending,
             camera_height,

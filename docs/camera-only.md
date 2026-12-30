@@ -198,16 +198,16 @@ Nav2 needs to know where people are going. The same recordings, tracks of at lea
 A pitch that is a little wrong makes every distance wrong. The feet and the heads of upright people tell it: the engine compares
 them for everybody who is seen whole, and takes the median over the last 40 people. From 8 people on, `health.camera_pitch` says how
 much further down the camera looks than the setup says, and how sure that is. The fault `camera_pitch` is raised when the error is
-more than 0.02 rad (1.1 degrees; `--health-max-camera-angle-rad`) beyond two standard deviations. In ROS 2 it is in `/diagnostics`.
+more than 0.02 rad (1.1 degrees; `--health-max-camera-angle-rad`) beyond two standard deviations for 2 s, so that braking does not raise it; until then `suspected` is set. In ROS 2 it is in `/diagnostics`.
 
 On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose (up to 0.05 rad: all 21 cases):
 
 | Turned by | Found in 0019 | 0016 | 0013 | Fault after |
 | --- | --- | --- | --- | --- |
 | nothing | +0.013 | +0.020 | +0.015 rad | never |
-| 0.02 rad up / down | +0.030 / -0.009 | +0.040 / 0.000 | +0.035 / -0.005 rad | 1 to 6 s / never |
-| 0.03 rad up / down | +0.042 / -0.020 | +0.054 / -0.009 | +0.045 / -0.017 rad | 1 to 6 s / never |
-| 0.05 rad up / down | +0.063 / -0.037 | +0.074 / -0.033 | +0.065 / -0.036 rad | 0 to 5 s |
+| 0.02 rad up / down | +0.030 / -0.009 | +0.040 / 0.000 | +0.035 / -0.005 rad | 3 to 8 s / never |
+| 0.03 rad up / down | +0.042 / -0.020 | +0.054 / -0.009 | +0.045 / -0.017 rad | 3 to 8 s / never |
+| 0.05 rad up / down | +0.063 / -0.037 | +0.074 / -0.033 | +0.065 / -0.036 rad | 2 to 13 s |
 
 - **It follows what was added, and found an error in KITTI itself:** the camera seems to look 0.013 to 0.020 rad further down than KITTI's
   calibration against its LiDAR says. The labels agree: the feet of people come up by 0.014 to 0.015 m per metre of distance.
@@ -217,12 +217,12 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
 - People who sit look like a wrong pitch. They are left out by the shape of their box (wider than 0.45 of its height).
 - A slope looks the same as a wrong pitch, and a wrong `person_height` changes it a little.
 - The detector matters little: [all four sizes of YOLOX](#which-detector) agree within 0.005 rad. In sequence 0016 KITTI's own error of about 0.02 rad is right at the limit,
-  and with `yolox_s` and `yolox_tiny` the fault showed in 11 and 3 of 151 images.
+  and with `yolox_s` and `yolox_tiny` it was suspected for 1.1 and 0.3 s, too short for a fault.
 - **Near the ground**, on [the small robot](#on-a-small-robot) with boxes from labels, 7 of the 8 windows had enough people. With a right setup it found
   -0.012 to +0.006 rad, never a fault. With 0.04 rad added it found +0.030 to +0.045 and -0.048 to -0.030 rad, a fault in all 14 cases. With the LiDAR's frame
-  taken as level, which it is not, it raised a fault in 4 of the 5 windows where the labels say the ground rises by more than 0.03; in the fifth it found 0.019.
+  taken as level, which it is not, it raised a fault in the 6 of 8 windows where the labels say the ground rises by 0.024 to 0.039, and in neither of the 2 with 0.007 and 0.011.
 - **The same with a detector on the images** (three windows, `yolox_s` and `yolox_tiny`): -0.005 to +0.002 rad with a right setup, never a fault. With 0.04 rad added either way
-  it found 0.034 to 0.044 rad, a fault within 0.4 s in all 12 cases.
+  it found 0.034 to 0.044 rad, a fault after 2.2 to 2.5 s in all 12 cases.
 - Hidden feet do more harm to a camera near the ground than to one at head height. That was only simulated (0.6 m, every sixth person with hidden feet:
   0.05 rad found within 0.01 rad).
 
@@ -263,10 +263,10 @@ on the angle, up to 0.35 rad. In simulation, 20 s with 12 or 24 people who walk 
 | --- | --- |
 | drives, weaves with up to 1 rad/s or spins; also with poses 0.1 s late, or time stamps of one camera 0.02 to 0.1 s late | `camera_yaw` in none of 216 (29 before turning was treated apart); `camera_pitch` and `camera_height` as below |
 | nods by 0.02 rad when it brakes and speeds up at 1 m/s² | none of 12 |
-| nods by 0.04 rad | `camera_pitch` in 5 of 12, for 1 % of the time |
-| shakes by 0.03 rad | `camera_pitch` in 1 of 12, for less than 1 % of the time |
+| nods by 0.04 rad | none of 12 (`camera_pitch` in 4 without the wait of 2 s) |
+| shakes by 0.03 rad | none of 12 |
 
-A fault that comes and goes while the robot brakes is thus no wrong setup. With 0.05 rad added to the pitch or 0.5 m to the height, the fault came in all 120 runs, whether the robot stood, drove or turned. Turned by 0.05 or
+With 0.05 rad added to the pitch or 0.5 m to the height, the fault came in 118 of 120 runs, whether the robot stood, drove or turned. Turned by 0.05 or
 0.2 rad against the other camera, it came in 12 and 15 of 24 runs while the robot stood and drove straight, as few people were in both images, in 20 and 24 of 24 while it weaved with 0.5 and 1 rad/s, and
 never while it only spun.
 
@@ -336,12 +336,12 @@ The same runs with a height that is wrong on purpose:
 
 | Setup too high / too low by | CODa (0.51 to 0.76 m): `camera_height` | any of the three faults | KITTI (1.67 m): `camera_height` | any of the three faults |
 | --- | --- | --- | --- | --- |
-| 0.2 m | 0 / 3 of 14 | 8 / 8 | 0 / 1 of 9 | 7 / 1 |
-| 0.3 m | 4 / 11 of 14 | 9 / 12 | 5 / 2 of 9 | 9 / 2 |
+| 0.2 m | 0 / 3 of 14 | 5 / 7 | 0 / 1 of 9 | 4 / 1 |
+| 0.3 m | 4 / 11 of 14 | 7 / 12 | 5 / 2 of 9 | 9 / 2 |
 | 0.4 m | 7 / 13 of 14 | 13 / 13 | 6 / 3 of 9 | 9 / 3 |
-| 0.5 m | 10 of 14 / 12 of 13 | 13 / 12 | 7 / 7 of 9 | 9 / 8 |
+| 0.5 m | 10 of 14 / 12 of 13 | 13 / 12 | 7 / 7 of 9 | 9 / 7 |
 
-- "Any" also counts `camera_pitch` and `camera_no_position`. In 6 of the 14 runs on CODa `camera_pitch` shows with the right height, too, mostly as those windows have a tilt left in the setup.
+- "Any" also counts `camera_pitch` and `camera_no_position`. In 6 of the 14 runs on CODa `camera_pitch` shows with the right height, too, and rightly: the setup of those windows is off by 0.024 to 0.039 rad, by the labels.
 - **An error of 0.3 m can go unnoticed, and sometimes 0.4 or 0.5 m, so measure the height.** That is not better than a ruler, but it finds a wrong number in the setup, a forgotten `ground_z` or a mast that was changed.
 - These recordings last 10 to 16 s. In 14 of the 26 runs with 0.4 or 0.5 m and no `camera_height`, the height was suspected when the recording ended, so the fault would probably have come a few seconds later.
 - Half of the faults came within 7 s, nine of ten within 12 s. People have to be at different distances and seen whole.

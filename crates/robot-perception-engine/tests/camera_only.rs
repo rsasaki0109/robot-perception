@@ -359,6 +359,22 @@ fn crowd_with(errors: &[(f64, f64)], too_high: f64, nearest: f64) -> Vec<FrameHe
             .iter()
             .all(|f| height_off(f) == (true, false)));
     }
+    // The pitch of each camera, for the 2 s before.
+    for sensor in 0..errors.len() {
+        let pitch: Vec<(bool, bool)> = frames
+            .iter()
+            .skip(sensor)
+            .step_by(errors.len())
+            .map(|f| f.health.as_ref().unwrap())
+            .map(|h| {
+                let fault = h.faults.iter().any(|f| f == "camera_pitch");
+                (fault, h.camera_pitch.is_some_and(|a| a.suspected))
+            })
+            .collect();
+        if let Some(first) = pitch.iter().position(|p| p.0) {
+            assert!(pitch[first - 20..first].iter().all(|p| *p == (false, true)));
+        }
+    }
     let last = &frames[frames.len() - errors.len()..];
     last.iter().map(|f| f.health.clone().unwrap()).collect()
 }
