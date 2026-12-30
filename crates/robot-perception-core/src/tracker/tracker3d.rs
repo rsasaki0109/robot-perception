@@ -50,6 +50,10 @@ use crate::types::{
 /// freedom (the measurement dimension).
 pub const DEFAULT_GATE_SQUARED_MAHALANOBIS: f64 = 16.266;
 
+/// How much cheaper than the gate a pair stays with
+/// [`Cartesian3DTrackerConfig::coasting_penalty`].
+const COASTING_MARGIN: f64 = 0.01;
+
 /// Motion settings of one class
 /// ([`Cartesian3DTrackerConfig::class_motion`]); `None` keeps the common value.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -127,6 +131,13 @@ pub struct Cartesian3DTrackerConfig {
     /// place, so two tracks on one object can take the observation from each
     /// other in turn. `None` keeps a single assignment over all tracks.
     pub recent_track_window_ns: Option<i64>,
+    /// Association by squared Mahalanobis distance only: added to the cost is this
+    /// times `ln(det(H P H^T + R) / det(R))`. Without it, the less certain a
+    /// track is, the cheaper every observation near it, so a track that has not
+    /// been seen for a while takes those of its neighbours. 1 is the
+    /// likelihood, `0.0` disables it. With it, this and the appearance only
+    /// decide between tracks: no observation inside the gate is refused for them.
+    pub coasting_penalty: f64,
     /// Weight of the appearance term added to the association cost:
     /// `appearance_weight * (1 - cos(track, observation))`, applied when both
     /// the track and the observation carry an embedding. `0.0` disables it.
@@ -416,6 +427,7 @@ impl Default for Cartesian3DTrackerConfig {
             max_association_distance_m: None,
             class_prior_penalty: 8.0,
             recent_track_window_ns: None,
+            coasting_penalty: 0.0,
             appearance_weight: 0.0,
             appearance_momentum: 0.9,
             appearance_max_distance: None,
@@ -495,6 +507,11 @@ impl Cartesian3DTrackerConfig {
         if !self.class_prior_penalty.is_finite() || self.class_prior_penalty < 0.0 {
             return Err(InputError::InvalidConfig {
                 reason: "class_prior_penalty must be finite and >= 0",
+            });
+        }
+        if !self.coasting_penalty.is_finite() || self.coasting_penalty < 0.0 {
+            return Err(InputError::InvalidConfig {
+                reason: "coasting_penalty must be finite and >= 0",
             });
         }
         if !self.appearance_weight.is_finite() || self.appearance_weight < 0.0 {
@@ -1256,11 +1273,22 @@ impl Cartesian3DTracker {
                 ) {
                     continue;
                 }
+                let decides_only = self.config.coasting_penalty > 0.0 && max_distance.is_none();
                 let spatial_cost = mahalanobis_association_cost(
                     squared_distance,
                     self.config.gate_squared_mahalanobis,
                 )
                 .and_then(|cost| match max_distance {
+                    None if decides_only => {
+                        let spread = predicted.spread(&observation.covariance);
+                        let looks =
+                            self.config.appearance_weight * appearance_distance.unwrap_or(0.0);
+                        let total = cost + self.config.coasting_penalty * spread + looks;
+                        // Just inside the gate: an unmatched track costs as
+                        // much as the gate.
+                        let limit = self.config.gate_squared_mahalanobis - COASTING_MARGIN;
+                        Some(total.min(limit.max(cost)))
+                    }
                     None => Some(cost),
                     Some(max) => {
                         let distance =
@@ -1276,7 +1304,7 @@ impl Cartesian3DTracker {
                     }
                 });
                 if let Some(mut cost) = spatial_cost {
-                    if let Some(d) = appearance_distance {
+                    if let (Some(d), false) = (appearance_distance, decides_only) {
                         cost += self.config.appearance_weight * d;
                     }
                     // Soft class prior (e.g. camera evidence): only penalize,
@@ -2140,10 +2168,43 @@ mod tests {
     }
 
     #[test]
+    fn a_coasting_track_does_not_take_the_neighbours_observation() {
+        let run = |penalty: f64, next: f64| {
+            let mut config = config();
+            config.gate_squared_mahalanobis = 16.0;
+            config.coasting_penalty = penalty;
+            let mut tracker = Cartesian3DTracker::new(config).unwrap();
+            let places = vec![observation(0.0, 0.0, 0.0), observation(3.0, 0.0, 0.0)];
+            tracker.process_batch(&batch(1, 0, 0, places)).unwrap();
+            // Only the second is seen for a while; then something between them.
+            for k in 1..6 {
+                let seen = vec![observation(3.0, 0.0, 0.0)];
+                tracker
+                    .process_batch(&batch(1, k, k as i64 * 100_000_000, seen))
+                    .unwrap();
+            }
+            let (_, report) = tracker
+                .process_batch_reported(&batch(
+                    1,
+                    6,
+                    600_000_000,
+                    vec![observation(next, 0.0, 0.0)],
+                ))
+                .unwrap();
+            report.associations[0].track_id
+        };
+        assert_eq!(run(0.0, 1.4), Some(TrackId::new(1)));
+        assert_eq!(run(2.0, 1.4), Some(TrackId::new(2)));
+        // Alone in reach, it still gets it, however large the penalty.
+        assert_eq!(run(1.0e3, -3.0), Some(TrackId::new(1)));
+    }
+
+    #[test]
     fn appearance_breaks_a_spatial_tie_between_neighbours() {
-        let run = |weight: f64| {
+        let run = |weight: f64, penalty: f64| {
             let mut config = config();
             config.appearance_weight = weight;
+            config.coasting_penalty = penalty;
             let mut tracker = Cartesian3DTracker::new(config).unwrap();
             // Two neighbours with different appearance.
             tracker
@@ -2169,8 +2230,28 @@ mod tests {
                 .unwrap();
             report.associations[0].track_id
         };
-        assert_eq!(run(0.0), Some(TrackId::new(1)));
-        assert_eq!(run(10.0), Some(TrackId::new(2)));
+        assert_eq!(run(0.0, 0.0), Some(TrackId::new(1)));
+        assert_eq!(run(10.0, 0.0), Some(TrackId::new(2)));
+        assert_eq!(run(10.0, 1.0), Some(TrackId::new(2)));
+    }
+
+    #[test]
+    fn with_a_coasting_penalty_the_appearance_refuses_nothing() {
+        let run = |penalty: f64| {
+            let mut config = config();
+            config.appearance_weight = 1.0e3;
+            config.coasting_penalty = penalty;
+            let mut tracker = Cartesian3DTracker::new(config).unwrap();
+            let first = with_appearance(observation(0.0, 0.0, 0.0), &[1.0, 0.0]);
+            tracker.process_batch(&batch(1, 0, 0, vec![first])).unwrap();
+            let next = with_appearance(observation(0.2, 0.0, 0.0), &[0.0, 1.0]);
+            let (_, report) = tracker
+                .process_batch_reported(&batch(1, 1, 100_000_000, vec![next]))
+                .unwrap();
+            report.associations[0].track_id
+        };
+        assert_ne!(run(0.0), Some(TrackId::new(1)));
+        assert_eq!(run(2.0), Some(TrackId::new(1)));
     }
 
     #[test]

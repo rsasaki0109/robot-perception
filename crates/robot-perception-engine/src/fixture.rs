@@ -203,6 +203,7 @@ pub fn generate(seed: u64) -> EngineResult<FixtureData> {
                         bbox: vec![bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max],
                         class: Some(object.class),
                         score: 0.85,
+                        appearance: None,
                     });
                 }
             }

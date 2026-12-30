@@ -15,9 +15,9 @@ from rclpy.parameter import Parameter  # noqa: E402
 from sensor_msgs.msg import CompressedImage, Image  # noqa: E402
 from vision_msgs.msg import Detection2DArray  # noqa: E402
 
-from robot_perception_ros import images, yolox  # noqa: E402
-from robot_perception_ros.camera import read  # noqa: E402
-from robot_perception_ros.detector_node import DetectorNode, message_of  # noqa: E402
+from robot_perception_ros import colors, images, yolox  # noqa: E402
+from robot_perception_ros.camera import Source, read  # noqa: E402
+from robot_perception_ros.detector_node import DetectorNode, colors_of, message_of  # noqa: E402
 
 
 def image(encoding, pixels, padding=0):
@@ -68,6 +68,50 @@ def test_the_tracker_node_reads_the_boxes():
     assert (found.stamp_ns, found.frame_id) == (5_000_000_000, "optical")
     assert item[0] == "person" and item[1] == 0.75
     assert (20.0, 50.0) in item and (20.0, 60.0) in item
+
+
+def dressed(chest, legs):
+    """60 x 100 pixels of gray with somebody in the middle, and their box."""
+    pixels = np.full((100, 60, 3), 128, np.uint8)
+    pixels[10:50, 20:40], pixels[50:90, 20:40] = chest, legs
+    return pixels, (18.0, 4.0, 42.0, 96.0)
+
+
+def test_colors_tell_people_apart():
+    def row(chest, legs, light=1.0):
+        pixels, box = dressed(chest, legs)
+        values = colors.describe((pixels * light).astype(np.uint8), [box])[0].astype(float)
+        return values / np.linalg.norm(values)
+
+    red, blue, dark = (200, 30, 30), (40, 60, 200), (30, 30, 35)
+    same, other, swapped = row(red, dark, 0.85), row(blue, dark), row(dark, red)
+    assert row(red, dark) @ same > 0.75
+    assert row(red, dark) @ other < 0.65
+    assert row(red, dark) @ swapped < 0.3
+
+
+def test_colors_of_boxes_at_the_border():
+    pixels, _ = dressed((200, 30, 30), (0, 0, 0))
+    rows = colors.describe(pixels, [(-20.0, -5.0, 3.0, 300.0), (59.5, 0.0, 60.0, 0.5)])
+    assert rows.shape == (2, colors.LENGTH) and rows.any(1).all()
+    assert colors.describe(pixels, []).shape == (0, colors.LENGTH)
+
+
+def test_the_tracker_node_reads_the_colors():
+    pixels, box = dressed((200, 30, 30), (0, 0, 0))
+    header = image("rgb8", np.zeros((1, 1, 3))).header
+    header.stamp.sec = 5
+    source = Source("", 2)
+    source.colors_arrive(colors_of(header, pixels, [(0, box, 0.9), (0, (0.0, 0.0, 9.0, 40.0), 0.5)]))
+    rows = source.colors_of(5_000_000_000, 2)
+    assert list(rows[0]) == colors.describe(pixels, [box])[0].tolist() and rows[1] != rows[0]
+    # Another time, or not one row for each box: better none than those of somebody else.
+    assert source.colors_of(5_100_000_000, 2) == [None, None]
+    assert source.colors_of(5_000_000_000, 1) == [None]
+    broken = image("mono8", np.zeros((2, 4, 1)))
+    broken.data = broken.data[:5]
+    source.colors_arrive(broken)
+    assert len(source.colors) == 1
 
 
 def test_raw_output_of_the_network():

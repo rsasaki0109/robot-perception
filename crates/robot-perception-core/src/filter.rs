@@ -224,6 +224,20 @@ where
             "innovation covariance",
         )
     }
+
+    /// `ln(det(H P H^T + R) / det(R))` for a valid covariance `r`: how much
+    /// less certain the prediction is than the measurement alone.
+    pub(crate) fn spread(&self, r: &SMatrix<f64, M, M>) -> f64
+    where
+        Const<M>: nalgebra::DimMin<Const<M>, Output = Const<M>>,
+    {
+        let spread = ((self.covariance + r).determinant() / r.determinant()).ln();
+        if spread.is_finite() {
+            spread.max(0.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 #[cfg(test)]

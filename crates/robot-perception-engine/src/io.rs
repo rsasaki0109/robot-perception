@@ -86,6 +86,9 @@ pub struct CameraDetectionRecord {
     pub class: Option<u32>,
     /// Detector confidence.
     pub score: f64,
+    /// What it looks like, any length, compared by cosine (`camera_only` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Vec<f32>>,
 }
 
 /// An engine input record.
@@ -428,6 +431,7 @@ impl EngineInputRecord {
                             bbox: BBox2D::from_corners(bbox[0], bbox[1], bbox[2], bbox[3]),
                             class_label: record.class.map(ClassLabel::new),
                             score: record.score,
+                            appearance: record.appearance,
                         })
                     })
                     .collect::<EngineResult<Vec<_>>>()?;

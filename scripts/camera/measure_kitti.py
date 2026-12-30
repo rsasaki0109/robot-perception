@@ -29,7 +29,8 @@ import numpy as np
 # KITTI's world is that of the first camera image: x right, y down, z ahead.
 UP = np.array([[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1.0]])
 OPTIONS = ["--mode", "camera_only", "--ground-z", "-1.73", "--initial-velocity-variance", "1",
-           "--accel-spectral-density", "0.5", "--min-birth-distance-m", "0.8"]
+           "--accel-spectral-density", "0.5", "--min-birth-distance-m", "0.8",
+           "--coasting-penalty", "2", "--appearance-weight", "40"]
 RANGES = [(0, 5), (5, 10), (10, 15), (15, 25)]
 PEDESTRIAN = 2
 

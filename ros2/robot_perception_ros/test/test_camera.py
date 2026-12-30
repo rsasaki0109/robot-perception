@@ -2,6 +2,7 @@
 2D boxes of a camera on a moving robot."""
 
 import contextlib
+import json
 import math
 import os
 import threading
@@ -23,7 +24,7 @@ from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
-from sensor_msgs.msg import CameraInfo  # noqa: E402
+from sensor_msgs.msg import CameraInfo, Image  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose  # noqa: E402
 
@@ -80,6 +81,7 @@ class Scene(Node):
         # name: where it looks, degrees to the left
         self.cameras = {name + "/" if name else "": math.radians(yaw) for name, yaw in (cameras or {"": 0.0}).items()}
         self.pub = {c: self.create_publisher(Detection2DArray, c + "detections", 10) for c in self.cameras}
+        self.colors = {c: self.create_publisher(Image, c + "colors", 10) for c in self.cameras}
         self.info = {c: self.create_publisher(CameraInfo, c + "camera_info", 10) for c in self.cameras}
         self.tracks, self.diagnostics = [], []
         self.create_subscription(ObjectWithCovarianceArray, "tracks", self.tracks.append, 10)
@@ -189,6 +191,35 @@ def test_a_person_walks_from_one_camera_into_the_next():
     assert math.hypot(p.x - x, p.y - y) < 0.35, (p.x, p.y, t)
     stamps = [m.header.stamp.sec * 10**9 + m.header.stamp.nanosec for m in scene.tracks]
     assert stamps == sorted(stamps)
+
+
+def test_the_colors_reach_the_engine(tmp_path):
+    """Those of the same image, for every box, and boxes without any are fine, too."""
+    said, engine = tmp_path / "input.jsonl", tmp_path / "engine"
+    engine.write_text(f'#!/bin/sh\ntee "{said}" | "{CLI}" "$@"\n')
+    engine.chmod(0o755)
+    with tracked(engine_executable=str(engine)) as scene:
+        publish = scene.pub[""].publish
+
+        def with_colors(message):
+            if len(stamps) % 2 == 0:
+                rows = bytes([10, 0, 0, 0, 0, 20])  # two boxes, three numbers each
+                scene.colors[""].publish(Image(header=message.header, height=2, width=3, step=3, encoding="mono8", data=rows))
+                even.add(message.header.stamp.sec * 10**9 + message.header.stamp.nanosec)
+            stamps.append(message.header.stamp)
+            publish(message)
+
+        stamps, even = [], set()
+        scene.pub[""].publish = with_colors
+        for _ in range(40):
+            scene.step()
+            time.sleep(0.05)
+    batches = [json.loads(line) for line in said.read_text().splitlines()]
+    assert len(batches) >= 20 and scene.tracks
+    sent = [([d.get("appearance") for d in b["detections"]], b["event_time_ns"] in even) for b in batches]
+    assert all(colors == [None, None] for colors, colored in sent if not colored)
+    came = [colors == [[10, 0, 0], [0, 0, 20]] for colors, colored in sent if colored]
+    assert sum(came) >= 0.8 * len(came) > 5, came
 
 
 def test_people_from_the_boxes_of_a_moving_camera():

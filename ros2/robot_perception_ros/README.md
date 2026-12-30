@@ -92,6 +92,7 @@ The detector says in its log how long an image takes. If they come faster, it ta
 | `threads` | `2` | CPU threads for the network, `0` for all |
 | `classes` | `["person"]` | also `bicycle`, `car`, `motorcycle`, `bus`, `truck`; the tracker needs them in its `class_map` |
 | `compressed` | `false` | take JPEG or PNG from `image/compressed` |
+| `colors` | `true` | tell the tracker what people wear (topic `colors`), so that [those who cross](../../docs/camera-only.md#people-who-cross) keep their ids more often |
 | `cameras` | `[""]` | names of several cameras, `<name>/image` each; the time for an image counts for every one |
 
 Uncompressed images of 1 MB and more often do not arrive if the camera's driver publishes them as best effort: in a test on one computer, 12 to 15 of 80 came
@@ -211,7 +212,7 @@ computers with synchronized clocks.
 | `rectified` | `true` | `camera_only`: the boxes belong to the rectified image; `false`: to the raw one, and the node removes the distortion (`plumb_bob`, `rational_polynomial`, `equidistant`) |
 | `person_height` | `1.7` | `camera_only`: mean height of people (m) |
 | `camera_pitch_std` | `0.01` | `camera_only`: error of the camera's pitch (rad); more for a robot that rocks |
-| `engine_args` | pedestrian motion prior, 1 m distance association, no birth within 0.8 m of a confirmed track | extra `robot-perception stream` flags |
+| `engine_args` | pedestrian motion prior, 1 m distance association, no birth within 0.8 m of a confirmed track; `camera_only`: association by the covariance, `--coasting-penalty 2 --appearance-weight 40` | extra `robot-perception stream` flags |
 | `fgo_lag` | `0` | re-decide associations over the last N scans (fixed-lag, factor-graph cost); tracks are then published N scans late. 0 = immediate output |
 | `smooth_lag` | `0` | also publish `tracks/smoothed`: positions and velocities re-estimated with the next N scans (fixed-lag smoothing; 5 = 0.5 s at 10 Hz); `tracks` stays real-time. Not with `fgo_lag` |
 | `pose_correction` | `false` | correct each scan's pose with the static objects in `landmark_classes` (jittery odometry) |

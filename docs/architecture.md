@@ -143,7 +143,7 @@ estimate ego-motion.
   `docs/detector_training.md`.)
 - It does **not** estimate 3D orientation or extent. `Cartesian3DTracker` is
   position tracking, not full 3D box tracking.
-- There is no appearance/ReID model, no EKF/UKF, no JPDA/MHT, no
+- There is no learned appearance/ReID model (only the colors of clothes, `camera-only.md`), no EKF/UKF, no JPDA/MHT, no
   track-to-track fusion, no out-of-sequence measurement handling, no
   auto-calibration, no ego-motion estimation, no Python bindings and no GUI
   framework (a ROS 2 node is in `ros2/`). See `ROADMAP.md`.

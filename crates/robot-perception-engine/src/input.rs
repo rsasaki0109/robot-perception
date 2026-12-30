@@ -70,6 +70,9 @@ pub struct CameraDetection {
     pub class_label: Option<ClassLabel>,
     /// Detector confidence in `[0, 1]`.
     pub score: f64,
+    /// Optional appearance embedding, used as an association cue in
+    /// `camera_only` mode.
+    pub appearance: Option<Vec<f32>>,
 }
 
 /// One camera's detections at one event time.

@@ -71,7 +71,14 @@ struct TrackerArgs {
     /// Override the matching-cascade window in nanoseconds (0 disables it).
     #[arg(long)]
     recent_track_window_ns: Option<i64>,
-    /// Weight of the appearance (ReID) cost; 0 disables it.
+    /// Association by squared Mahalanobis distance: makes tracks that were not
+    /// seen for a while more expensive, so that they do not take the
+    /// detections of their neighbours. 1 is the likelihood, 2 is recommended for
+    /// `camera_only`; default 0.
+    #[arg(long)]
+    coasting_penalty: Option<f64>,
+    /// Weight of the appearance cost (`appearance` of a detection: colors, ReID);
+    /// 0 disables it.
     #[arg(long)]
     appearance_weight: Option<f64>,
     /// Hard gate on the appearance cosine distance.
@@ -317,6 +324,7 @@ impl TrackerArgs {
             gate_squared_mahalanobis: self.gate_squared_mahalanobis,
             max_association_distance_m: self.max_association_distance_m,
             recent_track_window_ns: self.recent_track_window_ns,
+            coasting_penalty: self.coasting_penalty,
             appearance_weight: self.appearance_weight,
             appearance_max_distance: self.appearance_max_distance,
             min_birth_distance_m: self.min_birth_distance_m,
