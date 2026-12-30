@@ -35,8 +35,6 @@ from measure_kitti import OPTIONS, PEDESTRIAN
 LEFT, RIGHT = 2, 3
 # (amplitude in rad, period in s) of the pan that is added.
 PANS = [(0.7, 5.0), (0.4, 5.0), (0.25, 3.0), (1.0, 12.0)]
-# How much larger the virtual image is than the real one on each side (pixels).
-MARGIN = (1400, 400)
 
 
 def transform(rotation, translation=(0.0, 0.0, 0.0)):
@@ -56,25 +54,17 @@ def about_y(angle):
 
 
 class Recording:
-    """People in the images of both cameras, and where the cameras were."""
+    """People in the images of two cameras, and where the cameras were."""
 
-    def __init__(self, args, entry, model):
-        name, first, last = entry.split(":")
-        self.frames = range(int(first), int(last) + 1)
-        self.setup = json.loads((args.setups / name / "setup.json").read_text())
-        poses = self.setup.pop("poses")
-        self.times = np.array([p["timestamp_ns"] * 1e-9 for p in poses])
-        self.poses = [np.array(p["transform"]).reshape(4, 4) for p in poses]
-        projection = {}
-        for line in (args.kitti_root / "training/calib" / f"{name}.txt").read_text().splitlines():
-            key, *values = line.split() or [""]
-            if key in ("P2:", "P3:"):
-                projection[key] = np.array(values, float).reshape(3, 4)
-        apart = (projection["P2:"][0, 3] - projection["P3:"][0, 3]) / projection["P2:"][0, 0]
-        left = np.array(self.setup["camera_to_reference"]).reshape(4, 4)
-        self.cameras = {LEFT: left, RIGHT: left @ transform(np.eye(3), (apart, 0, 0))}
-        self.boxes = {side: {k: self.people(args.boxes / str(side) / model / name / f"{k:06d}.txt", args.score)
-                             for k in self.frames} for side in (LEFT, RIGHT)}
+    # How much larger the virtual image is than the real one on each side (focal lengths).
+    margin = (1.98, 0.566)
+    ground_z = "-1.73"
+
+    def __init__(self, setup, times, poses, cameras, intrinsics, images):
+        """times and poses: of the robot in the world. cameras, intrinsics and images by side;
+        images are pairs of the time and the people of `people`."""
+        self.setup, self.times, self.poses = setup, np.asarray(times), poses
+        self.cameras, self.intrinsics, self.seen = cameras, intrinsics, images
 
     @staticmethod
     def people(path, score):
@@ -97,23 +87,22 @@ class Recording:
         def base(time):
             return self.pose(time) @ transform(about_z(heading(time)))
 
-        k = self.setup["intrinsics"]
-        focal, cx, cy = k["fx"], k["cx"], k["cy"]
-        margin = MARGIN if pan else (0, 0)
-        intrinsics = {**k, "cx": cx + margin[0], "cy": cy + margin[1], "image_width": k["image_width"] + 2 * margin[0],
-                      "image_height": k["image_height"] + 2 * margin[1]}
         records = []
-        for number in self.frames:
-            time = self.times[number]
-            rotation = about_y(heading(time))
+        for side in (LEFT, RIGHT):
+            k = self.intrinsics[side]
+            focal, cx, cy = k["fx"], k["cx"], k["cy"]
+            margin = [round(m * focal) if pan else 0 for m in self.margin]
+            intrinsics = {**k, "cx": cx + margin[0], "cy": cy + margin[1], "image_width": k["image_width"] + 2 * margin[0],
+                          "image_height": k["image_height"] + 2 * margin[1]}
+            for number, (time, people) in enumerate(self.seen[side]):
+                rotation = about_y(heading(time))
 
-            def moved(u, v):
-                x, y, z = rotation @ [(u - cx) / focal, (v - cy) / focal, 1.0]
-                return focal * x / z + cx + margin[0], focal * y / z + cy + margin[1]
+                def moved(u, v):
+                    x, y, z = rotation @ [(u - cx) / focal, (v - cy) / focal, 1.0]
+                    return focal * x / z + cx + margin[0], focal * y / z + cy + margin[1]
 
-            for side in (LEFT, RIGHT):
                 detections = []
-                for (x0, y0, x1, y1), score in self.boxes[side][number]:
+                for (x0, y0, x1, y1), score in people:
                     middle = (x0 + x1) / 2
                     if pan and (x0 < 2 or x1 > k["image_width"] - 3 or abs(math.atan((middle - cx) / focal) + heading(time)) > 1.2):
                         continue
@@ -129,8 +118,27 @@ class Recording:
                                 "event_time_ns": nanos, "arrival_time_ns": nanos, "frame_id": self.setup["camera_frame"],
                                 "detections": detections, "reference_pose": base(stamp).ravel().tolist(),
                                 "camera": {"camera_to_reference": place.ravel().tolist(), "intrinsics": intrinsics}})
-        return sorted(records, key=lambda r: r["arrival_time_ns"])
+        return sorted(records, key=lambda r: (r["arrival_time_ns"], r["sequence"], r["sensor_id"]))
 
+
+def kitti(args, entry, model):
+    """<sequence>:<first frame>:<last frame> with KITTI's left and right camera."""
+    name, first, last = entry.split(":")
+    setup = json.loads((args.setups / name / "setup.json").read_text())
+    poses = setup.pop("poses")
+    times = [p["timestamp_ns"] * 1e-9 for p in poses]
+    projection = {}
+    for line in (args.kitti_root / "training/calib" / f"{name}.txt").read_text().splitlines():
+        key, *values = line.split() or [""]
+        if key in ("P2:", "P3:"):
+            projection[key] = np.array(values, float).reshape(3, 4)
+    apart = (projection["P2:"][0, 3] - projection["P3:"][0, 3]) / projection["P2:"][0, 0]
+    left = np.array(setup["camera_to_reference"]).reshape(4, 4)
+    images = {side: [(times[k], Recording.people(args.boxes / str(side) / model / name / f"{k:06d}.txt", args.score))
+                     for k in range(int(first), int(last) + 1)] for side in (LEFT, RIGHT)}
+    return Recording(setup, times, [np.array(p["transform"]).reshape(4, 4) for p in poses],
+                     {LEFT: left, RIGHT: left @ transform(np.eye(3), (apart, 0, 0))},
+                     {side: setup["intrinsics"] for side in (LEFT, RIGHT)}, images)
 
 def health(binary, recording, *wrong):
     """The engine's health for every image."""
@@ -138,7 +146,9 @@ def health(binary, recording, *wrong):
         json.dump(recording.setup, setup)
         setup.flush()
         lines = "".join(json.dumps(r) + "\n" for r in recording.images(*wrong))
-        done = subprocess.run([binary, "stream", "--setup", setup.name, *OPTIONS[:OPTIONS.index("--appearance-weight")]],
+        options = OPTIONS[:OPTIONS.index("--appearance-weight")]
+        options[options.index("--ground-z") + 1] = recording.ground_z
+        done = subprocess.run([binary, "stream", "--setup", setup.name, *options],
                               input=lines, capture_output=True, text=True, check=True)
     return [r["health"] for r in map(json.loads, done.stdout.splitlines()) if r["type"] == "lidar_frame"]
 
@@ -155,18 +165,7 @@ def row(label, runs, key, value, std, wrong):
             f"({len(off)} runs) | {np.sqrt((ratio**2).mean()):.1f} |")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("sequences", nargs="+", help="<sequence>:<first frame>:<last frame>")
-    parser.add_argument("--kitti-root", type=Path, required=True)
-    parser.add_argument("--setups", type=Path, required=True, help="output of measure_kitti.py")
-    parser.add_argument("--boxes", type=Path, required=True, help="<2 or 3>/<model>/<sequence>/<frame>.txt")
-    parser.add_argument("--models", nargs="+", default=["s", "tiny"])
-    parser.add_argument("--binary", default="target/release/robot-perception")
-    parser.add_argument("--score", type=float, default=0.5)
-    parser.add_argument("--jobs", type=int, default=4)
-    args = parser.parse_args()
-    recordings = [Recording(args, entry, model) for entry in args.sequences for model in args.models]
+def tables(args, recordings):
     with ThreadPoolExecutor(args.jobs) as pool:
         def runs(cases):
             return list(pool.map(lambda case: health(args.binary, *case), cases))
@@ -180,6 +179,24 @@ def main():
         for late in (0.0, 0.05, -0.05, 0.1):
             found = runs([(r, pan, turned, late) for pan in PANS for turned in (0.0, 0.05) for r in recordings])
             print(row(f"{late:+.2f} s", found, "camera_time_offset", "offset_s", "std_s", late), flush=True)
+
+
+def common(parser):
+    parser.add_argument("--models", nargs="+", default=["s", "tiny"])
+    parser.add_argument("--binary", default="target/release/robot-perception")
+    parser.add_argument("--score", type=float, default=0.5)
+    parser.add_argument("--jobs", type=int, default=4)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("sequences", nargs="+", help="<sequence>:<first frame>:<last frame>")
+    parser.add_argument("--kitti-root", type=Path, required=True)
+    parser.add_argument("--setups", type=Path, required=True, help="output of measure_kitti.py")
+    parser.add_argument("--boxes", type=Path, required=True, help="<2 or 3>/<model>/<sequence>/<frame>.txt")
+    common(parser)
+    args = parser.parse_args()
+    tables(args, [kitti(args, entry, model) for entry in args.sequences for model in args.models])
 
 
 if __name__ == "__main__":
