@@ -470,6 +470,7 @@ images. If they overlap, the engine [notices](#is-the-camera-where-you-think).
 
 A lens cap, a dirty lens or a driver that repeats its last image look like an empty room: no boxes. So `detector_node` looks at the images themselves and says in `/diagnostics` when, for 3 s, at least
 80 % of them had nothing to see in 45 % of the image or more (`too dark`, `too bright`, `nothing to see`), were `blurred`, or were `always exactly the same`. `check_camera` shows it, too.
+Where 70 % of the image or more shows nothing, **1 s is enough**: then `yolox_s` found only 8 % of the people.
 
 On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was taken for a bad one**, with room to spare: at most 11 % of an image had nothing in it, and the sharpness was at least 0.53 where the limit is 0.3.
 117 of them were spoilt on purpose, with the noise of a camera added; what `yolox_s` still finds is from 52 of the 2326:
@@ -498,11 +499,12 @@ Simulated drive at up to 0.8 m/s with the real detector (`yolox_tiny`), tracker 
 
 | Cameras, one of them covered | `stop_when_blind` | Runs | Stood after | On the way until then | Drove on after the lens was free |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `true` | 5 | 3.2 to 3.3 s | 1.7 to 2.5 m | 1.2 to 1.3 s |
-| 2 | `true` | 5 | 3.2 to 3.5 s | 1.7 to 2.5 m | 1.2 s |
+| 1 | `true` | 5 | 1.6 to 1.7 s | 1.0 to 1.2 m | 1.2 to 1.3 s |
+| 2 | `true` | 5 | 1.7 to 1.9 s | 1.1 to 1.3 m | 1.2 s |
 | 1 / 2 | `false` | 3 / 3 | never | | |
 
-- **It drives blind for about 3 s first**, because shorter faults are common and harmless. It is no safety function.
+- **It drives blind first**: more than a metre here, and with half a covered lens, blur or a frozen image, where it waits for 3 s, about 2 m (1.7 to 2.5 m in 10 runs in which it always waited so long). It is no safety function.
+- Whoever covers the whole lens for about 0.8 s stops the robot for a moment. In 42 simulated passes in front of real images for each length, 0.6 s never did, and 0.8 s always.
 - What is taken for a bad image without being one, like a plain wall right in front of the camera, stops the robot, too, and it stays there until the view changes. So it is off by default.
 - Half a covered image stops the detections of the people in the other half.
 - Nav2 ends its action when it waits too long for the costmap. The robot only drives on by itself if the goal is sent again, as Nav2's behaviour trees usually do and the simulation does every second.
