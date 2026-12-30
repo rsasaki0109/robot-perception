@@ -12,6 +12,7 @@ to trust them, and hands them to Nav2.
   2D tracking of image boxes.
 - People in metres from the 2D boxes of one or several calibrated cameras, without a LiDAR (`--mode camera_only`).
 - ROS 2: `camera.launch.py` goes from camera images to tracked people, with a YOLOX detector for the CPU.
+- ROS 2, several cameras: an image waits for older ones of the others only if they come late often enough to be worth it.
 - Motion and association settings per class, for people, bicycles and vehicles in one run.
 - Fixed-lag smoothing and re-association, and the correction of jittery ego poses with landmarks (optional).
 

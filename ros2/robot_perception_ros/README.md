@@ -207,7 +207,7 @@ computers with synchronized clocks.
 | `base_frame` | `base_link` | `camera_only`: the robot's frame, z up |
 | `ground_z` | `0.0` | `camera_only`: height of the ground in `base_frame` (m) |
 | `cameras` | `[""]` | `camera_only`: names of [several cameras](#several-cameras) |
-| `camera_wait` | `0.15` | several cameras: how long an image waits at most for older ones of the others (s). It waits only as long as they needed in the last 30 s, and not at all if they come in order; the first 5 s of a camera it waits the full time. An image that comes later is lost |
+| `camera_wait` | `0.15` | several cameras: how long an image waits at most for older ones of the others (s). It waits only as long as they needed in the last 30 s, and not at all if they come in order or only a few come late; the first 5 s of a camera it waits the full time. An image that comes later is lost |
 | `rectified` | `true` | `camera_only`: the boxes belong to the rectified image; `false`: to the raw one, and the node removes the distortion (`plumb_bob`, `rational_polynomial`, `equidistant`) |
 | `person_height` | `1.7` | `camera_only`: mean height of people (m) |
 | `camera_pitch_std` | `0.01` | `camera_only`: error of the camera's pitch (rad); more for a robot that rocks |

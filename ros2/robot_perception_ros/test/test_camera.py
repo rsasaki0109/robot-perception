@@ -264,11 +264,11 @@ def test_waits_only_for_cameras_that_send_too_late():
     for phase in (0.0, 0.03, 0.07):
         lost, waited = play(in_turn(two_cameras(phase, 0.0), 0.11))
         assert lost == 0 and waited < 0.005, (phase, lost, waited)
-    # With a faster one some come in the wrong order: they are waited for.
+    # With a faster one a few may come in the wrong order: not worth a delay of all.
     for busy in (0.037, 0.06, 0.08):
         for phase in (0.0, 0.03, 0.05, 0.07):
             lost, waited = play(in_turn(two_cameras(phase, 0.0), busy))
-            assert lost == 0 and waited < 0.05, (busy, phase, lost, waited)
+            assert lost < 40 and waited < 0.05, (busy, phase, lost, waited)  # of 370 to 600
     # The second camera's images are older than those of the first that came before them.
     for phase, delay in ((0.0, 0.0), (0.09, 0.03), (0.08, 0.05), (0.05, 0.0)):
         lost, _ = play(two_cameras(phase, delay))
@@ -276,14 +276,16 @@ def test_waits_only_for_cameras_that_send_too_late():
     assert play(two_cameras(0.09, 0.03))[1] > 0.005
 
 
-def test_one_image_in_the_wrong_order_brings_the_waiting_back():
-    arrivals = two_cameras(0.05, 0.0)
-    odd = [k for k, (_, name, stamp) in enumerate(arrivals) if name == "b" and int(stamp) in (20, 21)]
-    for k in odd:  # for 2 s this camera needs 60 ms more
-        at, name, stamp = arrivals[k]
-        arrivals[k] = (at + 0.06, name, stamp)
-    lost, _ = play(arrivals)
-    assert lost == 1
+def test_images_that_begin_to_come_late_are_waited_for_but_not_a_single_one():
+    def late(seconds):
+        """From 20 s on, this camera needs 60 ms more for some time."""
+        return [(at + (0.06 if name == "b" and 20.0 <= stamp < 20.0 + seconds else 0.0), name, stamp)
+                for at, name, stamp in two_cameras(0.05, 0.0)]
+
+    lost, waited = play(late(0.1))
+    assert lost == 1 and waited < 0.002
+    lost, waited = play(late(20.0))
+    assert 1 <= lost <= 15 and waited > 0.005
 
 
 def test_a_camera_that_was_silent_is_new_again():
