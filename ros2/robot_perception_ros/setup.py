@@ -24,6 +24,7 @@ setup(
         "console_scripts": [
             "tracker_node = robot_perception_ros.tracker_node:main",
             "detector_node = robot_perception_ros.detector_node:main",
+            "approach_node = robot_perception_ros.approach_node:main",
         ],
     },
 )

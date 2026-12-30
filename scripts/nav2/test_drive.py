@@ -63,7 +63,9 @@ class SimulationTest(unittest.TestCase):
     def test_summary(self):
         run = {"kind": "stands", "closest_m": 0.4, "speed": 0.0, "seconds": 12.2, "arrived": True}
         text = summary([run, {**run, "speed": 0.5}, {**run, "closest_m": 0.9}])
-        self.assertIn("| stands | 3 | 0.40 / 0.40 m | 2 | 1 | 12 s | 3 |", text)
+        self.assertIn("| stands | 3 | 0.40 / 0.40 m | 2 | 1 | 12 s | 3 | 0.0 / 0.0 of 2 | 0 of 1 |", text)
+        text = summary([{**run, "warned_s": 2.0}, {**run, "warned_s": 3.0}, {**run, "closest_m": 0.9, "warned_s": 1.0}])
+        self.assertIn("| 3.0 / 2.0 of 2 | 1 of 1 |", text)
         self.assertEqual(len(text.splitlines()), 3)
         self.assertIn("stands", KINDS)
 

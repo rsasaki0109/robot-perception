@@ -296,7 +296,7 @@ Then it stands within the uncertainty of the person's position, where Nav2 finds
 | MPPI follows the path less strictly, with more samples | 8 of 42 | |
 | `inflation_radius` 1.5 m, `cost_scaling_factor` 1.5 | 14 of 126 | median 1.1 to 1.3 m instead of 0.8 to 0.9 m, but not the worst runs |
 
-None is better than what chance does: the same settings gave 1 to 5 in 42 runs. So nothing was changed. **Do not count on the robot to step aside** for somebody who does not look: let it stop and be seen or heard.
+None is better than what chance does: the same settings gave 1 to 5 in 42 runs. So nothing was changed. **Do not count on the robot to step aside** for somebody who does not look: let it stop and be seen or heard. [`approach_node`](../ros2/robot_perception_ros/README.md#warn-people-who-walk-towards-the-robot) says when.
 To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at least 100 runs.
 
 **With everything on the same few cores.** Here the detector really runs, on real images for two cameras (640x480, 10 a second each), on the same cores as the tracker and Nav2.

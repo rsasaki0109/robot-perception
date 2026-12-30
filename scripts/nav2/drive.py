@@ -52,6 +52,7 @@ KINDS = ("crosses", "stands", "comes")
 WIDTH, HEIGHT = 1280, 720
 CAMERA_X, CAMERA_Z = 0.2, 0.5
 MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
+WARNED = 0.6  # `distance` of approach_node
 BODY = 0.5
 # Seconds per image with 2 threads of a 2.1 GHz Xeon, and width of the network's input.
 DETECTORS = {"yolox_tiny": (0.037, 416), "yolox_s": (0.109, 640)}
@@ -144,9 +145,17 @@ def spread(values):
     return " / ".join(f"{1e3 * values[int(part * (len(values) - 1))]:.0f}" for part in (0.5, 0.95, 1)) if values else "-"
 
 
+def warned(runs):
+    """How long before the closest moment approach_node warned: of the people who came near, and how many of the others."""
+    near = sorted(r.get("warned_s") or 0.0 for r in runs if r["closest_m"] < WARNED)
+    rest = [r for r in runs if r["closest_m"] >= WARNED]
+    times = f"{near[len(near) // 2]:.1f} / {near[0]:.1f} of {len(near)}" if near else "-"
+    return f"{times} | {sum(bool(r.get('warned_s')) for r in rest)} of {len(rest)}"
+
+
 def summary(runs):
-    lines = ["| the person | runs | closest: median / worst | under 0.5 m | of these moving | time, median | arrived |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
+    lines = ["| the person | runs | closest: median / worst | under 0.5 m | of these moving | time, median | arrived | warned under 0.6 m: s before, median / least | warned otherwise |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for kind in KINDS:
         part = [r for r in runs if r["kind"] == kind]
         if part:
@@ -154,7 +163,7 @@ def summary(runs):
             lines.append(f"| {kind} | {len(part)} | {near[len(near) // 2]:.2f} / {near[0]:.2f} m "
                          f"| {sum(n < CONTACT for n in near)} "
                          f"| {sum(r['closest_m'] < CONTACT and abs(r['speed']) > 0.1 for r in part)} | {took[len(took) // 2]:.0f} s "
-                         f"| {sum(r['arrived'] for r in part)} |")
+                         f"| {sum(r['arrived'] for r in part)} | {warned(part)} |")
     return "\n".join(lines)
 
 
@@ -197,6 +206,7 @@ def main():
     from nav_msgs.msg import Odometry
     from rclpy.action import ActionClient
     from sensor_msgs.msg import CameraInfo, Image
+    from std_msgs.msg import Bool
     from tf2_ros import TransformBroadcaster
     from vision_msgs.msg import (Detection2D, Detection2DArray, Detection3D, Detection3DArray,
                                  ObjectHypothesisWithPose)
@@ -215,7 +225,8 @@ def main():
                   for name, _ in sensors}
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
-    world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": []}
+    world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
+             "warned": None, "ahead": None}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -262,6 +273,12 @@ def main():
         times["tracks"].append(age(message.header.stamp))
 
     node.create_subscription(ObjectWithCovarianceArray, "tracks", on_tracks, 2)
+
+    def on_warning(message):
+        if message.data and world["warned"] is None:
+            world["warned"] = time.monotonic()
+
+    node.create_subscription(Bool, "approach/warning", on_warning, 10)
 
     def tracked(person):
         """x, y, vx, vy of the track nearest to the person, as the robot has it; [] without tracks."""
@@ -336,7 +353,7 @@ def main():
             person = x + vx * (now - start), y + vy * (now - start)
             distance = math.hypot(person[0] - robot["x"], person[1] - robot["y"])
             if distance < world["closest"]:
-                world.update(closest=distance, speed=robot["v"])
+                world.update(closest=distance, speed=robot["v"], ahead=world["warned"] and now - world["warned"])
         if ticks[0] % 5 == 0:
             for name, yaw in sensors:
                 array = sense(stamp, person, name, yaw)
@@ -399,6 +416,7 @@ def main():
                 start("nice", "-n", str(args.nice), sys.executable, "-m", "robot_perception_ros.detector_node", "--ros-args",
                       "-r", "__ns:=/load", "-p", f"model:={args.network}", "-p", f"threads:={args.threads}",
                       *(("-p", f"cameras:={json.dumps(names)}") if names else ()))
+            start(sys.executable, "-m", "robot_perception_ros.approach_node", "--ros-args", "-p", f"max_age:={args.max_age + 0.3}")
             for server in ("controller", "planner"):
                 start(str(share / f"nav2_{server}/{server}_server"), "--ros-args", "--params-file", parameters.name)
             time.sleep(2)
@@ -445,7 +463,8 @@ def main():
                 kind = args.kinds[number % len(args.kinds)]
                 x, y, vx, vy = scenario(kind, rng)
                 misses.clear()
-                world.update(tall=rng.gauss(1.7, 0.1), pitch=rng.gauss(0, 0.01), closest=math.inf, trace=[])
+                world.update(tall=rng.gauss(1.7, 0.1), pitch=rng.gauss(0, 0.01), closest=math.inf, trace=[],
+                             warned=None, ahead=None)
                 x0, y0, c, s = robot["x"], robot["y"], math.cos(robot["a"]), math.sin(robot["a"])
                 goal = PoseStamped()
                 goal.header.frame_id = "odom"
@@ -457,7 +476,7 @@ def main():
                 began = time.monotonic()
                 arrived = drive(goal, 40)
                 runs.append({"kind": kind, "closest_m": round(world["closest"], 3), "speed": round(world["speed"], 2),
-                             "arrived": arrived,
+                             "arrived": arrived, "warned_s": world["ahead"] and round(world["ahead"], 1),
                              "seconds": round(time.monotonic() - began, 1), "tall": round(world["tall"], 2),
                              "pitch": round(world["pitch"], 4), "trace": world["trace"]})
                 print({k: v for k, v in runs[-1].items() if k != "trace"}, flush=True)

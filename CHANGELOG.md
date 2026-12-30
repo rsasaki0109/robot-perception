@@ -16,6 +16,7 @@ to trust them, and hands them to Nav2.
   their person no longer take the boxes of others.
 - From a camera alone, the speed of people is steadier. The Nav2 layer draws no way ahead for people whose speed is within its
   uncertainty (`min_speed_deviations`), as most of those who only stand.
+- ROS 2: `approach_node` (`approach:=true`) warns of people who walk towards the robot and will soon be too close.
 - ROS 2, several cameras: an image waits for older ones of the others only if they come late often enough to be worth it.
 - Motion and association settings per class, for people, bicycles and vehicles in one run.
 - Fixed-lag smoothing and re-association, and the correction of jittery ego poses with landmarks (optional).
