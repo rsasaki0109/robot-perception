@@ -27,7 +27,7 @@ image are published when its result comes. The simulation itself runs on the oth
 
 With --cover the lens of one camera is covered 2 s after the start of a run, for 8 s (black images to the real
 person_detector, which then has no boxes), and nobody is in the way: when does the robot stand, and drive on? --stop-when-blind is
-the parameter of person_detector.
+the parameter of person_detector; with --own-detector that of image_check_node, through which the boxes then go.
 
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
@@ -211,6 +211,7 @@ def main():
     parser.add_argument("--layer", default="", help="more parameters of the costmap layer, as in \"prediction_time: 0.0\"")
     parser.add_argument("--cover", type=int, metavar="K", help="with --network: covers the lens of camera K (0: the first) in every run")
     parser.add_argument("--stop-when-blind", action="store_true", help="with --network: parameter of the detector")
+    parser.add_argument("--own-detector", action="store_true", help="with --network: like a detector without that parameter")
     args = parser.parse_args()
     if args.cover is not None and not (args.network and 0 <= args.cover < len(args.yaws)):
         parser.error("--cover needs --network, and the number of a camera")
@@ -443,6 +444,12 @@ def main():
             if photos:
                 start("nice", "-n", str(args.nice), sys.executable, "-m", "robot_perception_ros.detector_node", "--ros-args",
                       "-r", "__ns:=/load", "-p", f"model:={args.network}", "-p", f"threads:={args.threads}",
+                      *(("-p", "check_images:=false", *(part for name, _ in sensors for part in (
+                          "-r", f"{name}detections:={name}detections_in"))) if args.own_detector else
+                        ("-p", f"stop_when_blind:={str(args.stop_when_blind).lower()}")),
+                      *(("-p", f"cameras:={json.dumps(names)}") if names else ()))
+            if photos and args.own_detector:
+                start(sys.executable, "-m", "robot_perception_ros.image_check_node", "--ros-args", "-r", "__ns:=/load",
                       "-p", f"stop_when_blind:={str(args.stop_when_blind).lower()}",
                       *(("-p", f"cameras:={json.dumps(names)}") if names else ()))
             start(sys.executable, "-m", "robot_perception_ros.approach_node", "--ros-args", "-p", f"max_age:={args.max_age + 0.3}")

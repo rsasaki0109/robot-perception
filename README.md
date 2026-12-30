@@ -153,6 +153,7 @@ Sensors get covered, detectors stall, localization jumps. Every scan comes with 
 | --- | --- |
 | The LiDAR or detector is silent for 2 s | Remembers everybody; 77 to 93 % have the same id afterwards |
 | The camera is covered while people are in view | Says so after 3 images, and remembers them |
+| A camera's images are dark, covered, blurred or frozen (ROS 2) | Warns, and [stops the robot](docs/camera-only.md#a-camera-that-cannot-see) with Nav2 if you like; by day, none of 2326 good images was taken for a bad one |
 | One side of the LiDAR is covered | Says which side, and remembers the people there |
 | The localization jumps | Moves the picture along: 97 to 100 % keep their id |
 | Poses arrive late | Measures the delay, and corrects it if you like |
