@@ -8,7 +8,7 @@ people within 15 m, and on it. That is what a well measured TF would say. With
 an error of the camera's place.
 
 Labels count if their middle is in the image and they are not marked as fully or
-heavily occluded.
+heavily occluded; tracks of those people are left out, too.
 
 usage:
     python3 scripts/coda/fetch_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8739
@@ -78,6 +78,28 @@ def label_boxes(boxes, from_lidar, k, noise):
     return found
 
 
+def between(a, b, part):
+    """The pose `part` of the way from pose `a` to pose `b`, which is close."""
+    pose = (1 - part) * a + part * b
+    u, _, v = np.linalg.svd(pose[:3, :3])
+    pose[:3, :3] = u @ v
+    return pose
+
+
+def move_to_images(setup, truth, late_ns):
+    """Poses and labels at the time when the images were really taken, `late_ns` after their stamps."""
+    poses = [np.array(pose["transform"]).reshape(4, 4) for pose in setup["poses"]]
+    for k, (pose, after) in enumerate(zip(setup["poses"], setup["poses"][1:])):
+        part = late_ns / (after["timestamp_ns"] - pose["timestamp_ns"])
+        pose["transform"] = between(poses[k], poses[k + 1], part).ravel().tolist()
+    for scene, after in zip(truth, truth[1:]):
+        there = {o["truth_id"]: o["position"] for o in after["objects"]}
+        part = late_ns / (after["timestamp_ns"] - scene["timestamp_ns"])
+        for o in scene["objects"]:
+            later = there.get(o["truth_id"], o["position"])
+            o["position"] = [(1 - part) * p + part * q for p, q in zip(o["position"], later)]
+
+
 def prepare(args, sequence, first, last, out):
     subprocess.run([sys.executable, CODA / "convert_coda.py", "--coda-root", args.coda_root, "--sequence", sequence,
                     "--first", str(first), "--last", str(last), "--out", out,
@@ -94,27 +116,30 @@ def prepare(args, sequence, first, last, out):
     setup["camera_to_reference"] = (np.linalg.inv(base) @ to_lidar).ravel().tolist()
     for pose in setup["poses"]:
         pose["transform"] = (np.array(pose["transform"]).reshape(4, 4) @ base).ravel().tolist()
+    truth = records(out / "truth.jsonl")
+    if args.image_late_ms:
+        move_to_images(setup, truth, args.image_late_ms * 1e6)
     (out / "setup.json").write_text(json.dumps(setup))
     inputs = [r for r in records(out / "inputs.jsonl") if r["type"] == "camera_batch"]
     for image in inputs:
         image["detections"] = [d for d in image["detections"]
                                if d.get("class") == PEDESTRIAN and d["score"] >= args.score]
-    truth, k, from_lidar = records(out / "truth.jsonl"), setup["intrinsics"], np.linalg.inv(to_lidar)
+    k, from_lidar = setup["intrinsics"], np.linalg.inv(to_lidar)
     if args.detections_root is None:
         noise = np.random.default_rng(1)
         for image, boxes in zip(inputs, labels, strict=True):
             image["detections"] = label_boxes(boxes, from_lidar, k, noise)
     write(out / "inputs.jsonl", inputs)
     for scene, boxes in zip(truth, labels, strict=True):
-        seen = set()
+        seen = {}
         for box in boxes:
             x, y, z = (from_lidar @ [box["cX"], box["cY"], box["cZ"], 1])[:3]
             hidden = (box.get("labelAttributes") or {}).get("isOccluded") in ("Heavy", "Full")
-            if (box["classId"] in CODA_CLASSES and not hidden and z > 0.3
+            if (box["classId"] in CODA_CLASSES and z > 0.3
                     and 0 < k["fx"] * x / z + k["cx"] < k["image_width"]
                     and 0 < k["fy"] * y / z + k["cy"] < k["image_height"]):
-                seen.add(truth_id(box))
-        scene["objects"] = [o for o in scene["objects"] if o["truth_id"] in seen]
+                seen[truth_id(box)] = hidden
+        scene["objects"] = [{**o, "hidden": seen[o["truth_id"]]} for o in scene["objects"] if o["truth_id"] in seen]
     write(out / "truth.jsonl", truth)
     height = (np.linalg.inv(base) @ to_lidar)[2, 3]
     return f"camera at {height:.2f} m, ground rises {plane[0]:+.3f} ahead and {plane[1]:+.3f} to the left in the LiDAR's frame"
@@ -129,10 +154,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--binary", default="target/release/robot-perception")
     parser.add_argument("--score", type=float, default=0.5)
+    parser.add_argument("--image-late-ms", type=float, default=0.0,
+                        help="with --detections-root: the images were taken so long after the labels; 60 fits (see docs)")
     parser.add_argument("--as-given", action="store_true", help="keep the tilt of the LiDAR as an error")
     parser.add_argument("--look-down", type=float, default=0.0, help="turn the camera of the setup down by this (rad)")
     parser.add_argument("--options", nargs=argparse.REMAINDER, default=[], help="more options for the engine")
     args = parser.parse_args()
+    if args.image_late_ms and args.detections_root is None:
+        parser.error("--image-late-ms needs --detections-root: boxes from labels are not late")
     found, labels = [], []
     for entry in args.windows:
         sequence, first, last = entry.split(":")
