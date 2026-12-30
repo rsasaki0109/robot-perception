@@ -358,6 +358,16 @@ def test_cameras_that_look_elsewhere_are_named():
     assert "camera_yaw right / left" not in values
 
 
+def test_cameras_that_are_still_compared_are_named_once():
+    summary = convert.HealthSummary()
+    for own, other in ((2, 3), (3, 2)):
+        pending = {"sensor_id": own, "other_sensor_id": other, "people": 5, "needed": 9}
+        summary.add(convert.with_camera_names({"status": "ok", "faults": [], "camera_yaw_pending": [pending]}, {2: "left", 3: "right"}))
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "ok"
+    assert [v for v in values if "yaw" in v[0]] == [("camera_yaw_pending left / right", "5 people agree on an angle, 9 needed")]
+
+
 def test_time_stamps_that_do_not_belong_together_are_named():
     summary = convert.HealthSummary()
     offset = {"sensor_id": 2, "other_sensor_id": 3, "offset_s": -0.052, "std_s": 0.004, "people": 14}

@@ -126,7 +126,8 @@ is not known. The height and the pitch need [8 people](../../docs/camera-only.md
 a camera at 1.2 m came out 0.16 to 0.23 m too low.
 
 With [several cameras](#several-cameras) every line begins with the name of its camera, so the wrong one is named. Two cameras whose images overlap are also compared
-with each other (`camera_yaw left / right`); it takes up to 45 s to find [8 people whom both see](../../docs/camera-only.md#is-the-camera-where-you-think). If there are none, a `NOTE` says so, and the exit code
+with each other (`camera_yaw left / right`); that takes at least [8 people whom both see](../../docs/camera-only.md#is-the-camera-where-you-think). While some were seen but not enough, the line is
+`UNSURE`, says how many are needed, and the command goes on listening. If there are hardly any after 45 s, a `NOTE` says so, and the exit code
 stays 0: images that do not overlap cannot be compared, so compare the directions of such cameras yourself.
 If the robot turns to the left and to the right meanwhile, `camera_time_offset left / right` also tells whether [their time stamps belong together](../../docs/camera-only.md#time-stamps-of-two-cameras).
 

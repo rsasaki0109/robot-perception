@@ -47,7 +47,7 @@ use nalgebra::Vector3;
 use robot_perception_core::RigidTransform3D;
 use serde::{Deserialize, Serialize};
 
-use crate::camera_angle::CameraAngle;
+use crate::camera_angle::{CameraAngle, CameraComparison};
 use crate::camera_height::CameraHeight;
 use crate::camera_place::{UnplacedMonitor, UnplacedPeople};
 use crate::camera_time::CameraTimeOffset;
@@ -368,6 +368,11 @@ pub struct FrameHealth {
     /// some of the same people.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub camera_yaw: Vec<CameraAngle>,
+    /// `camera_only`: the cameras for which `camera_yaw` is not sure yet, and
+    /// how many people it still takes. Cameras that see nobody together may
+    /// stay here for good, as different people look alike by chance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera_yaw_pending: Vec<CameraComparison>,
     /// `camera_only`: how high this frame's camera is, from at least 8 people
     /// seen whole at different distances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,6 +450,7 @@ pub(crate) struct ScanFacts {
     pub noise_scale: Option<[f64; 2]>,
     pub camera_pitch: Option<CameraAngle>,
     pub camera_yaw: Vec<CameraAngle>,
+    pub camera_yaw_pending: Vec<CameraComparison>,
     pub camera_height: Option<CameraHeight>,
     pub camera_time_offset: Vec<CameraTimeOffset>,
     /// People near the camera in this image.
@@ -1104,6 +1110,7 @@ impl HealthMonitor {
             overstated_position_std,
             camera_pitch: facts.camera_pitch,
             camera_yaw: facts.camera_yaw,
+            camera_yaw_pending: facts.camera_yaw_pending,
             camera_height: facts.camera_height,
             camera_time_offset: facts.camera_time_offset,
             unplaced_people,
@@ -1135,6 +1142,7 @@ mod tests {
             sightings: Vec::new(),
             camera_pitch: None,
             camera_yaw: Vec::new(),
+            camera_yaw_pending: Vec::new(),
             camera_height: None,
             camera_time_offset: Vec::new(),
             near_people: None,

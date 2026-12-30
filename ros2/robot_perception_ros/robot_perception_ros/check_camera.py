@@ -24,7 +24,7 @@ from robot_perception_ros import check, convert
 PARAMETERS = ("base_frame", "tracking_frame", "ground_z", "rectified", "min_score")
 FIND_S = 8.0  # for the discovery of the nodes
 ENOUGH_S = 15.0  # it ends sooner than asked if everything is known by then ...
-COMPARE_S = 45.0  # ... and waits so long for people whom two cameras see at once: their images may not overlap
+COMPARE_S = 45.0  # ... and waits so long if hardly anybody is seen by two cameras at once: their images may not overlap
 
 
 class CheckNode(Node):

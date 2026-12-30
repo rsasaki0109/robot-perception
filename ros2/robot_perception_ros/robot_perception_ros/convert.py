@@ -498,6 +498,10 @@ def with_camera_names(health, names):
                 f"{abs(yaw['error_rad']):.3f} rad: the first looks further {'right' if yaw['error_rad'] > 0 else 'left'} "
                 f"or the second further {'left' if yaw['error_rad'] > 0 else 'right'} than TF says "
                 f"(+- {yaw['std_rad']:.3f}, {yaw['people']} people){fault('camera_yaw')}")
+    for pending in health.get("camera_yaw_pending") or []:
+        if pending["sensor_id"] < pending["other_sensor_id"]:
+            angles[f"camera_yaw_pending {name(pending['sensor_id'])} / {name(pending['other_sensor_id'])}"] = (
+                f"{pending['people']} people agree on an angle, {pending['needed']} needed")
     for offset in health.get("camera_time_offset") or []:
         if offset["sensor_id"] < offset["other_sensor_id"]:
             first, second = name(offset["sensor_id"]), name(offset["other_sensor_id"])

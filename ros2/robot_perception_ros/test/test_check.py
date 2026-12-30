@@ -25,7 +25,7 @@ from sensor_msgs.msg import CameraInfo  # noqa: E402
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster  # noqa: E402
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose  # noqa: E402
 
-from robot_perception_ros import check, check_camera  # noqa: E402
+from robot_perception_ros import check, check_camera, convert  # noqa: E402
 from robot_perception_ros.check import CHECK, OK, UNSURE  # noqa: E402
 from robot_perception_ros.tracker_node import TrackerNode  # noqa: E402
 
@@ -130,10 +130,35 @@ def test_time_stamps_of_two_cameras_are_compared_if_the_robot_turned():
     assert states(seen)[check.TRACKER_SAYS] == CHECK
 
 
+def test_two_cameras_that_are_still_compared_are_told_from_those_that_see_nobody_together():
+    seen = good()
+    seen.cameras = [dataclasses.replace(seen.cameras[0], name=name) for name in ("left", "right")]
+    seen.boxes = [dataclasses.replace(seen.boxes[0], name=name) for name in ("left", "right")]
+    what = "camera_yaw left / right"
+
+    def verdict(*values):
+        seen.diagnostics = [("ok", v) for v in values]
+        return next((state, text) for state, item, text in check.verdicts(seen) if item == what)
+
+    def pending(people, needed, names="left / right"):
+        health = {"camera_yaw_pending": [{"sensor_id": 2, "other_sensor_id": 3, "people": people, "needed": needed}]}
+        return convert.with_camera_names(health, dict(zip((2, 3), names.split(" / "))))["camera_angles"]
+
+    assert verdict({}) == (check.NOTE, verdict({})[1]) and "nobody was seen by both" in verdict({})[1]
+    state, text = verdict(pending(3, 8))
+    assert state == check.NOTE and "only 3 of the 8" in text
+    for names in ("left / right", "right / left"):  # the tracker has them in its own order
+        state, text = verdict(pending(3, 8, names), pending(7, 12, names))
+        assert state == UNSURE and "7 people agree, 12 are needed" in text
+    # An answer that was there counts, even if it is not sure any more.
+    assert verdict({what: "0.001 rad"}, pending(9, 10)) == (OK, "0.001 rad")
+
+
 def test_it_listens_until_two_cameras_are_compared():
     ok, note, unsure = (OK, "a", ""), (check.NOTE, "camera_yaw", ""), (UNSURE, "b", "")
     wrong, says = (CHECK, "c", ""), (CHECK, check.TRACKER_SAYS, "position_std_too_small")
-    for found, before, after in [([ok], True, True), ([ok, note], False, True), ([unsure], False, False),
+    pending = (UNSURE, "camera_yaw left / right", "")
+    for found, before, after in [([pending, says], False, False), ([pending, wrong], True, True), ([ok], True, True), ([ok, note], False, True), ([unsure], False, False),
                                  ([unsure, wrong], True, True), ([note, wrong], True, True), ([unsure, says], True, True),
                                  ([note, says], False, True)]:
         assert (check.is_enough(found, False), check.is_enough(found, True)) == (before, after), found
@@ -257,7 +282,8 @@ def test_of_two_cameras_the_wrong_one_is_named(wrong, expected, monkeypatch, cap
     both = {"left": {"yaw": 0.5}, "right": {"yaw": -0.5, **wrong}}
     remaps = [f"{name}/{ours}:=/cam/{name}/{theirs}" for name in ("left", "right")
               for ours, theirs in (("camera_info", "info"), ("detections", "boxes"))]
-    found, text = judged(both, 12.0, monkeypatch, capsys, [Parameter("cameras", value=["left", "right"])], remaps,
+    # It ends once it knows; two cameras take about 5 to 15 s to compare.
+    found, text = judged(both, 40.0, monkeypatch, capsys, [Parameter("cameras", value=["left", "right"])], remaps,
                          turns="early" in wrong)
     named = [line for line in text.splitlines() if line.startswith("CHECK")]
     assert text.count("camera_yaw left / right") == 1, text
