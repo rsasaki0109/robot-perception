@@ -1,5 +1,5 @@
-"""What the nodes that take camera images have in common: the subscriptions, and /diagnostics on whether the images
-can show people at all (lens.py)."""
+"""What the nodes that take images or point clouds have in common: the subscriptions; and for camera images /diagnostics
+on whether they can show people at all (lens.py)."""
 
 import time
 
@@ -37,7 +37,28 @@ class View:
         return bool(wrong), lens.SAYS[wrong] if wrong else "ok"
 
 
-class ImageNode(Node):
+class InputNode(Node):
+    """Subscribes to big messages of the type `self.type` on the topics of `self.inputs`: {topic: (callback, None, None)}."""
+
+    def connect(self):
+        """Subscribes the way they are published. Best effort fits every
+        publisher, but most of the messages of 1 MB and more then get lost on the way."""
+        for topic, (callback, subscription, reliability) in self.inputs.items():
+            publishers = self.get_publishers_info_by_topic(self.resolve_topic_name(topic))
+            if not publishers:
+                continue
+            best_effort = any(p.qos_profile.reliability == ReliabilityPolicy.BEST_EFFORT for p in publishers)
+            wanted = ReliabilityPolicy.BEST_EFFORT if best_effort else ReliabilityPolicy.RELIABLE
+            if wanted == reliability:
+                continue
+            if subscription is not None:
+                self.destroy_subscription(subscription)
+            # One message waits, the newest.
+            newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=wanted)
+            self.inputs[topic] = callback, self.create_subscription(self.type, topic, callback, newest), wanted
+
+
+class ImageNode(InputNode):
     """Parameters: `cameras`, `compressed` and `stop_when_blind`."""
 
     def __init__(self, name, **options):
@@ -75,23 +96,6 @@ class ImageNode(Node):
             return None
         view.problem = None
         return pixels
-
-    def connect(self):
-        """Subscribes to the images the way they are published. Best effort fits every
-        publisher, but most of the images of 1 MB and more then get lost on the way."""
-        for topic, (callback, subscription, reliability) in self.inputs.items():
-            publishers = self.get_publishers_info_by_topic(self.resolve_topic_name(topic))
-            if not publishers:
-                continue
-            best_effort = any(p.qos_profile.reliability == ReliabilityPolicy.BEST_EFFORT for p in publishers)
-            wanted = ReliabilityPolicy.BEST_EFFORT if best_effort else ReliabilityPolicy.RELIABLE
-            if wanted == reliability:
-                continue
-            if subscription is not None:
-                self.destroy_subscription(subscription)
-            # One image waits, the newest.
-            newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=wanted)
-            self.inputs[topic] = callback, self.create_subscription(self.type, topic, callback, newest), wanted
 
     def is_blind(self):
         """Whether a camera cannot see, which stops the detections of all: the tracks of

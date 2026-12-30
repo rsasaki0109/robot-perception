@@ -119,6 +119,29 @@ ros2 run robot_perception_ros image_check_node --ros-args -p stop_when_blind:=tr
 The parameters `compressed` and `cameras` (`<name>/image`, `<name>/detections_in`, `<name>/detections`) are the same as above. It takes `Detection2DArray`. The way through the node took 0.4 ms (median), and
 the node 7 % of a core for 1280x720 images at 10 Hz, 23 % for 1920x1080 at 30 Hz.
 
+### Is the LiDAR covered?
+
+The tracker notices a covered side only [where at least three people were](../../docs/operations.md#stop-while-a-side-is-blind). `lidar_check_node` looks at the point cloud and [needs nobody there](../../docs/operations.md#a-lidar-that-cannot-see):
+
+```bash
+ros2 run robot_perception_ros lidar_check_node --ros-args -r points:=/lidar/points
+```
+
+It tells in `/diagnostics`. To stop the robot with the Nav2 layer, let the detections go through it. It passes them on unchanged as `detections`, for the tracker node, but only while the LiDAR sees:
+
+```bash
+ros2 run robot_perception_ros lidar_check_node --ros-args -p stop_when_blind:=true \
+    -r points:=/lidar/points -r detections_in:=/my_detector/detections
+```
+
+It needs the LiDAR's own cloud: a whole turn in each message, with the ground, in a frame whose z axis is the LiDAR's.
+
+| parameter | default | |
+| --- | --- | --- |
+| `stop_when_blind` | `false` | pass no detections on while the LiDAR cannot see, or no cloud comes for 2 s |
+| `ignore` | `[""]` | where the robot itself is in the way or the LiDAR does not look, counterclockwise in degrees of the cloud's frame: `["150:-150"]` is 60 degrees behind |
+| `min_range` | `0.5` | points closer than this (m) do not count as seen |
+
 ### Check a camera after mounting it
 
 ```bash

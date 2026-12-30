@@ -1136,11 +1136,37 @@ After it was found, the direction stayed blind to the end of the cover (98 to 10
 along the left, which was covered for 8 s: `scripts/nav2/drive.py --sensor lidar --cover 0 --stop-when-blind`), the robot stood after 1.1 to 1.2 s and 0.7 to 0.8 m in 6 of 6 runs, and drove on 0.3 to 0.5 s after
 the cover was gone. Without the parameter it drove on in 3 of 3.
 
-- **It needs at least three people on that side**, tracked until then. With one or two, or in an empty hall, the robot drives on.
+- **It needs at least three people on that side**, tracked until then. With one or two, or in an empty hall, the robot drives on. [`lidar_check_node`](#a-lidar-that-cannot-see) needs nobody.
 - Without a cover the 98 recordings (216 min) would have stopped the robot twice, for 0.8 and 0.3 s. That is in crowds, where somebody is seen again soon. **When three people leave together behind
   a wall and nobody comes, the robot waits until somebody does.** So it is off by default, and somebody has to be able to help it.
 - It is no safety function: that needs a certified sensor.
 - Without the Nav2 layer, or with its `require_tracks: false`, nothing stops the robot. Everything else that uses the tracks gets none, either.
+
+### A LiDAR that cannot see
+
+The ROS 2 node [`lidar_check_node`](../ros2/robot_perception_ros#is-the-lidar-covered) finds a cover from the point cloud, also where nobody is. The ground, walls and trees give points nearly everywhere; a cover gives none,
+or only very close ones. It counts the points further away than 0.5 m in 36 directions of 10 degrees. A direction is blind when it has less than 20 % of the points of a usual one
+in the last minute, for 1 s, together with its neighbours over 30 degrees.
+
+Measured on 71 pieces of CODa with 6299 scans (10.5 min at 10 Hz, a 128-ring LiDAR on a small robot, outdoors on a campus). The cover was simulated for 2 s at a random time and direction, 16 times for each row:
+
+| Points in the covered part | Width | Found |
+| --- | --- | --- |
+| none | 20 degrees | 0 of 16 |
+| none | 30 degrees | 7 of 16 |
+| none | 40, 60, 90, 180, 360 degrees | 80 of 80 |
+| all closer than 0.3 m | 40, 90, 180, 360 degrees | 64 of 64 |
+| 10 % left | 40, 90, 180, 360 degrees | 64 of 64 |
+| half left | 40, 90, 180, 360 degrees | 0 of 64 |
+
+- All were found after 1.0 s, and were over with the first free scan.
+- **Without a cover it was never blind**, also with only 16 of the rings, and without the points beyond 30, 20, 10 or 5 m. But the limits were chosen on these recordings, and 10 min are not much. In three places somebody
+  stood so close that a part of 30 degrees nearly vanished, for up to 0.6 s. So the wait is 1 s; somebody who leans on the robot for longer stops it.
+- With `min_range` 1 m instead of 0.5 m, 9 of the 71 pieces have a false alarm.
+- **Not found:** a cover narrower than 40 degrees, a film or dirt that lets half of the points through, and a plate further away than 0.5 m.
+- Real covers, indoor recordings and other LiDARs were not tested. Glass, black walls or an open place without ground in view may give so few points that it looks like a cover. So look at `/diagnostics` for a while before you set `stop_when_blind`.
+- On the way through the node the detections lose 1.4 to 1.5 ms (median; 5 ms at most), and it takes 4 % of a core for 28800 points at 10 Hz and 10 % for 131072 at 20 Hz.
+- The drive with Nav2 was not simulated with this node. It stops the detections as `image_check_node` does.
 
 ### Ego-pose jumps
 

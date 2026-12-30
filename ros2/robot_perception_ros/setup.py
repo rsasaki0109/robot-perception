@@ -25,6 +25,7 @@ setup(
             "tracker_node = robot_perception_ros.tracker_node:main",
             "detector_node = robot_perception_ros.detector_node:main",
             "image_check_node = robot_perception_ros.image_check_node:main",
+            "lidar_check_node = robot_perception_ros.lidar_check_node:main",
             "approach_node = robot_perception_ros.approach_node:main",
             "check_camera = robot_perception_ros.check_camera:main",
         ],
