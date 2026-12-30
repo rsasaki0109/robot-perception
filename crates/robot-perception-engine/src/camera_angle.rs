@@ -42,6 +42,10 @@ pub struct CameraAngle {
     pub std_rad: f64,
     /// Number of people it was found from.
     pub people: usize,
+    /// Pitch only: the setup seems to be off, but not for long enough yet for
+    /// the fault.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspected: bool,
 }
 
 impl CameraAngle {
@@ -489,6 +493,7 @@ impl CameraAngles {
             error_rad,
             std_rad,
             people,
+            suspected: false,
         };
         let pitch = self
             .pitch
