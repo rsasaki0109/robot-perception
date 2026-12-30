@@ -484,7 +484,11 @@ class TrackerNode(Node):
         else:
             self.engine_failures = 0
             if frame["health"] is not None:
-                self.health.add(convert.with_camera_names(frame["health"], self.camera_names))
+                health = convert.with_camera_names(frame["health"], self.camera_names)
+                self.health.add(health)
+                for key, text in (health.get("camera_angles") or {}).items():
+                    if key.startswith("camera_no_position"):  # else there are just no tracks
+                        self.get_logger().warning(f"{key}: {text}", throttle_duration_sec=10.0)
             if frame["pose_jump_shift"] is not None:
                 self.jump_pub.publish(self.transform_message(frame, frame["pose_jump_shift"]))
             if self.correction_pub is not None:

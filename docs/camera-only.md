@@ -230,6 +230,20 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
 from 8 people on, with the fault `camera_yaw`. It cannot tell which of the two is turned. The images must overlap so far that a whole
 person fits, 10 degrees at 3 m. This was only tested in simulation. A single camera's yaw is not checked.
 
+**Far off, nobody gets a position:** with `base_link` above the ground and no `ground_z`, a height typed wrongly, or the camera's body frame
+where its optical one belongs, there may be boxes and yet no tracks. `camera_no_position` says so when more than half of the people within 15 m,
+judged by the height of their boxes alone, get no position for 2 s (at least 10 boxes). `health.unplaced_people` has the counts and the height of the
+camera as the setup has it; the ROS 2 node says in its log and in `/diagnostics` what to check. On the same three pieces of KITTI and three windows of CODa (`yolox_s`):
+
+| The setup | Fault |
+| --- | --- |
+| right, also with `yolox_tiny` | in none of 12 |
+| camera at 0 m, or at 2.1 or 2.5 m, instead of 0.63 to 1.67 m | in all 18, after 2.0 to 2.1 s, or 4.5 s where nobody was near before |
+| its body frame instead of the optical one, or upside down | in all 12, just as fast |
+| camera at 0.1, 0.3, 1.2 or 1.5 m | in none of 24: there are positions, but wrong ones. `camera_pitch` showed in 17 |
+
+So **a height that is wrong by some decimetres can go unnoticed**, and `camera_pitch` can mean a wrong height. Measure it. People who are only far away raise nothing.
+
 ## Driving with Nav2
 
 Nav2 (NavFn and MPPI, at most 0.8 m/s) with the real node and [costmap layer](../ros2/robot_perception_nav2), and a simulated robot

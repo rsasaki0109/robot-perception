@@ -358,6 +358,16 @@ def test_cameras_that_look_elsewhere_are_named():
     assert "camera_yaw right / left" not in values
 
 
+def test_people_without_a_position_say_what_to_check():
+    summary = convert.HealthSummary()
+    summary.add(convert.with_camera_names({"status": "degraded", "faults": ["camera_no_position"], "unplaced_people": {
+        "sensor_id": 2, "camera_height_m": 0.0, "boxes": 41, "without_position": 40}}, {2: ""}))
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "camera_no_position"
+    text = dict(values)["camera_no_position camera"]
+    assert text.startswith("40 of 41 boxes") and "0.00 m above the ground" in text and "ground_z" in text
+
+
 def test_a_class_map_that_knows_none_of_the_classes_is_a_warning():
     classes = convert.IgnoredClasses()
     assert classes.report() == ([], [])

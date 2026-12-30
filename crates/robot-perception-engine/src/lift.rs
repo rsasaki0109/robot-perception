@@ -23,6 +23,7 @@ use nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
 use robot_perception_core::{BBox2D, ClassLabel, RigidTransform3D};
 
 use crate::camera_angle::BoxAngles;
+use crate::camera_place::UnplacedPeople;
 use crate::error::{EngineError, EngineResult};
 use crate::geometry::{inverse, Calibration, CameraIntrinsics};
 use crate::input::{CameraBatch, ClassMap, LidarBatch, LidarDetection};
@@ -111,6 +112,11 @@ const CONTRADICTION: f64 = 6.6;
 /// Boxes of people who stand or walk are narrower than this share of their
 /// height (KITTI: 0.34 in the middle, 0.74 for people who sit).
 const UPRIGHT: f64 = 0.45;
+/// Whoever is nearer than this share of `max_range`, by the height of the box
+/// alone, should get a position.
+const SURELY_NEAR: f64 = 0.6;
+/// How far down the image's "down" has to point at least: 73 degrees of tilt.
+const MIN_UPRIGHT: f64 = 0.3;
 /// Smallest standard deviation of a position (m): people are not points.
 const POINT_STD: f64 = 0.1;
 
@@ -189,7 +195,10 @@ pub fn lift_box(
     let to_reference = &calibration.camera_to_reference;
     let center = to_reference.translation();
     let camera_height = center.z - config.ground_z;
-    if camera_height <= 0.05 {
+    // Of a camera that lies on its side, is upside down or not given in its
+    // optical frame, the lower edge of a box is not where the feet are.
+    let upright = -to_reference.rotation()[(2, 1)];
+    if camera_height <= 0.05 || upright < MIN_UPRIGHT {
         return None;
     }
     let (x_min, y_min) = (bbox.x_min, bbox.y_min);
@@ -311,21 +320,34 @@ pub(crate) fn in_view(position: &Vector3<f64>, calibration: &Calibration, margin
 }
 
 /// Turns a camera batch into a batch of positions in the LiDAR frame, with what
-/// each box says about the camera's angles. Boxes that tell no position are left out.
+/// each box says about the camera's angles, and how many people who are near got no
+/// position. Boxes that tell no position are left out.
 pub(crate) fn lift_batch(
     batch: &CameraBatch,
     calibration: &Calibration,
     classes: &ClassMap,
     config: &CameraLiftConfig,
-) -> (LidarBatch, Vec<BoxAngles>) {
+) -> (LidarBatch, Vec<BoxAngles>, UnplacedPeople) {
     let to_lidar: RigidTransform3D = inverse(&calibration.lidar_to_reference);
     let rotation = to_lidar.rotation();
     let mut detections = Vec::with_capacity(batch.detections.len());
     let mut angles = Vec::with_capacity(batch.detections.len());
+    let mut near = UnplacedPeople {
+        sensor_id: batch.sensor_id.value(),
+        camera_height_m: calibration.camera_to_reference.translation().z - config.ground_z,
+        boxes: 0,
+        without_position: 0,
+    };
     for d in &batch.detections {
         let class_label = classes.camera_class(d.class_label);
         let is_person = class_label.map(ClassLabel::value) == Some(config.person_class);
-        let Some((position, covariance)) = lift_box(&d.bbox, is_person, calibration, config) else {
+        let lifted = lift_box(&d.bbox, is_person, calibration, config);
+        let height = (d.bbox.y_max - d.bbox.y_min) / calibration.intrinsics.fy;
+        if is_person && config.person_height < height * SURELY_NEAR * config.max_range {
+            near.boxes += 1;
+            near.without_position += usize::from(lifted.is_none());
+        }
+        let Some((position, covariance)) = lifted else {
             continue;
         };
         angles.push(box_angles(&d.bbox, is_person, calibration, config));
@@ -348,7 +370,7 @@ pub(crate) fn lift_batch(
         landmarks: Vec::new(),
         sensor_pose: None,
     };
-    (lifted, angles)
+    (lifted, angles, near)
 }
 
 #[cfg(test)]

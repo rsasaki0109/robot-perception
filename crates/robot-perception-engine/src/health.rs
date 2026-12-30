@@ -27,6 +27,7 @@
 //! | `position_std_too_large` | degraded | for a class, the detections claim a position standard deviation more than `max_position_std_ratio` times what their spread around an even motion, and 0.15 m for errors that do not show in it, account for: objects next to each other are mixed up and the reported covariance is far too large ([`FrameHealth::overstated_position_std`] names the class and a standard deviation that is enough) |
 //! | `camera_pitch` | degraded | the camera looks further up or down than the setup says by more than `max_camera_angle_rad`: distances are wrong ([`FrameHealth::camera_pitch`]) |
 //! | `camera_yaw` | degraded | people seen by two cameras are in different directions by more than `max_camera_angle_rad`: one of the two is turned against the setup ([`FrameHealth::camera_yaw`]) |
+//! | `camera_no_position` | degraded | most people near the camera get no position: its height, its frame or the ground is not where the setup says ([`FrameHealth::unplaced_people`]) |
 //! | `filter_inconsistent` | degraded | moving average of the scans' mean NIS above `max_nis_average`: the measurement or motion noise is larger than configured, so the reported covariance is too small |
 //! | `detections_rejected` | degraded | single detections were invalid and left out; the rest of the batch was used |
 //! | `batch_rejected` | degraded | a batch was invalid (non-finite values, bad covariance, ...) and skipped |
@@ -45,6 +46,7 @@ use robot_perception_core::RigidTransform3D;
 use serde::{Deserialize, Serialize};
 
 use crate::camera_angle::CameraAngle;
+use crate::camera_place::{UnplacedMonitor, UnplacedPeople};
 use crate::error::{EngineError, EngineResult};
 use crate::gaps::{DetectionGaps, GapMonitor};
 use crate::pose_delay::PoseDelayMonitor;
@@ -343,6 +345,10 @@ pub struct FrameHealth {
     /// some of the same people.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub camera_yaw: Vec<CameraAngle>,
+    /// `camera_only`: most people near this frame's camera get no position
+    /// (`camera_no_position`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unplaced_people: Option<UnplacedPeople>,
     /// How often the detections of tracked objects pause, by class and
     /// distance, over the last 5 minutes. No fault: some detectors always miss far objects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -408,6 +414,8 @@ pub(crate) struct ScanFacts {
     pub noise_scale: Option<[f64; 2]>,
     pub camera_pitch: Option<CameraAngle>,
     pub camera_yaw: Vec<CameraAngle>,
+    /// People near the camera in this image.
+    pub near_people: Option<UnplacedPeople>,
 }
 
 /// Accumulates events between frames and decides each frame's health.
@@ -431,6 +439,7 @@ pub(crate) struct HealthMonitor {
     refusals: RefusalMonitor,
     spread: SpreadMonitor,
     gaps: GapMonitor,
+    unplaced: UnplacedMonitor,
 }
 
 /// A track counts for `tracks_missed` while its last detection is at most
@@ -799,6 +808,7 @@ impl HealthMonitor {
             refusals: RefusalMonitor::default(),
             spread: SpreadMonitor::default(),
             gaps: GapMonitor::default(),
+            unplaced: UnplacedMonitor::default(),
         }
     }
 
@@ -834,6 +844,7 @@ impl HealthMonitor {
         self.refusals = RefusalMonitor::default();
         self.spread = SpreadMonitor::default();
         self.gaps = GapMonitor::default();
+        self.unplaced = UnplacedMonitor::default();
     }
 
     /// Whether the last scan showed that the corrected delay has ended.
@@ -848,6 +859,7 @@ impl HealthMonitor {
 
     pub(crate) fn frame(&mut self, facts: ScanFacts) -> FrameHealth {
         let c = &self.config;
+        let unplaced_people = self.unplaced.update(facts.event_ns, facts.near_people);
         let scan_gap_ns = self.last_scan_ns.map(|last| facts.event_ns - last);
         self.last_scan_ns = Some(facts.event_ns);
         if facts.established_tracks >= c.all_missed_min_tracks
@@ -997,6 +1009,7 @@ impl HealthMonitor {
                     .any(|a| a.exceeds(c.max_camera_angle_rad)),
                 "camera_yaw",
             ),
+            (unplaced_people.is_some(), "camera_no_position"),
         ] {
             if raised {
                 faults.push((code, HealthStatus::Degraded));
@@ -1045,6 +1058,7 @@ impl HealthMonitor {
             overstated_position_std,
             camera_pitch: facts.camera_pitch,
             camera_yaw: facts.camera_yaw,
+            unplaced_people,
             detection_gaps,
             scan_nis: facts.scan_nis,
             nis_average: self.nis_average,
@@ -1073,6 +1087,7 @@ mod tests {
             sightings: Vec::new(),
             camera_pitch: None,
             camera_yaw: Vec::new(),
+            near_people: None,
             positions: Vec::new(),
             pose: None,
             tracked: Vec::new(),
