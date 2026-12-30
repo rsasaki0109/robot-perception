@@ -225,6 +225,10 @@ The simulation now has that, the detector's time per image, which the cameras sh
 
 - **Not the load is the problem but the age of the tracks.** The costmap layer takes tracks older than `max_age` for a sign that something has stopped, and Nav2 waits. A slow detector
   comes that late when all is well. **[Raise `max_age`](../ros2/robot_perception_nav2#with-a-slow-detector) for `yolox_s` with two cameras**, or take `yolox_tiny`.
+- The counts are of one measurement per row, and they vary a lot: the row with 225 gave 34 and 35 when it was repeated. That they go to about 0 with 0.8 s fits the reason above.
+- **Since then the tracks come about 60 ms sooner** than in this table: the ROS 2 node no longer lets every image wait for older ones of the other camera
+  ([when it does](../ros2/robot_perception_ros#several-cameras)). Measured in turn with the version before, 6 runs each, `yolox_s` on 2 cores: with 2 threads 188, 190 and 184 ms instead of 245, 249 and 252,
+  Nav2 late 0, 0 and 0 times instead of 0, 1 and 4; with 1 thread 269 and 247 ms instead of 311 and 313, late 49 and 15 times instead of 34 and 35: there `max_age` still has to be raised.
 - A lower priority for the detector (`nice`) did not cure it, and with `yolox_tiny` even one core was enough for everything without it.
 - Of the 84 runs, those with `nice` included, one was under 0.5 m (0.46 m; the robot stood). Six runs each are too few to compare distances.
 - The cores are those of a 2.1 GHz Xeon. A Raspberry Pi or a Jetson is slower: go by the time per image in the detector's log.

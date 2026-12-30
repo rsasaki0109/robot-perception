@@ -96,9 +96,10 @@ class TrackerNode(Node):
         self.rectified = p("rectified", True).value
         # Several cameras: their names. Each has the topics <name>/detections
         # and <name>/camera_info. An image waits for older ones of the others
-        # for up to `camera_wait` seconds: the engine takes them in order.
+        # for up to `camera_wait` seconds, if they have come late before: the
+        # engine takes them in order.
         names = [name for name in p("cameras", [""]).value if name]
-        self.camera_wait = p("camera_wait", 0.05).value
+        self.camera_wait = p("camera_wait", 0.15).value
         if names and not self.camera_only:
             raise ValueError("`cameras` needs mode camera_only")
         if len(set(names)) < len(names):
@@ -319,7 +320,7 @@ class TrackerNode(Node):
         """Several cameras: the queue is in the order of the stamps."""
         msg, received, since, source = entry
         msg = self.read_array(msg)
-        source.newest_ns, source.arrived_at = msg.stamp_ns, time.monotonic()
+        source.arrive(msg.stamp_ns, received, [s for s in self.sources if s is not source], self.camera_wait)
         at = len(self.queue)
         while at > 0 and self.queue[at - 1][0].stamp_ns > msg.stamp_ns:
             at -= 1
@@ -364,9 +365,8 @@ class TrackerNode(Node):
                 msg = self.read_array(msg)
                 self.queue[0] = (msg, received, since, source)
             waited = self.waiting.read(time.monotonic()) - since
-            if waited < self.camera_wait and any(
-                    other is not source and other.may_send_older(msg.stamp_ns, time.monotonic())
-                    for other in self.sources):
+            if any(waited < other.worth_waiting(msg.stamp_ns, time.monotonic(), self.camera_wait)
+                   for other in self.sources if other is not source):
                 return
             transform = self.lookup(msg)
             if transform is None:

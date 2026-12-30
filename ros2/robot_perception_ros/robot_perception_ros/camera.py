@@ -3,6 +3,9 @@ and its place on the robot. Where the people are is worked out by the engine."""
 
 import json
 import math
+from bisect import bisect_left
+from collections import deque
+from operator import neg
 
 from rclpy.serialization import deserialize_message
 from vision_msgs.msg import Detection2DArray
@@ -34,6 +37,10 @@ class Source:
     """One camera of the node: what arrived from it and what is known about it."""
 
     SILENT_S = 1.0  # as in the engine
+    LEARN_S = 5.0  # a camera that is new, or was silent, is watched so long
+    REMEMBER_S = 30.0  # how long an image in the wrong order counts
+    MARGIN_S = 0.01
+    LOSS_S = 0.4  # losing all images is as bad as a delay of so much, losing some in proportion
 
     def __init__(self, name, sensor_id):
         self.name, self.sensor_id = name, sensor_id  # name "" for the only one
@@ -41,13 +48,39 @@ class Source:
         self.problem = "no camera_info"
         self.sequence = 0
         self.newest_ns, self.arrived_at = -1, float("-inf")
+        self.since = float("-inf")
+        self.needs = deque()  # (when, how long the others would have had to wait), of every image
+        self.need = 0.0
+        self.recent = deque(maxlen=32)  # (stamp, when it arrived)
 
     def label(self, text):
         return f"{self.name}: {text}" if self.name else text
 
-    def may_send_older(self, stamp_ns, now):
-        """Whether an image from before `stamp_ns` may still come, `now` in monotonic seconds."""
-        return self.newest_ns < stamp_ns and now - self.arrived_at < self.SILENT_S
+    def arrive(self, stamp_ns, now, others, wait):
+        """Takes note of an image that came `now` (monotonic seconds), and how long a newer one of
+        another camera had to wait for it. More than `wait` does not count: that is too long."""
+        if now - self.arrived_at >= self.SILENT_S:
+            self.since = now
+        newer = [at for other in others for stamp, at in other.recent if stamp > stamp_ns]
+        needed = now - min(newer) + self.MARGIN_S if newer else 0.0
+        self.needs.append((now, needed if needed <= wait + self.MARGIN_S else 0.0))  # else it is lost anyway
+        while now - self.needs[0][0] > self.REMEMBER_S:
+            self.needs.popleft()
+        needs, count = sorted((needed for _, needed in self.needs), reverse=True), len(self.needs)
+        # Waiting for the k-th longest loses k images.
+        self.need = min((*needs, 0.0), key=lambda needed: needed + self.LOSS_S * bisect_left(needs, -needed, key=neg) / count)
+        self.newest_ns, self.arrived_at = stamp_ns, now
+        self.recent.append((stamp_ns, now))
+
+    def worth_waiting(self, stamp_ns, now, wait):
+        """How long an image of another camera with `stamp_ns` waits for an older one of this: so long that
+        the delay and the images that come even later cost least, at most `wait`. 0 if the images have been coming in order, like
+        those of one detector that takes the cameras in turn."""
+        if self.newest_ns >= stamp_ns or now - self.arrived_at >= self.SILENT_S:
+            return 0.0
+        if now - self.since < self.LEARN_S:
+            return wait
+        return min(self.need, wait)
 
 
 class Camera:
