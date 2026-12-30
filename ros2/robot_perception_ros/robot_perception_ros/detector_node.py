@@ -85,7 +85,7 @@ class DetectorNode(ImageNode):
         if pixels is None:
             return  # Nothing is published: "nobody there" would be wrong.
         if self.check_images:
-            view.watch.add(pixels, started)
+            view.look(pixels, started)
         if self.stop_when_blind and self.is_blind():
             return
         found = self.detector(pixels)

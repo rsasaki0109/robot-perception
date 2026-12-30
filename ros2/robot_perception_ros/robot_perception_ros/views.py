@@ -18,7 +18,12 @@ class View:
 
     def __init__(self, name, detections):
         self.name, self.detections = name, detections  # topic
-        self.watch, self.problem, self.last = lens.Watch(), None, None
+        self.watch, self.spots, self.problem, self.last = lens.Watch(), lens.Spots(), None, None
+
+    def look(self, pixels, now):
+        self.watch.add(pixels, now)
+        if not self.watch.history[-1][1]:
+            self.spots.add(pixels, now)
 
     def report(self, now):
         """(whether something is wrong, text)"""
@@ -107,8 +112,10 @@ class ImageNode(Node):
         held = self.stop_when_blind and self.is_blind()
         for view in self.views:
             wrong, text = view.report(time.monotonic())
-            if held:
-                wrong, text = True, (text if wrong else f"not used while {', '.join(self.blind)} cannot see")
+            if held and not wrong:
+                wrong, text = True, f"not used while {', '.join(self.blind)} cannot see"
+            elif view.spots.found and not wrong:
+                wrong, text = True, str(view.spots)  # sees enough to go on: no reason to hold the detections
             values = {"detections": view.detections, "share without anything to see": f"{view.watch.flat:.2f}",
                       "sharpness": f"{view.watch.sharp:.2f}"}
             array.status.append(DiagnosticStatus(

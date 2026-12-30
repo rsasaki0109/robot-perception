@@ -83,3 +83,83 @@ class Watch:
 def _most(wrong, images):
     """The most common of `wrong`, if it is most of so many images."""
     return Counter(wrong).most_common(1)[0][0] if images >= 3 and len(wrong) >= MOSTLY * images else None
+
+
+SPOT_COLUMNS = 320  # about so many are looked at
+SPOT_EVERY_S = 1.0
+SPOT_IMAGES = 120  # with another view each: what is in the same place for that long is on the lens, or drives ahead
+SPOT_BLOCK = 40
+MOVED = 6.0  # brightness by which half of the image has to change to be another view
+SPOT_RADII = 6, 11, 20, 32  # of SPOT_COLUMNS
+SPOT_RATIO = 0.35  # change in a spot against that on its calmest side; at least 0.6 in usable images
+SPOT_AROUND = 8.0  # so much has to change around it
+
+
+def _box(values, size):
+    """Mean of size x size values around each; the border repeats."""
+    before, after = size // 2, size - size // 2 - 1
+    for axis in (0, 1):
+        width = [(0, 0), (0, 0)]
+        width[axis] = before + 1, after
+        total = np.cumsum(np.pad(values, width, mode="edge"), axis=axis, dtype=np.float64)
+        low, high = [slice(None)] * 2, [slice(None)] * 2
+        low[axis], high[axis] = slice(None, -size), slice(size, None)
+        values = (total[tuple(high)] - total[tuple(low)]) / size
+    return values
+
+
+def spot(deviation, mean):
+    """The clearest place that stays the same while all around it changes: (x, y, radius) as parts of the width and
+    height (the radius: of the width), or None. deviation, mean: of each pixel over time."""
+    height, width = deviation.shape
+    found = None
+    for radius in SPOT_RADII:
+        far, near = 2 * radius, round(1.42 * radius)
+        if min(height, width) <= 2 * far:
+            continue
+        inside = _box(deviation, 2 * (radius // 2) + 1)
+        middle = np.s_[far:height - far, far:width - far]
+        around = np.minimum.reduce([
+            inside[far + dy:height - far + dy, far + dx:width - far + dx]
+            for dy, dx in ((0, far), (0, -far), (far, 0), (-far, 0), (near, near), (near, -near), (-near, near), (-near, -near))])
+        ratio = np.where((around < SPOT_AROUND) | (mean[middle] > 245), 1.0, inside[middle] / np.maximum(around, 1.0))
+        y, x = np.unravel_index(ratio.argmin(), ratio.shape)
+        if found is None or ratio[y, x] < found[0]:
+            found = float(ratio[y, x]), (float(x + far) / width, float(y + far) / height, radius / width)
+    return found[1] if found and found[0] < SPOT_RATIO else None
+
+
+class Spots:
+    """Dirt on a part of the lens, found while the camera moves."""
+
+    def __init__(self):
+        self.last, self.time = None, None  # the last image that was used
+        self.blocks = deque(maxlen=SPOT_IMAGES // SPOT_BLOCK)  # [images, sum, sum of squares]
+        self.found = None
+
+    def add(self, pixels, now):
+        if self.time is not None and now - self.time < SPOT_EVERY_S:
+            return
+        step = max(1, round(pixels.shape[1] / SPOT_COLUMNS))
+        seen = pixels[::step, ::step, 1].astype(np.float32)
+        if self.last is not None and seen.shape != self.last.shape:
+            self.__init__()
+        if self.last is not None and np.median(np.abs(seen - self.last)) < MOVED:
+            return  # stands: the time goes on when it moves again
+        self.last, self.time = seen, now
+        if not self.blocks or self.blocks[-1][0] == SPOT_BLOCK:
+            self.blocks.append([0, np.zeros_like(seen), np.zeros_like(seen)])
+        block = self.blocks[-1]
+        block[0] += 1
+        block[1] += seen
+        block[2] += seen * seen
+        if sum(b[0] for b in self.blocks) == SPOT_IMAGES:
+            mean = sum(b[1] for b in self.blocks) / SPOT_IMAGES
+            self.found = spot(np.sqrt(np.maximum(sum(b[2] for b in self.blocks) / SPOT_IMAGES - mean * mean, 0.0)), mean)
+
+    def __str__(self):
+        if not self.found:
+            return ""
+        x, y, radius = self.found
+        place = f"{('upper', 'middle', 'lower')[min(2, int(3 * y))]} {('left', 'centre', 'right')[min(2, int(3 * x))]}"
+        return f"always the same in one place ({place}, about {200 * radius:.0f} % of the width): is there dirt on the lens?"
