@@ -99,6 +99,33 @@ Uncompressed images of 1 MB and more often do not arrive if the camera's driver 
 through, and all of them with a reliable publisher. The detector subscribes as the driver publishes. So set the driver to reliable, or use
 compressed or smaller images, if `/diagnostics` tells of gaps.
 
+### Check a camera after mounting it
+
+```bash
+ros2 run robot_perception_ros check_camera
+```
+
+While the nodes above run, let two or more people walk in front of the camera, near and far, out of the image and back. The command listens, finds the topics by itself, and
+says for every step from the camera to the tracks `OK`, `CHECK` with what to do, or `UNSURE` with what is missing:
+
+```
+OK      /camera/camera_info: 1242x375, frame optical
+OK      place of optical: 1.17 m above the ground by TF and ground_z (-1.73). Compare it with a ruler
+OK      /detections: 9.1 images a second
+OK      delay of the boxes: 63 ms after the time stamp of their image
+OK      pose of the robot: base_link in odom is known for the images
+OK      people: 1254 boxes, up to 17 people at once in the tracks
+OK      age of the tracks: 67 ms
+CHECK   camera_height camera: 1.72 m above the ground (+- 0.13, 23 people), TF and ground_z say 1.17 m
+OK      camera_pitch camera: 0.017 rad further up than TF says (+- 0.005, 23 people), if its height is right
+```
+
+It ends after 15 s if everything is known by then, and after 2 minutes at the latest (`--seconds`). Its exit code is 0 if all is well, 1 if there is something to check, 2 if something
+is not known. The height and the pitch need [8 people](../../docs/camera-only.md#its-height), but the same ones may come and go: in a simulation it took three people 42 to
+77 s, and two 66 to 148 s. The tracker remembers them, so the command can be run again. The height is relative to how tall these people are: with two of 1.85 and 1.9 m,
+a camera at 1.2 m came out 0.16 to 0.23 m too low.
+With `use_sim_time`, add `--ros-args -p use_sim_time:=true`. With your own detector it works, too.
+
 ### With your own detector
 
 ```bash

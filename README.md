@@ -119,6 +119,9 @@ ros2 topic echo /tracks        # or /tracks/markers in RViz, fixed frame odom
 ros2 topic echo /diagnostics   # "no camera_info", "no transform ...", a camera that looks elsewhere, ...
 ```
 
+With a camera, let some people walk in front of it and run `ros2 run robot_perception_ros check_camera`: it
+[goes through the setup](ros2/robot_perception_ros#check-a-camera-after-mounting-it) and says what to correct.
+
 With `approach:=true` it also says on `/approach/warning` when somebody walks towards the robot.
 [Several cameras](ros2/robot_perception_ros#several-cameras) go into a parameter file.
 

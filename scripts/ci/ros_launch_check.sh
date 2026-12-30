@@ -23,6 +23,7 @@ ros2 launch robot_perception_ros camera.launch.py --show-args | tee arguments.tx
 for name in model image camera_info rectified engine_executable; do grep -q "'$name'" arguments.txt; done
 test -x install/robot_perception_ros/lib/robot_perception_ros/detector_node
 test -x install/robot_perception_ros/lib/robot_perception_ros/approach_node
+ros2 run robot_perception_ros check_camera --help > /dev/null
 
 cat > params.yaml <<'YAML'
 robot_perception_node:
