@@ -159,6 +159,8 @@ pub struct TrackerOverrides {
     pub health_max_camera_angle_rad: Option<f64>,
     /// `HealthConfig::max_camera_height_error_m`.
     pub health_max_camera_height_error_m: Option<f64>,
+    /// `HealthConfig::max_camera_time_offset_s`.
+    pub health_max_camera_time_offset_s: Option<f64>,
     /// Health: `unmatched_detections` above this share; 1 disables.
     pub health_max_unmatched_share: Option<f64>,
     /// Health: filter inconsistent above this NIS average.
@@ -501,6 +503,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_max_camera_height_error_m {
         config.health.max_camera_height_error_m = value;
+    }
+    if let Some(value) = overrides.health_max_camera_time_offset_s {
+        config.health.max_camera_time_offset_s = value;
     }
     if let Some(value) = overrides.health_max_unmatched_share {
         config.health.max_unmatched_share = value;

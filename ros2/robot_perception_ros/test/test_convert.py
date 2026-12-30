@@ -358,6 +358,20 @@ def test_cameras_that_look_elsewhere_are_named():
     assert "camera_yaw right / left" not in values
 
 
+def test_time_stamps_that_do_not_belong_together_are_named():
+    summary = convert.HealthSummary()
+    offset = {"sensor_id": 2, "other_sensor_id": 3, "offset_s": -0.052, "std_s": 0.004, "people": 14}
+    for health in ({"status": "degraded", "faults": ["camera_time_offset"], "camera_time_offset": [offset]},
+                   {"status": "degraded", "faults": ["camera_time_offset"],
+                    "camera_time_offset": [{**offset, "sensor_id": 3, "other_sensor_id": 2, "offset_s": 0.052}]}):
+        summary.add(convert.with_camera_names(health, {2: "left", 3: "right"}))
+    _, message, values = convert.diagnostic_status(*summary.take())
+    assert message == "camera_time_offset"
+    assert [v for v in values if v[0].startswith("camera_time_offset")] == [
+        ("camera_time_offset left / right", "for the same moment the time stamps of left are 52 ms earlier than those of right "
+                                            "(+- 4, 14 people)" + convert.FAULT)]
+
+
 def test_the_height_of_a_camera_is_compared_with_tf():
     summary = convert.HealthSummary()
     summary.add(convert.with_camera_names({"status": "degraded", "faults": ["camera_height"], "camera_height": {

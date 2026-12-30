@@ -24,6 +24,7 @@ use robot_perception_core::{RigidTransform3D, SensorId};
 use serde::{Deserialize, Serialize};
 
 use crate::camera_height::BoxSlopes;
+use crate::camera_time::{CameraTimeOffset, TimeOffset};
 
 /// An angle by which a camera seems to be turned against the setup.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -326,6 +327,8 @@ pub(crate) struct CameraAngles {
     pitch: BTreeMap<SensorId, People>,
     /// By (camera, other camera), the smaller id first.
     yaw: BTreeMap<(SensorId, SensorId), TurnsByMotion>,
+    /// The same for the time stamps.
+    time: BTreeMap<(SensorId, SensorId), TimeOffset>,
     /// By camera: who was in its last image.
     last: BTreeMap<SensorId, Vec<Seen>>,
     /// By camera: when its last image was taken, and how it was turned.
@@ -370,7 +373,7 @@ impl CameraAngles {
                     person.angles.height_share,
                 );
             }
-            let (Some(motion), true) = (motion, person.angles.whole_width) else {
+            let (Some((motion, rate)), true) = (motion, person.angles.whole_width) else {
                 continue;
             };
             for (other_sensor, seen) in &self.last {
@@ -402,6 +405,10 @@ impl CameraAngles {
                     };
                     let turns = self.yaw.entry(key).or_default().of(motion);
                     turns.add(tracks, now, turn);
+                    self.time
+                        .entry(key)
+                        .or_default()
+                        .add(tracks, now, turn, rate);
                 }
             }
             in_view.push(Seen {
@@ -440,8 +447,33 @@ impl CameraAngles {
         (pitch, yaw)
     }
 
-    /// How the robot has moved since the last image of the camera.
-    fn motion(&mut self, sensor: SensorId, now: i64, pose: &RigidTransform3D) -> Option<Motion> {
+    /// By how much the time stamps of the camera are off from the others.
+    pub(crate) fn time_offsets(&mut self, sensor: SensorId, now: i64) -> Vec<CameraTimeOffset> {
+        self.time
+            .iter_mut()
+            .filter(|((a, b), _)| *a == sensor || *b == sensor)
+            .filter_map(|((a, b), offset)| {
+                let (offset_s, std_s, people) = offset.estimate(now)?;
+                let (other, sign) = if *a == sensor { (b, 1.0) } else { (a, -1.0) };
+                Some(CameraTimeOffset {
+                    sensor_id: sensor.value(),
+                    other_sensor_id: other.value(),
+                    offset_s: sign * offset_s,
+                    std_s,
+                    people,
+                })
+            })
+            .collect()
+    }
+
+    /// How the robot has moved since the last image of the camera, and how
+    /// fast it turned (rad/s, positive to the left).
+    fn motion(
+        &mut self,
+        sensor: SensorId,
+        now: i64,
+        pose: &RigidTransform3D,
+    ) -> Option<(Motion, f64)> {
         let rotation = *pose.rotation();
         let (then, before) = self.turned.insert(sensor, (now, rotation))?;
         let passed = now - then;
@@ -451,13 +483,14 @@ impl CameraAngles {
         let turn = rotation * before.transpose();
         let turn = (turn[(1, 0)] - turn[(0, 1)]).atan2(turn[(0, 0)] + turn[(1, 1)]);
         let rate = turn / (passed as f64 * 1e-9);
-        Some(if rate.abs() < Self::MAX_TURN_RATE {
+        let motion = if rate.abs() < Self::MAX_TURN_RATE {
             Motion::Steady
         } else if rate > 0.0 {
             Motion::Left
         } else {
             Motion::Right
-        })
+        };
+        Some((motion, rate))
     }
 }
 

@@ -28,6 +28,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | ... or far too large, which mixes people up and exaggerates the covariance | `position_std_too_large`, with a [value that is enough](#too-large-position-errors) per class | Only reports it | Compare that value with measured positions, then lower yours |
 | A camera (`camera_only`) looks further up, down or to the side than the setup says | `camera_pitch`, `camera_yaw`, with the [angle](camera-only.md#is-the-camera-where-you-think) | Only reports it | Measure the camera's place again, or use that angle if the ground is flat |
 | A camera (`camera_only`) is higher or lower than the setup says | `camera_height`, with the [height](camera-only.md#its-height) | Only reports it | Measure the height again |
+| The time stamps of two cameras (`camera_only`) do not belong together | `camera_time_offset`, with the [difference](camera-only.md#time-stamps-of-two-cameras) | Only reports it | Correct the time stamps: the driver of the camera, or clocks that are not synchronised |
 | A camera (`camera_only`) is at a height far off in the setup, or its frame is not the optical one | `camera_no_position` | Gives no positions | Correct TF, or [`ground_z`](camera-only.md#is-the-camera-where-you-think) |
 | A detection, scan or time stamp is invalid | `detections_rejected`, `batch_rejected`, `time_outlier` | Skips it and goes on | Look at the stream's warnings |
 | The clock goes back, or a log is played again | `timeline_reset` | [Starts afresh](#timeline-resets) with new ids | Look for the people you follow again |
@@ -90,6 +91,7 @@ Each `lidar_frame` record has a `health` object:
 | `camera_pitch` | degraded | `camera_only`: from at least 8 people, the camera looks more than 0.02 rad further up or down than the setup says, beyond twice the uncertainty; `camera_pitch` tells how much. See [camera-only.md](camera-only.md#is-the-camera-where-you-think) | A camera that was bumped into, a wrong height or pitch in the setup, a slope |
 | `camera_yaw` | degraded | `camera_only`: two cameras see the same people in directions more than 0.02 rad apart; `camera_yaw` names the other camera and tells how much | One of the two is turned |
 | `camera_height` | degraded | `camera_only`: from at least 8 people at different distances, the camera is more than 0.2 m higher or lower than the setup says, beyond twice the uncertainty; `camera_height` has both heights. See [camera-only.md](camera-only.md#its-height) | A wrong camera height or `ground_z` |
+| `camera_time_offset` | degraded | `camera_only`: from at least 8 people whom two cameras see while the robot turns, their time stamps are more than 30 ms apart for the same moment, beyond twice the uncertainty; `camera_time_offset` names the other camera and tells how much. See [camera-only.md](camera-only.md#time-stamps-of-two-cameras) | A driver that stamps images when they arrive instead of when they are taken, clocks that are not synchronised |
 | `camera_no_position` | degraded | `camera_only`: for 2 s, more than half of the people within 15 m, judged by the height of their boxes, got no position; `unplaced_people` has the counts and the height of the camera in the setup. See [camera-only.md](camera-only.md#is-the-camera-where-you-think) | A wrong camera height or `ground_z`, a camera frame that is not the optical one |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
 | `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
@@ -109,7 +111,7 @@ happened since the previous frame. The thresholds are fields of
 `--health-blind-sector-tracks`, `--health-heading-errors`,
 `--health-max-pose-delay-ms`, `--health-max-refused-share` and
 `--health-max-position-std-ratio`, `--health-max-camera-angle-rad`,
-`--health-max-camera-height-error-m`.
+`--health-max-camera-height-error-m` and `--health-max-camera-time-offset-s`.
 Faults describe the pipeline; they never change the tracking. (The limits of
 `pose_jump` also decide when tracks [follow a jump](#ego-pose-jumps).)
 

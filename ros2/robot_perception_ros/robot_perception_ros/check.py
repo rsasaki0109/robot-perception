@@ -201,7 +201,11 @@ def of_tracks(seen):
             yield CHECK if found[1] else OK, what, found[0]
         else:
             yield NOTE, what, "not compared: that needs 8 people whom both see at once, so images that overlap by a whole person"
-    known = re.compile(r"camera_(height|pitch|yaw|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
+        # Known only if the robot has turned: nothing is missing without it.
+        found = values_of(seen, "camera_time_offset", f"{left} / {right}") or values_of(seen, "camera_time_offset", f"{right} / {left}")
+        if found:
+            yield CHECK if found[1] else OK, f"camera_time_offset {left} / {right}", found[0]
+    known = re.compile(r"camera_(height|pitch|yaw|time_offset|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
                        r"(.*: )?(no camera_info$|no transform |no detections for )")
     for text, count in said.items():
         if count >= max(2, OFTEN * len(seen.diagnostics)) and not known.match(text) and not (

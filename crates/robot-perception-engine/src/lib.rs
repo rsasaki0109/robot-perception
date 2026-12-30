@@ -28,6 +28,7 @@ pub mod camera;
 mod camera_angle;
 mod camera_height;
 mod camera_place;
+mod camera_time;
 pub mod diagnostics;
 mod duplicates;
 pub mod engine;
@@ -63,6 +64,7 @@ pub use camera::{
 pub use camera_angle::CameraAngle;
 pub use camera_height::CameraHeight;
 pub use camera_place::UnplacedPeople;
+pub use camera_time::CameraTimeOffset;
 pub use diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
 };
