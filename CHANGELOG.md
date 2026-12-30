@@ -29,7 +29,8 @@ to trust them, and hands them to Nav2.
   and in Nav2's costmap for up to 3 s.
 - `camera_pitch` and `camera_yaw`: a camera that looks elsewhere than the setup says, found from the people it sees; `camera_yaw`
   up to 0.35 rad between two cameras whose images overlap, and not mistaken for a time stamp that is off while the robot turns.
-- ROS 2: `check_camera` goes through the setup of a camera, from `camera_info` to its height, and says what to correct;
+- ROS 2: `check_camera` goes through the setup of a camera, from `camera_info` to its height, and says what to correct,
+  for a wrong height or pitch with the numbers for TF;
   with several cameras for each by its name.
 - `camera_time_offset`: the time stamps of two cameras do not belong together, found from people whom both see while the robot turns.
 - `camera_yaw_pending`: two cameras are still being compared, and how many more people that takes; `check_camera` tells this from images

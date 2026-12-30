@@ -1,6 +1,7 @@
 """What `check_camera` makes of what it saw: a verdict for every step from the camera to the tracks, and what to do.
 No ROS in here."""
 
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ class Camera:
     publishers: int = 0
     transform: tuple = None  # (rotation as rows, translation) from the optical frame to the base frame
     transform_error: str = ""
+    joints: list = field(default_factory=list)  # the transforms from the base frame to the optical one: (parent, child, rotation, translation)
 
 
 @dataclass
@@ -82,6 +84,78 @@ def values_of(seen, what, name):
     for _, values in seen.diagnostics:
         text = values.get(f"{what} {name or 'camera'}", text)
     return None if text is None else (text.removesuffix(FAULT), text.endswith(FAULT))
+
+
+def product(a, b):
+    """Two poses (rotation as rows, translation), one after the other."""
+    rotation = [[sum(a[0][i][k] * b[0][k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    return rotation, [sum(a[0][i][k] * b[1][k] for k in range(3)) + a[1][i] for i in range(3)]
+
+
+def inverse(a):
+    rotation = [list(column) for column in zip(*a[0])]
+    return rotation, [-sum(row[k] * a[1][k] for k in range(3)) for row in rotation]
+
+
+def urdf(pose):
+    """A pose as in the <origin> of a joint. The angles are the same for static_transform_publisher."""
+    (r, t), flat = pose, math.hypot(pose[0][0][0], pose[0][1][0])
+    if flat > 1e-6:
+        angles = math.atan2(r[2][1], r[2][2]), math.atan2(-r[2][0], flat), math.atan2(r[1][0], r[0][0])
+    else:  # straight up or down: roll and yaw are the same turn
+        angles = math.atan2(-r[1][2], r[1][1]), math.atan2(-r[2][0], flat), 0.0
+    numbers = [" ".join(f"{round(x, 4) + 0.0:.4f}" for x in values) for values in (t, angles)]
+    return f'xyz="{numbers[0]}" rpy="{numbers[1]}"'
+
+
+def pitched(pose, down):
+    """The pose of an optical frame turned down (rad) about its own place."""
+    ahead = pose[0][0][2], pose[0][1][2]
+    flat = math.hypot(*ahead)
+    x, y = -ahead[1] / flat, ahead[0] / flat  # the axis, to its left
+    c, s = math.cos(down), math.sin(down)
+    turn = [[c + x * x * (1 - c), x * y * (1 - c), y * s], [x * y * (1 - c), c + y * y * (1 - c), -x * s], [-y * s, x * s, c]]
+    return product((turn, [0.0, 0.0, 0.0]), pose)[0], pose[1]
+
+
+def joints_for(c, wanted, base_frame):
+    """[(parent, child, pose)]: each brings the camera to the pose `wanted` in the base frame if it alone is changed."""
+    frame = c.info.header.frame_id
+    joints = c.joints or [(base_frame, frame, *c.transform)]
+    found = []
+    for i, (parent, child, rotation, _) in enumerate(joints):
+        # From the camera's body to its optical frame: nobody measures that.
+        fixed = [[0, 0, 1], [-1, 0, 0], [0, -1, 0]]
+        if i and i == len(joints) - 1 and all(abs(rotation[k][j] - fixed[k][j]) < 0.01 for k in range(3) for j in range(3)):
+            continue
+        before = after = ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0])
+        for joint in joints[:i]:
+            before = product(before, joint[2:])
+        for joint in joints[i + 1:]:
+            after = product(after, joint[2:])
+        found.append((parent, child, product(product(inverse(before), wanted), inverse(after))))
+    return found
+
+
+def correction(seen, name, what, text):
+    """What to put into TF so that the tracker's `text` on the height or the pitch comes out right, or ""."""
+    c = next((c for c in seen.cameras if c.name == name and c.info is not None and c.transform), None)
+    if c is None:
+        return ""
+    rotation, translation = c.transform
+    if what == "camera_height" and (value := re.match(r"(\d+\.\d+) m above the ground", text)):
+        wanted = rotation, [*translation[:2], float(value[1]) + seen.ground_z]
+        hint = "If a ruler agrees, and the people do not stand on a pavement, this puts it right"
+    elif what == "camera_pitch" and math.hypot(rotation[0][2], rotation[1][2]) > 0.1 and (
+            value := re.match(r"(\d+\.\d+) rad further (down|up) ", text)):
+        wanted = pitched(c.transform, float(value[1]) * (1 if value[2] == "down" else -1))
+        hint = "If the height is right by a ruler and the ground is flat, this puts it right"
+    else:
+        return ""
+    joints = joints_for(c, wanted, seen.base_frame)
+    lines = [f"{parent} -> {child}: {urdf(pose)}" for parent, child, pose in joints]
+    hint += " (change only one of them, the one that you measured)" if len(lines) > 1 else ""
+    return "".join(f"\n        {line}" for line in (hint + ". Then check again:", *lines))
 
 
 def of_camera(seen, c):
@@ -174,7 +248,8 @@ def of_people(seen, b):
         if what == "camera_pitch" and wrong_height(seen, b.name):
             yield UNSURE, what, "correct the height first"
         elif found:
-            yield CHECK if found[1] else UNSURE if found[0].endswith(SUSPECTED) else OK, what, found[0]
+            text = found[0] + correction(seen, b.name, what, found[0]) if found[1] else found[0]
+            yield CHECK if found[1] else UNSURE if found[0].endswith(SUSPECTED) else OK, what, text
         else:
             yield UNSURE, what, PEOPLE_HINT
 
