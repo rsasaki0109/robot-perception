@@ -241,7 +241,11 @@ on the angle, up to 0.35 rad. In simulation, 20 s with 12 or 24 people who walk 
 
 - **On real images**, KITTI's left and right camera, 0.54 m apart, in the same three pieces of 15 s, with `yolox_s` and `yolox_tiny`: no fault in the 6 runs with the right setup. Turned
   in the setup by 0.05, 0.1 or 0.2 rad, it was found in all 24 runs, right within 0.006 rad. The deviation it reports is too small there: the error was 2 to 4 times as large.
-  These two cameras look the same way and see the same people; cameras that look apart and overlap a little were only simulated.
+  These two cameras look the same way and see the same people.
+- **Cameras that look 45 degrees apart** and overlap by about 9 degrees need more time. On three recordings of 15 s from a car (Argoverse 2, front and front right camera, `yolox_s` and `yolox_tiny`), where 18 to 45
+  people passed through both images, there was no fault with the right setup, but a turned camera was found in only 1 of 24 runs. Most people did agree on the right angle, but not clearly more than
+  chance. With the three recordings played one after the other, 48 s, it was found in 58 of 60 runs with 0.03 to 0.3 rad, after 9 to 45 s, right within 0.007 rad, and there was still no false one. These runs
+  are the same three recordings in different order, so they say less than their number. **So let the robot stand or drive among people for a minute or more** before you take no fault for a right setup.
 - In simulation the angle was right within 0.005 rad. In 96 more runs of right cameras whose images overlap by 4 degrees or not at all, there was no fault either.
 - **While the robot turns**, a time stamp that is off in one camera looks like an angle: 0.05 s at 1 rad/s are 0.05 rad. But it changes sides when the robot turns the other way.
   So images taken at more than 0.2 rad/s count only if turning left and turning right give the same angle. A robot that only ever turns one way gets no answer until it stands or drives straight.
@@ -305,9 +309,12 @@ known without error. 48 runs of 15 s for each row, half of them with the right c
 | 0.05 s early | 38 | 0.009 s | 0.027 s |
 | 0.1 s late | 40; 7 more never got an answer | 0.019 s | 0.059 s |
 
+- **With cameras that look 45 degrees apart** (Argoverse 2 as above, turned to and fro in the same way), 15 s are too short: the fault came in 7 of 144 runs. In 48 s it came in 96 of 144, and never with right
+  time stamps (48 runs). The offset at the end was up to 0.1 s off.
+- One of these cars really turned right among people, but with less than 0.3 rad/s and only one way. That is too little: nothing was found and nothing raised.
 - So take it as "these stamps are apart", and correct them at their source, not by the number found.
 - How the offset is worked out was improved on these three recordings, with other movements than those in the table.
-- `scripts/camera/two_cameras.py` repeats both measurements on KITTI's images.
+- `scripts/camera/two_cameras.py` repeats both measurements on KITTI's images, `scripts/argoverse2/two_cameras.py` on those of Argoverse 2.
 
 ### Its height
 
@@ -335,6 +342,8 @@ The same runs with a height that is wrong on purpose:
 - `camera_pitch` takes the height as right. If both faults show, correct the height first, then see whether `camera_pitch` stays.
 - In the table above, the 24 cases with 0.1 to 1.5 m now raise `camera_height` in 21; the other 3 are 0.16 m off.
 - `ros2 run robot_perception_ros check_camera` [checks this and the rest of the setup](../ros2/robot_perception_ros#check-a-camera-after-mounting-it) at once.
+- **People on a pavement look like a lower camera.** With the right height of three cars in Argoverse 2 (1.7 to 1.8 m above the wheels) `camera_height` came in 6 of 8 runs, for 3 to 33 % of the time. By the labels
+  the people stood 0.1 to 0.25 m higher than the wheels, and the height found was up to 0.25 m lower still. A robot on the same ground as the people does not have the first part.
 - It is relative to `person_height`: where people are 5 % smaller, for example, it says 5 % too much. The method and its limits were chosen on these same recordings.
 
 ## Driving with Nav2
