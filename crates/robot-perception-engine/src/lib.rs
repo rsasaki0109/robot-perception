@@ -26,6 +26,7 @@
 
 pub mod camera;
 mod camera_angle;
+mod camera_height;
 mod camera_place;
 pub mod diagnostics;
 mod duplicates;
@@ -60,6 +61,7 @@ pub use camera::{
     ClassEvidenceConfig,
 };
 pub use camera_angle::CameraAngle;
+pub use camera_height::CameraHeight;
 pub use camera_place::UnplacedPeople;
 pub use diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,

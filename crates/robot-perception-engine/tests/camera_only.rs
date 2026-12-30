@@ -266,6 +266,11 @@ fn three_cameras() -> [CameraModel; 3] {
 /// 40 degrees to the left and right. Each is really turned by `errors` (down,
 /// right) against what the engine is told. Returns the last health of each.
 fn crowd(errors: &[(f64, f64)]) -> Vec<FrameHealth> {
+    crowd_with(errors, 0.0)
+}
+
+/// The same with the camera that much higher in the setup than it is.
+fn crowd_with(errors: &[(f64, f64)], too_high: f64) -> Vec<FrameHealth> {
     let mut engine = engine(None);
     let turned = |yaw: f64, down: f64| {
         let z = nalgebra::Rotation3::from_axis_angle(&Vector3::z_axis(), yaw);
@@ -275,6 +280,8 @@ fn crowd(errors: &[(f64, f64)]) -> Vec<FrameHealth> {
         let eye = RigidTransform3D::new(Matrix3::identity(), *place.translation()).unwrap();
         compose(&compose(&eye, &turn), &compose(&inverse(&eye), &place))
     };
+    let up = Vector3::new(0.0, 0.0, too_high);
+    let up = RigidTransform3D::new(Matrix3::identity(), up).unwrap();
     for k in 0..150 {
         for (sensor, (down, right)) in errors.iter().enumerate() {
             let yaw = if errors.len() == 1 {
@@ -326,7 +333,7 @@ fn crowd(errors: &[(f64, f64)]) -> Vec<FrameHealth> {
                 detections,
                 reference_pose: Some(RigidTransform3D::identity()),
                 camera: Some(CameraModel {
-                    camera_to_reference: turned(yaw, 0.0),
+                    camera_to_reference: compose(&up, &turned(yaw, 0.0)),
                     intrinsics: calibration().intrinsics,
                 }),
             };
@@ -347,6 +354,18 @@ fn a_camera_that_looks_up_or_down_is_reported() {
         assert!((found.error_rad - down).abs() < 0.01, "{down}: {found:?}");
         let fault = health.faults.iter().any(|f| f == "camera_pitch");
         assert_eq!(fault, down != 0.0, "{down}: {health:?}");
+    }
+}
+
+#[test]
+fn a_camera_that_is_higher_or_lower_is_reported() {
+    for (down, too_high) in [(0.0, 0.0), (0.05, 0.0), (0.0, 0.4), (0.0, -0.4)] {
+        let health = &crowd_with(&[(down, 0.0)], too_high)[0];
+        let found = health.camera_height.expect("many people");
+        assert!((found.height_m - 0.6).abs() < 0.1, "{too_high}: {found:?}");
+        assert!((found.setup_m - 0.6 - too_high).abs() < 1e-9);
+        let fault = health.faults.iter().any(|f| f == "camera_height");
+        assert_eq!(fault, too_high != 0.0, "{down} {too_high}: {health:?}");
     }
 }
 

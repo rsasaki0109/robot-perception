@@ -23,6 +23,7 @@ use nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
 use robot_perception_core::{BBox2D, ClassLabel, RigidTransform3D};
 
 use crate::camera_angle::BoxAngles;
+use crate::camera_height::BoxSlopes;
 use crate::camera_place::UnplacedPeople;
 use crate::error::{EngineError, EngineResult};
 use crate::geometry::{inverse, Calibration, CameraIntrinsics};
@@ -268,6 +269,7 @@ fn box_angles(
     let nothing = BoxAngles {
         pitch: None,
         height_share: 0.0,
+        slopes: None,
         whole_width,
     };
     let camera_height = calibration.camera_to_reference.translation().z - config.ground_z;
@@ -304,6 +306,11 @@ fn box_angles(
     BoxAngles {
         pitch: Some((error / turned, variance)),
         height_share: share * (head - feet).abs() / turned,
+        slopes: Some(BoxSlopes {
+            feet: feet / turned,
+            head: head / turned,
+            std: edge_std / k.fy / turned,
+        }),
         whole_width,
     }
 }
