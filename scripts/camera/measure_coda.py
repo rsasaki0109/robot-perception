@@ -8,7 +8,7 @@ people within 15 m, and on it. That is what a well measured TF would say. With
 an error of the camera's place.
 
 Labels count if their middle is in the image and they are not marked as fully or
-heavily occluded.
+heavily occluded; tracks of those people are left out, too.
 
 usage:
     python3 scripts/coda/fetch_coda.py --coda-root CODa --sequence 20 --first 8640 --last 8739
@@ -106,15 +106,15 @@ def prepare(args, sequence, first, last, out):
             image["detections"] = label_boxes(boxes, from_lidar, k, noise)
     write(out / "inputs.jsonl", inputs)
     for scene, boxes in zip(truth, labels, strict=True):
-        seen = set()
+        seen = {}
         for box in boxes:
             x, y, z = (from_lidar @ [box["cX"], box["cY"], box["cZ"], 1])[:3]
             hidden = (box.get("labelAttributes") or {}).get("isOccluded") in ("Heavy", "Full")
-            if (box["classId"] in CODA_CLASSES and not hidden and z > 0.3
+            if (box["classId"] in CODA_CLASSES and z > 0.3
                     and 0 < k["fx"] * x / z + k["cx"] < k["image_width"]
                     and 0 < k["fy"] * y / z + k["cy"] < k["image_height"]):
-                seen.add(truth_id(box))
-        scene["objects"] = [o for o in scene["objects"] if o["truth_id"] in seen]
+                seen[truth_id(box)] = hidden
+        scene["objects"] = [{**o, "hidden": seen[o["truth_id"]]} for o in scene["objects"] if o["truth_id"] in seen]
     write(out / "truth.jsonl", truth)
     height = (np.linalg.inv(base) @ to_lidar)[2, 3]
     return f"camera at {height:.2f} m, ground rises {plane[0]:+.3f} ahead and {plane[1]:+.3f} to the left in the LiDAR's frame"

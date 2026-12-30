@@ -97,7 +97,8 @@ def stream(binary, setup, inputs, out, options=()):
 
 def errors(directory):
     """(distance, along, across, inside the ellipse) of every match, and the
-    distances of all labels."""
+    distances of all labels. Labels marked as `hidden` count in neither, but a track
+    may belong to one of them."""
     setup = json.loads((directory / "setup.json").read_text())
     camera = np.array(setup["camera_to_reference"]).reshape(4, 4)
     poses = {p["timestamp_ns"]: np.array(p["transform"]).reshape(4, 4) for p in setup["poses"]}
@@ -108,8 +109,9 @@ def errors(directory):
             continue
         time = frame["timestamp_ns"]
         eye = (poses[time] @ camera)[:2, 3]
-        people = [np.array(o["position"][:2]) for o in labels.get(time, []) if o["class"] == PEDESTRIAN]
-        all_labels += [np.linalg.norm(p - eye) for p in people]
+        there = [o for o in labels.get(time, []) if o["class"] == PEDESTRIAN]
+        people, hidden = [np.array(o["position"][:2]) for o in there], [o.get("hidden", False) for o in there]
+        all_labels += [np.linalg.norm(p - eye) for p, h in zip(people, hidden) if not h]
         tracks = [t for t in frame["tracks"] if t["lifecycle"] == "confirmed" and not t["prediction_only"]]
         pairs = sorted((np.linalg.norm(np.array(t["position"][:2]) - p), i, j)
                        for i, t in enumerate(tracks) for j, p in enumerate(people))
@@ -119,6 +121,8 @@ def errors(directory):
                 continue
             used.add(i)
             matched.add(j)
+            if hidden[j]:
+                continue
             view = people[j] - eye
             reach = np.linalg.norm(view)
             view = view / reach
