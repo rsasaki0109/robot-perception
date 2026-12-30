@@ -61,7 +61,7 @@ pub use camera::{
     associate_camera, CameraAssociationConfig, CameraDetectionMatch, ClassEvidence,
     ClassEvidenceConfig,
 };
-pub use camera_angle::CameraAngle;
+pub use camera_angle::{CameraAngle, CameraComparison};
 pub use camera_height::CameraHeight;
 pub use camera_place::UnplacedPeople;
 pub use camera_time::CameraTimeOffset;

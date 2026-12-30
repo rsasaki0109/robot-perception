@@ -51,6 +51,20 @@ impl CameraAngle {
     }
 }
 
+/// Two cameras whose directions are being compared, without an answer yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraComparison {
+    /// The camera.
+    pub sensor_id: u32,
+    /// The camera it is compared with.
+    pub other_sensor_id: u32,
+    /// So many people agree on one angle between the two.
+    pub people: usize,
+    /// So many have to: at least 8, and more the more agree on another angle
+    /// by chance.
+    pub needed: usize,
+}
+
 /// What a box says about the camera's angles.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BoxAngles {
@@ -209,8 +223,9 @@ impl Turns {
         }
     }
 
-    /// (angle, its standard deviation, number of people who agree on it)
-    fn estimate(&self) -> Option<(f64, f64, usize)> {
+    /// (angle, its standard deviation, number of people who agree on it), or
+    /// how many do and how many would have to.
+    fn estimate(&self) -> Result<(f64, f64, usize), Lacking> {
         let mut pairs: Vec<(i64, f64, (u64, u64))> = self
             .0
             .iter()
@@ -243,23 +258,48 @@ impl Turns {
             count(|t| t.0).min(count(|t| t.1))
         };
         let counted: Vec<(usize, f64)> = pairs.iter().map(|p| (people(p.1), p.1)).collect();
-        let (agree, peak) = *counted.iter().max_by_key(|(agree, _)| *agree)?;
+        let (agree, peak) = *counted
+            .iter()
+            .max_by_key(|(agree, _)| *agree)
+            .ok_or(Lacking::NOBODY)?;
         let others = counted
             .iter()
             .filter(|(_, turn)| (*turn - peak).abs() > 2.0 * Self::AGREE)
             .map(|(agree, _)| *agree)
             .max()
             .unwrap_or(0) as f64;
-        let clear = agree as f64 >= others + Self::CLEARLY * others.sqrt();
-        if agree < People::MIN_PEOPLE || !clear || peak.abs() > Self::MAX_TURN {
-            return None;
+        let clear = (others + Self::CLEARLY * others.sqrt()).ceil() as usize;
+        let needed = clear.max(People::MIN_PEOPLE);
+        if agree < needed || peak.abs() > Self::MAX_TURN {
+            return Err(Lacking {
+                people: agree,
+                needed,
+            });
         }
         let near: Vec<f64> = around(peak).iter().map(|(_, turn, _)| *turn).collect();
         let middle = near[near.len() / 2];
         let mut off: Vec<f64> = near.iter().map(|turn| (turn - middle).abs()).collect();
         off.sort_by(f64::total_cmp);
         let std = 1.25 * 1.4826 * off[off.len() / 2] / (agree as f64).sqrt();
-        Some((middle, std, agree))
+        Ok((middle, std, agree))
+    }
+}
+
+/// People who agree on an angle that is not sure yet, and how many it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lacking {
+    people: usize,
+    needed: usize,
+}
+
+impl Lacking {
+    const NOBODY: Self = Self {
+        people: 0,
+        needed: People::MIN_PEOPLE,
+    };
+
+    fn share(&self) -> f64 {
+        self.people as f64 / self.needed as f64
     }
 }
 
@@ -292,14 +332,29 @@ impl TurnsByMotion {
         }
     }
 
-    fn estimate(&self) -> Option<(f64, f64, usize)> {
-        self.steady.estimate().or_else(|| {
-            let (left, right) = (self.left.estimate()?, self.right.estimate()?);
-            let apart = 0.5 * (left.0 - right.0).abs();
-            (2.0 * apart < Self::SAME).then(|| {
-                let std = (0.5 * left.1.hypot(right.1)).hypot(apart);
-                (0.5 * (left.0 + right.0), std, left.2.max(right.2))
-            })
+    fn estimate(&self) -> Result<(f64, f64, usize), Lacking> {
+        self.steady.estimate().or_else(|steady| {
+            let further = |a: Lacking, b: Lacking| if a.share() > b.share() { a } else { b };
+            match (self.left.estimate(), self.right.estimate()) {
+                (Ok(left), Ok(right)) => {
+                    let apart = 0.5 * (left.0 - right.0).abs();
+                    if 2.0 * apart >= Self::SAME {
+                        return Err(steady);
+                    }
+                    let std = (0.5 * left.1.hypot(right.1)).hypot(apart);
+                    Ok((0.5 * (left.0 + right.0), std, left.2.max(right.2)))
+                }
+                // Both ways are needed: the one that lacks more counts.
+                (Err(left), Err(right)) => {
+                    let less = if left.share() < right.share() {
+                        left
+                    } else {
+                        right
+                    };
+                    Err(further(less, steady))
+                }
+                (Err(one), Ok(_)) | (Ok(_), Err(one)) => Err(further(one, steady)),
+            }
         })
     }
 }
@@ -319,6 +374,16 @@ pub(crate) struct SeenPerson {
     pub position: Vector3<f64>,
     pub velocity: Vector3<f64>,
     pub angles: BoxAngles,
+}
+
+/// What is known of the angles of a camera.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FoundAngles {
+    pub pitch: Option<CameraAngle>,
+    /// Against each camera that sees some of the same people ...
+    pub yaw: Vec<CameraAngle>,
+    /// ... and those for which that is not sure yet.
+    pub pending: Vec<CameraComparison>,
 }
 
 /// The angles of all cameras.
@@ -355,7 +420,7 @@ impl CameraAngles {
         pose: &RigidTransform3D,
         people: &[SeenPerson],
         height_std: f64,
-    ) -> (Option<CameraAngle>, Vec<CameraAngle>) {
+    ) -> FoundAngles {
         let eye = pose.translation();
         let motion = self.motion(sensor, now, pose);
         self.last.retain(|_, seen| {
@@ -430,21 +495,36 @@ impl CameraAngles {
             .get(&sensor)
             .and_then(|p| p.estimate(height_std, Self::MEAN_HEIGHT_STD))
             .map(found);
-        let yaw = self
-            .yaw
-            .iter()
-            .filter(|((a, b), _)| *a == sensor || *b == sensor)
-            .filter_map(|((a, b), turns)| {
-                let estimate = found(turns.estimate()?);
-                let (other, sign) = if *a == sensor { (b, 1.0) } else { (a, -1.0) };
-                Some(CameraAngle {
-                    other_sensor_id: Some(other.value()),
-                    error_rad: sign * estimate.error_rad,
-                    ..estimate
-                })
-            })
-            .collect();
-        (pitch, yaw)
+        let (mut yaw, mut pending) = (Vec::new(), Vec::new());
+        for ((a, b), turns) in &self.yaw {
+            let (other, sign) = match sensor {
+                _ if *a == sensor => (b.value(), 1.0),
+                _ if *b == sensor => (a.value(), -1.0),
+                _ => continue,
+            };
+            match turns.estimate() {
+                Ok(estimate) => {
+                    let estimate = found(estimate);
+                    yaw.push(CameraAngle {
+                        other_sensor_id: Some(other),
+                        error_rad: sign * estimate.error_rad,
+                        ..estimate
+                    });
+                }
+                Err(lacking) if lacking.people > 0 => pending.push(CameraComparison {
+                    sensor_id: sensor.value(),
+                    other_sensor_id: other,
+                    people: lacking.people,
+                    needed: lacking.needed,
+                }),
+                Err(_) => {}
+            }
+        }
+        FoundAngles {
+            pitch,
+            yaw,
+            pending,
+        }
     }
 
     /// By how much the time stamps of the camera are off from the others.
@@ -543,7 +623,13 @@ mod tests {
         };
         let (turn, std, people) = turns(10, 0.12).unwrap();
         assert!((turn - 0.121).abs() < 0.01 && std < 0.01 && people >= 10);
-        assert_eq!(turns(0, 0.0), None);
+        let lacking = turns(0, 0.0).unwrap_err();
+        assert!(
+            lacking.people > 0 && lacking.people < lacking.needed,
+            "{lacking:?}"
+        );
+        let lacking = turns(5, 0.12).unwrap_err();
+        assert!(lacking.people >= 5 && lacking.needed >= 8, "{lacking:?}");
         // One person next to a group that walks along.
         let mut one = Turns::default();
         for b in 0..12 {
@@ -551,7 +637,8 @@ mod tests {
                 one.add((1, b), n, 0.1);
             }
         }
-        assert_eq!(one.estimate(), None);
+        assert_eq!(one.estimate().unwrap_err().people, 1);
+        assert_eq!(Turns::default().estimate(), Err(Lacking::NOBODY));
     }
 
     #[test]
@@ -591,7 +678,7 @@ mod tests {
                             .collect();
                         last = angles
                             .update(SensorId::new(camera), now, &pose, &people, 0.04)
-                            .1;
+                            .yaw;
                     }
                 }
             }

@@ -230,6 +230,10 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
 from 8 people on, with the fault `camera_yaw`. It cannot tell which of the two is turned. The images must overlap so far that a whole
 person fits, 10 degrees at 3 m. A single camera's yaw is not checked.
 
+**No answer is not a good answer.** Until there is one, `health.camera_yaw_pending` names the other camera, how many `people` agree on one angle so far, and how many are `needed`: 8, or more if
+others agree on another angle by chance. In ROS 2 it is in `/diagnostics`, and `check_camera` tells what to do. When the images overlap, half of those needed were there within 10 to 15 s in most of the runs on
+real images below. When they do not, a few still look alike: 1 to 3 of 8 with up to 24 people in simulation, up to 7 of 10 with 40. So a number that stays below half means that the images do not overlap enough, or that nobody walks there.
+
 With more than about 0.05 rad the tracker no longer takes the two for one person. So all pairs of people at a similar distance are compared: those who are one person agree
 on the angle, up to 0.35 rad. In simulation, 20 s with 12 or 24 people who walk across 3 to 11 m ahead, and boxes with noise and misses:
 

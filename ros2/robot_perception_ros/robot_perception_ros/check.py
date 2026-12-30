@@ -147,6 +147,11 @@ def of_boxes(seen, b):
         yield OK, "delay of the boxes", text
 
 
+def of_two(seen, what, left, right):
+    """The same as `values_of` for two cameras, which the tracker has in its own order."""
+    return values_of(seen, what, f"{left} / {right}") or values_of(seen, what, f"{right} / {left}")
+
+
 def wrong_height(seen, name):
     found = values_of(seen, "camera_height", name)
     return found is not None and found[1]
@@ -194,17 +199,23 @@ def of_tracks(seen):
     follows = (("position_std",) if any(text.startswith("camera_") for text in said) else ()) + (
         ("heading_error",) if "camera_time_offset" in said else ())
     for left, right in combinations([b.name for b in seen.boxes], 2):
-        # The tracker has them in its own order.
-        found = values_of(seen, "camera_yaw", f"{left} / {right}") or values_of(seen, "camera_yaw", f"{right} / {left}")
+        found = of_two(seen, "camera_yaw", left, right)
+        pending = of_two(seen, "camera_yaw_pending", left, right)
+        agree, needed = map(int, re.findall(r"\d+", pending[0])) if pending else (0, 8)
         what = f"camera_yaw {left} / {right}"
         if wrong_height(seen, left) or wrong_height(seen, right):
             yield UNSURE, what, "correct the height first"
         elif found:
             yield CHECK if found[1] else OK, what, found[0]
+        elif 2 * agree >= needed:
+            yield UNSURE, what, (f"not sure yet: {agree} people agree, {needed} are needed. Walk through where both images overlap, again and "
+                                 "again and not side by side; whoever was out of both for more than 3 s counts again")
         else:
-            yield NOTE, what, "not compared: that needs 8 people whom both see at once, so images that overlap by a whole person"
+            yield NOTE, what, (f"not compared: only {agree} of the {needed} people needed were seen by both at once" if agree else
+                               "not compared: nobody was seen by both at once") + (
+                ". If nobody walked where the images overlap, do so; if they do not overlap by a whole person, they cannot be compared")
         # Known only if the robot has turned: nothing is missing without it.
-        found = values_of(seen, "camera_time_offset", f"{left} / {right}") or values_of(seen, "camera_time_offset", f"{right} / {left}")
+        found = of_two(seen, "camera_time_offset", left, right)
         if found:
             yield CHECK if found[1] else OK, f"camera_time_offset {left} / {right}", found[0]
     known = re.compile(r"camera_(height|pitch|yaw|time_offset|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
@@ -236,6 +247,8 @@ def is_enough(found, compared):
     if any(state == CHECK and what != TRACKER_SAYS for state, what, _ in found):
         return True
     # What the tracker says may follow from two cameras turned against each other: wait for that.
+    if any(state == UNSURE and what.startswith("camera_yaw ") for state, what, _ in found):
+        return False
     return (compared or NOTE not in states) and (CHECK in states or UNSURE not in states)
 
 
