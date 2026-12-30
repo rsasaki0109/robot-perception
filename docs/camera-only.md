@@ -485,9 +485,28 @@ On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was
 
 - These are computed, not real dirt, drops or nights, and there were no indoor images. A plain wall right in front of the camera may well be taken for a cover.
 - A small spot on the lens, or tape over less than about 45 % of the image, is not noticed.
-- It only warns: the detections go on, and the Nav2 layer does not stop for it. Let the robot react to the status `person_detector: image` if it must not drive blind.
+- By default it only warns, and the robot drives on. It can [stop](#stop-while-a-camera-cannot-see) instead.
 - A simulated camera without noise that stands still gives the same image again and again. Set `check_images: false` there.
 - It takes about 2 ms for an image. With your own detector there is no such check.
+
+### Stop while a camera cannot see
+
+With `stop_when_blind: true`, `detector_node` publishes no detections while a camera cannot see, sends no images or has not started yet. Then there are no tracks, and the
+[Nav2 layer](../ros2/robot_perception_nav2) stops the robot until the images are good again. **One blind camera stops the detections of all**: with those of the others alone it would look as if nobody were on its side.
+
+Simulated drive at up to 0.8 m/s with the real detector (`yolox_tiny`), tracker and Nav2 on Jazzy, nobody in the way, the lens black for 8 s (`scripts/nav2/drive.py --cover 0 --stop-when-blind`):
+
+| Cameras, one of them covered | `stop_when_blind` | Runs | Stood after | On the way until then | Drove on after the lens was free |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `true` | 5 | 3.2 to 3.3 s | 1.7 to 2.5 m | 1.2 to 1.3 s |
+| 2 | `true` | 5 | 3.2 to 3.5 s | 1.7 to 2.5 m | 1.2 s |
+| 1 / 2 | `false` | 3 / 3 | never | | |
+
+- **It drives blind for about 3 s first**, because shorter faults are common and harmless. It is no safety function.
+- What is taken for a bad image without being one, like a plain wall right in front of the camera, stops the robot, too, and it stays there until the view changes. So it is off by default.
+- Half a covered image stops the detections of the people in the other half.
+- Nav2 ends its action when it waits too long for the costmap. The robot only drives on by itself if the goal is sent again, as Nav2's behaviour trees usually do and the simulation does every second.
+- `require_tracks` of the layer has to be `true`, as it is by default. Everything else that uses the tracks gets none in that time, either.
 
 ## Use it
 

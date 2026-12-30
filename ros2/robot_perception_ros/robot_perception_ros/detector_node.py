@@ -95,6 +95,10 @@ class DetectorNode(Node):
         self.read = (lambda m: images.rgb_of_file(m.data)) if compressed else images.rgb
         self.times, self.views = [], []
         self.check_images = p("check_images", True).value
+        # Without detections there are no tracks, and without tracks the Nav2 layer stops the robot.
+        self.stop_when_blind, self.blind = p("stop_when_blind", False).value, []
+        if self.stop_when_blind and not self.check_images:
+            raise ValueError("`stop_when_blind` needs `check_images`")
         self.type, self.inputs = (CompressedImage if compressed else Image), {}
         for name in names:
             prefix = name + "/" if name else ""
@@ -127,11 +131,27 @@ class DetectorNode(Node):
             newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=wanted)
             self.inputs[topic] = callback, self.create_subscription(self.type, topic, callback, newest), wanted
 
+    def is_blind(self):
+        """Whether a camera cannot see, which stops the detections of all: the tracks of
+        the others would look as if nobody were on its side."""
+        now = time.monotonic()
+        blind = [view.name or "the camera" for view in self.views if view.report(now)[0]]
+        if blind != self.blind:
+            if blind:
+                self.get_logger().error(f"no detections are published: {', '.join(blind)} cannot see")
+            else:
+                self.get_logger().info("every camera sees: detections are published")
+            self.blind = blind
+        return bool(blind)
+
     def publish_diagnostics(self):
         array = DiagnosticArray()
         array.header.stamp = self.get_clock().now().to_msg()
+        held = self.stop_when_blind and self.is_blind()
         for view in self.views:
             wrong, text = view.report(time.monotonic())
+            if held:
+                wrong, text = True, (text if wrong else f"not used while {', '.join(self.blind)} cannot see")
             values = {"detections": view.detections, "share without anything to see": f"{view.watch.flat:.2f}",
                       "sharpness": f"{view.watch.sharp:.2f}"}
             array.status.append(DiagnosticStatus(
@@ -153,6 +173,8 @@ class DetectorNode(Node):
         view.problem = None
         if self.check_images:
             view.watch.add(pixels, started)
+        if self.stop_when_blind and self.is_blind():
+            return
         found = self.detector(pixels)
         if found and colors_publisher is not None and colors_publisher.get_subscription_count():
             # First, so that they are there when the detections are.

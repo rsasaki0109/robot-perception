@@ -25,6 +25,10 @@ With --network the times are not assumed: the real person_detector looks at real
 robot drives, on the same CPU cores as the tracker and Nav2 (--cpus), and the simulated boxes of an
 image are published when its result comes. The simulation itself runs on the other cores.
 
+With --cover the lens of one camera is covered 2 s after the start of a run, for 8 s (black images to the real
+person_detector, which then has no boxes), and nobody is in the way: when does the robot stand, and drive on? --stop-when-blind is
+the parameter of person_detector.
+
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
 does by default, the path is planned again every second.
@@ -49,6 +53,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KINDS = ("crosses", "stands", "comes")
+COVERED = 2.0, 10.0  # seconds after the start
 WIDTH, HEIGHT = 1280, 720
 CAMERA_X, CAMERA_Z = 0.2, 0.5
 MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
@@ -66,6 +71,8 @@ MISSES = ((24, 0.12, 0.83), (32, 0.08, 0.75), (48, 0.045, 0.67), (64, 0.04, 0.73
 def scenario(kind, rng):
     """(x, y, vx, vy) of a person relative to the robot at the start."""
     side = rng.choice((-1, 1))
+    if kind == "beside":
+        return rng.uniform(8, 10), side * 4.0, 0.0, 0.0
     if kind == "stands":
         return rng.uniform(3, 5), side * rng.uniform(0, 0.2), 0.0, 0.0
     if kind == "comes":
@@ -153,6 +160,20 @@ def warned(runs):
     return f"{times} | {sum(bool(r.get('warned_s')) for r in rest)} of {len(rest)}"
 
 
+def stop(run):
+    """From the lens being covered until the robot stood (s, m), how long it stood while the lens was covered (s), and
+    from the end of the cover until it drove (s). None: did not happen."""
+    covered, free = run["covered"]
+    x0 = next((x for t, x, _ in run["motion"] if t >= covered), 0.0)
+    stood = next(((t, x) for t, x, v in run["motion"] if t >= covered and abs(v) < 0.02), None)
+    still = [v for t, _, v in run["motion"] if stood and stood[0] <= t < free]
+    if not still:
+        return None, None, 0.0, None
+    drove = next((t for t, _, v in run["motion"] if t >= free and abs(v) > 0.1), None)
+    return (round(stood[0] - covered, 1), round(stood[1] - x0, 1), round(0.02 * sum(abs(v) < 0.02 for v in still), 1),
+            drove and round(drove - free, 1))
+
+
 def summary(runs):
     lines = ["| the person | runs | closest: median / worst | under 0.5 m | of these moving | time, median | arrived | warned under 0.6 m: s before, median / least | warned otherwise |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
@@ -188,7 +209,11 @@ def main():
     parser.add_argument("--cpus", type=int, help="cores for Nav2, the tracker and the detector together")
     parser.add_argument("--max-age", type=float, default=0.5, help="of the tracks in the costmap layer (s)")
     parser.add_argument("--layer", default="", help="more parameters of the costmap layer, as in \"prediction_time: 0.0\"")
+    parser.add_argument("--cover", type=int, metavar="K", help="with --network: covers the lens of camera K (0: the first) in every run")
+    parser.add_argument("--stop-when-blind", action="store_true", help="with --network: parameter of the detector")
     args = parser.parse_args()
+    if args.cover is not None and not (args.network and 0 <= args.cover < len(args.yaws)):
+        parser.error("--cover needs --network, and the number of a camera")
     if args.network and not (args.detector and args.images):
         parser.error("--network needs --detector and --images")
     if args.cpus and args.cpus >= os.cpu_count():
@@ -226,7 +251,7 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None}
+             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": []}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -354,14 +379,17 @@ def main():
             distance = math.hypot(person[0] - robot["x"], person[1] - robot["y"])
             if distance < world["closest"]:
                 world.update(closest=distance, speed=robot["v"], ahead=world["warned"] and now - world["warned"])
+        world["motion"].append((round(now, 2), round(robot["x"], 3), round(robot["v"], 3)))
         if ticks[0] % 5 == 0:
-            for name, yaw in sensors:
-                array = sense(stamp, person, name, yaw)
+            for number, (name, yaw) in enumerate(sensors):
+                covered = number == args.cover and world["covered"][0] <= now < world["covered"][1]
+                array = sense(stamp, None if covered else person, name, yaw)
                 if photos:
                     undone[(name, stamp.sec, stamp.nanosec)] = array
                     while len(undone) > 100:
                         del undone[next(iter(undone))]  # left out by the detector
-                    image = Image(width=640, height=480, step=640 * 3, encoding="rgb8", data=photos[ticks[0] // 5 % len(photos)])
+                    image = Image(width=640, height=480, step=640 * 3, encoding="rgb8", 
+                                  data=bytes(640 * 480 * 3) if covered else photos[ticks[0] // 5 % len(photos)])
                     image.header.stamp, image.header.frame_id = stamp, optical(name)
                     photographs[name].publish(image)
                 elif detector:
@@ -415,6 +443,7 @@ def main():
             if photos:
                 start("nice", "-n", str(args.nice), sys.executable, "-m", "robot_perception_ros.detector_node", "--ros-args",
                       "-r", "__ns:=/load", "-p", f"model:={args.network}", "-p", f"threads:={args.threads}",
+                      "-p", f"stop_when_blind:={str(args.stop_when_blind).lower()}",
                       *(("-p", f"cameras:={json.dumps(names)}") if names else ()))
             start(sys.executable, "-m", "robot_perception_ros.approach_node", "--ros-args", "-p", f"max_age:={args.max_age + 0.3}")
             for server in ("controller", "planner"):
@@ -460,7 +489,7 @@ def main():
                 values.clear()
             rng = random.Random(args.seed)
             for number in range(args.runs):
-                kind = args.kinds[number % len(args.kinds)]
+                kind = args.kinds[number % len(args.kinds)] if args.cover is None else "beside"
                 x, y, vx, vy = scenario(kind, rng)
                 misses.clear()
                 world.update(tall=rng.gauss(1.7, 0.1), pitch=rng.gauss(0, 0.01), closest=math.inf, trace=[],
@@ -474,12 +503,18 @@ def main():
                                    time.monotonic())
                 time.sleep(0.8)
                 began = time.monotonic()
+                world["motion"] = []
+                if args.cover is not None:
+                    world["covered"] = tuple(began + t for t in COVERED)
                 arrived = drive(goal, 40)
                 runs.append({"kind": kind, "closest_m": round(world["closest"], 3), "speed": round(world["speed"], 2),
                              "arrived": arrived, "warned_s": world["ahead"] and round(world["ahead"], 1),
                              "seconds": round(time.monotonic() - began, 1), "tall": round(world["tall"], 2),
                              "pitch": round(world["pitch"], 4), "trace": world["trace"]})
-                print({k: v for k, v in runs[-1].items() if k != "trace"}, flush=True)
+                if args.cover is not None:
+                    runs[-1].update(covered=world["covered"], motion=list(world["motion"]))
+                    runs[-1]["stood_after_s_m_for_s_drove_after_s"] = stop(runs[-1])
+                print({k: v for k, v in runs[-1].items() if k not in ("trace", "motion", "covered")}, flush=True)
                 world["person"] = None
                 time.sleep(2.5)  # until the tracks of this person are gone
         finally:
