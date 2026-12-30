@@ -47,6 +47,7 @@ class Boxes:
     ages: list = field(default_factory=list)  # s, from the stamp to the arrival here, of each message
     boxes: int = 0
     images: tuple = ()  # topics of the images that the detector node takes: (name, publishers, best effort)
+    looks: tuple = None  # the detector node's last word on the images: (whether something is wrong, text)
 
 
 @dataclass
@@ -219,6 +220,8 @@ def of_boxes(seen, b):
         yield CHECK, "delay of the boxes", text + ": the stamps are ahead of this computer's clock. Synchronise the clocks"
     else:
         yield OK, "delay of the boxes", text
+    if b.looks:
+        yield CHECK if b.looks[0] else OK, "image", b.looks[1] if b.looks[0] else "neither dark, covered, blurred nor frozen"
 
 
 def of_two(seen, what, left, right):

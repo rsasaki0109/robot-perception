@@ -10,6 +10,8 @@ Publishes:   detections (vision_msgs/Detection2DArray), for every image that was
              colors (sensor_msgs/Image, mono8), with the parameter `colors`: not a
              picture, but one row of numbers for each of the detections with the
              same stamp, by which the tracker node tells people apart who cross
+             /diagnostics (diagnostic_msgs/DiagnosticArray, 1 Hz): a status for
+             each camera, whether its images can show people at all (lens.py)
 
 If images come faster than the CPU can look at them, it always takes the newest
 one and leaves out the others.
@@ -19,15 +21,17 @@ import signal
 import time
 
 import rclpy
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
-from robot_perception_ros import colors, images, yolox
+from robot_perception_ros import colors, images, lens, yolox
 
 TIMED = 20  # images
+MAX_SILENT_S = 2.0
 
 
 def message_of(header, found):
@@ -51,6 +55,25 @@ def colors_of(header, pixels, found):
     return Image(header=header, height=len(rows), width=colors.LENGTH, step=colors.LENGTH, encoding="mono8", data=rows.tobytes())
 
 
+class View:
+    """What there is to say about the images of a camera."""
+
+    def __init__(self, name, detections):
+        self.name, self.detections = name, detections  # topic
+        self.watch, self.problem, self.last = lens.Watch(), None, None
+
+    def report(self, now):
+        """(whether something is wrong, text)"""
+        if self.last is None:
+            return True, "no image yet"
+        if now - self.last > MAX_SILENT_S:
+            return True, f"no image for {now - self.last:.1f} s"
+        if self.problem:
+            return True, f"image not used: {self.problem}"
+        wrong = self.watch.wrong()
+        return bool(wrong), lens.SAYS[wrong] if wrong else "ok"
+
+
 class DetectorNode(Node):
     def __init__(self, detector=None, **options):
         """detector: instead of the network of the parameter `model`."""
@@ -70,16 +93,22 @@ class DetectorNode(Node):
                                       classes=[k for k, name in yolox.CLASSES.items() if name in classes])
         self.detector = detector
         self.read = (lambda m: images.rgb_of_file(m.data)) if compressed else images.rgb
-        self.times, self.problem = [], None
+        self.times, self.views = [], []
+        self.check_images = p("check_images", True).value
         self.type, self.inputs = (CompressedImage if compressed else Image), {}
         for name in names:
             prefix = name + "/" if name else ""
             publisher = self.create_publisher(Detection2DArray, prefix + "detections", 10)
             colors_publisher = self.create_publisher(Image, prefix + "colors", 10) if with_colors else None
             topic = prefix + ("image/compressed" if compressed else "image")
-            self.inputs[topic] = (lambda message, publishers=(publisher, colors_publisher): self.look(message, *publishers)), None, None
+            view = View(name, publisher.topic_name)
+            self.views.append(view)
+            self.inputs[topic] = (lambda message, to=(view, publisher, colors_publisher): self.look(message, *to)), None, None
         self.connect()
         self.create_timer(0.5, self.connect)
+        if self.check_images:
+            self.diagnostics_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
+            self.create_timer(1.0, self.publish_diagnostics)
 
     def connect(self):
         """Subscribes to the images the way they are published. Best effort fits every
@@ -98,22 +127,38 @@ class DetectorNode(Node):
             newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=wanted)
             self.inputs[topic] = callback, self.create_subscription(self.type, topic, callback, newest), wanted
 
-    def look(self, message, publisher, colors_publisher=None):
-        started = time.monotonic()
+    def publish_diagnostics(self):
+        array = DiagnosticArray()
+        array.header.stamp = self.get_clock().now().to_msg()
+        for view in self.views:
+            wrong, text = view.report(time.monotonic())
+            values = {"detections": view.detections, "share without anything to see": f"{view.watch.flat:.2f}",
+                      "sharpness": f"{view.watch.sharp:.2f}"}
+            array.status.append(DiagnosticStatus(
+                level=DiagnosticStatus.WARN if wrong else DiagnosticStatus.OK, message=text,
+                name=f"{self.get_name()}: " + (f"{view.name} image" if view.name else "image"),
+                values=[KeyValue(key=k, value=v) for k, v in values.items()]))
+        self.diagnostics_pub.publish(array)
+
+    def look(self, message, view, publisher, colors_publisher=None):
+        started = view.last = time.monotonic()
         try:
             pixels = self.read(message)
         except ValueError as error:
             # Nothing is published: "nobody there" would be wrong.
-            if str(error) != self.problem:
+            if str(error) != view.problem:
                 self.get_logger().error(f"image not used: {error}")
-            self.problem = str(error)
+            view.problem = str(error)
             return
-        self.problem = None
+        view.problem = None
+        if self.check_images:
+            view.watch.add(pixels, started)
         found = self.detector(pixels)
         if found and colors_publisher is not None and colors_publisher.get_subscription_count():
             # First, so that they are there when the detections are.
             colors_publisher.publish(colors_of(message.header, pixels, found))
         publisher.publish(message_of(message.header, found))
+        view.last = time.monotonic()
         if self.times is not None:
             self.times.append(time.monotonic() - started)
             if len(self.times) == TIMED:

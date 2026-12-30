@@ -8,7 +8,7 @@ import time
 import rclpy
 import yaml
 from derived_object_msgs.msg import ObjectWithCovarianceArray
-from diagnostic_msgs.msg import DiagnosticArray
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rcl_interfaces.srv import GetParameters
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -108,6 +108,11 @@ class CheckNode(Node):
         for status in message.status:
             if status.name == f"{self.tracker[0]}: tracking":
                 self.seen.diagnostics.append((status.message, {v.key: v.value for v in status.values}))
+            elif status.name.endswith("image"):  # of the detector node
+                topic = next((v.value for v in status.values if v.key == "detections"), None)
+                for b in self.seen.boxes:
+                    if b.topic == topic:
+                        b.looks = status.level != DiagnosticStatus.OK, status.message
 
     def ask_parameters(self):
         """The tracker's parameters. A future."""

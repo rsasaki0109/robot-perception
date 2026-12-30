@@ -72,6 +72,7 @@ def test_all_is_well():
     (lambda s: setattr(s.boxes[0], "ages", []), "detections"),
     (lambda s: setattr(s.boxes[0], "ages", [0.7] * 100), "delay of the boxes"),
     (lambda s: setattr(s.boxes[0], "ages", [-0.7] * 100), "delay of the boxes"),
+    (lambda s: setattr(s.boxes[0], "looks", (True, "too dark")), "image"),
     (lambda s: setattr(s, "track_ages", [0.7] * 100), "tracks"),
     (lambda s: setattr(s, "most_tracks", 0), "tracks"),
     (lambda s: setattr(s.boxes[0], "silent", 5.0), "detections"),
