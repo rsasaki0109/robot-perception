@@ -14,6 +14,8 @@ to trust them, and hands them to Nav2.
 - ROS 2: `camera.launch.py` goes from camera images to tracked people, with a YOLOX detector for the CPU.
 - From a camera alone, people who cross keep their ids more often: by the colors of what they wear, and as tracks that lost
   their person no longer take the boxes of others.
+- From a camera alone, the speed of people is steadier. The Nav2 layer draws no way ahead for people whose speed is within its
+  uncertainty (`min_speed_deviations`), as most of those who only stand.
 - ROS 2, several cameras: an image waits for older ones of the others only if they come late often enough to be worth it.
 - Motion and association settings per class, for people, bicycles and vehicles in one run.
 - Fixed-lag smoothing and re-association, and the correction of jittery ego poses with landmarks (optional).

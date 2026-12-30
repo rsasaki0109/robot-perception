@@ -30,7 +30,7 @@ sys.path.insert(0, str(CODA))
 from convert_coda import CODA_CLASSES, box_corners, truth_id  # noqa: E402
 
 OPTIONS = ["--mode", "camera_only", "--ground-z", "0", "--initial-velocity-variance", "1",
-           "--accel-spectral-density", "0.5", "--min-birth-distance-m", "0.8",
+           "--accel-spectral-density", "0.2", "--min-birth-distance-m", "0.8",
            "--coasting-penalty", "2", "--appearance-weight", "40"]
 PEDESTRIAN = 2
 

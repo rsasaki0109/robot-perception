@@ -212,7 +212,7 @@ computers with synchronized clocks.
 | `rectified` | `true` | `camera_only`: the boxes belong to the rectified image; `false`: to the raw one, and the node removes the distortion (`plumb_bob`, `rational_polynomial`, `equidistant`) |
 | `person_height` | `1.7` | `camera_only`: mean height of people (m) |
 | `camera_pitch_std` | `0.01` | `camera_only`: error of the camera's pitch (rad); more for a robot that rocks |
-| `engine_args` | pedestrian motion prior, 1 m distance association, no birth within 0.8 m of a confirmed track; `camera_only`: association by the covariance, `--coasting-penalty 2 --appearance-weight 40` | extra `robot-perception stream` flags |
+| `engine_args` | pedestrian motion prior, 1 m distance association, no birth within 0.8 m of a confirmed track; `camera_only`: less acceleration, association by the covariance, `--coasting-penalty 2 --appearance-weight 40` | extra `robot-perception stream` flags |
 | `fgo_lag` | `0` | re-decide associations over the last N scans (fixed-lag, factor-graph cost); tracks are then published N scans late. 0 = immediate output |
 | `smooth_lag` | `0` | also publish `tracks/smoothed`: positions and velocities re-estimated with the next N scans (fixed-lag smoothing; 5 = 0.5 s at 10 Hz); `tracks` stays real-time. Not with `fgo_lag` |
 | `pose_correction` | `false` | correct each scan's pose with the static objects in `landmark_classes` (jittery odometry) |

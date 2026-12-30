@@ -146,7 +146,9 @@ def add_colors(batches, image_of):
             detection["appearance"] = row.tolist()
 
 
-def count(directory, args):
+def follow(directory, args):
+    """[(the engine's frame, {person: (index of the box, distance)}, {index of the box: track id})] of every image,
+    with the people whose box is clear."""
     setup = json.loads((directory / "setup.json").read_text())
     batches = records(directory / "inputs.jsonl")
     if args.data == "kitti":
@@ -178,12 +180,17 @@ def count(directory, args):
         tracks = {origin[a["observation_index"]]: a["track_id"] for a in frames[time]["associations"]
                   if a.get("track_id") is not None}
         found = clear_matches({name: box for name, (box, _) in there.items()}, boxes)
-        images.append(({name: box for name, box in found.items() if there[name][1] <= MAX_DISTANCE}, tracks))
-    return switches(images)
+        images.append((frames[time], {name: (box, there[name][1]) for name, box in found.items()}, tracks))
+    return images
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def count(directory, args):
+    return switches([({name: box for name, (box, distance) in people.items() if distance <= MAX_DISTANCE}, tracks)
+                     for _, people, tracks in follow(directory, args)])
+
+
+def arguments(doc):
+    parser = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("data", choices=("kitti", "coda"))
     parser.add_argument("directories", nargs="+", type=Path, help="with setup.json and inputs.jsonl")
     parser.add_argument("--labels", type=Path, help="kitti: label_02")
@@ -196,6 +203,11 @@ def main():
     args = parser.parse_args()
     if (args.labels if args.data == "kitti" else args.coda_root) is None:
         parser.error("kitti needs --labels, coda needs --coda-root")
+    return args
+
+
+def main():
+    args = arguments(__doc__)
     total = np.zeros(2, int)
     for directory in args.directories:
         result = count(directory, args)
