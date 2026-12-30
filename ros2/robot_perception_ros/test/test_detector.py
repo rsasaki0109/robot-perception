@@ -151,10 +151,14 @@ def taped(seed):
     (None, lambda k: np.zeros((4, 6, 3), np.uint8) + k)])  # too small to tell
 def test_images_that_show_nothing(wrong, make):
     watch = lens.Watch()
-    for k in range(29):
+    moment = 9 if wrong in ("dark", "bright") else 29  # sooner when there is nothing in the image at all
+    for k in range(moment):
         watch.add(make(k), 0.1 * k)
         assert watch.wrong() is None, "only for a moment"
-    for k in range(29, 40):
+    for k in range(moment, moment + 3):
+        watch.add(make(k), 0.1 * k)
+    assert watch.wrong() == wrong
+    for k in range(moment + 3, 40):
         watch.add(make(k), 0.1 * k)
     assert watch.wrong() == wrong
     for k in range(40, 50):  # good again
@@ -166,6 +170,10 @@ def test_somebody_who_walks_past_the_lens_is_no_fault():
     watch = lens.Watch()
     for k in range(100):
         watch.add(taped(k) if k % 40 < 20 else scene(k), 0.1 * k)
+        assert watch.wrong() is None
+    watch = lens.Watch()
+    for k in range(100):  # so close that nothing else is seen
+        watch.add(scene(k, 0.0, 90.0) if k % 20 < 6 else scene(k), 0.1 * k)
         assert watch.wrong() is None
 
 
@@ -218,7 +226,10 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
             assert min(show(scene, 4)) >= 39
             covered = show(taped, 10)
             assert 25 <= covered[0] <= 32 and 25 <= covered[1] <= 32, "goes on for 3 s"
-            assert show(taped, 2) == [0, 0]
+            assert min(show(scene, 4)) >= 32
+            covered = show(lambda k: scene(k, 0.0, 90.0), 5)
+            assert 7 <= covered[0] <= 11 and 7 <= covered[1] <= 11, "nothing in the image at all: for 1 s"
+            assert show(lambda k: scene(k, 0.0, 90.0), 2) == [0, 0]
             assert min(show(scene, 2)) >= 12, "goes on by itself"
             assert show(None, 5)[0] <= 21, "no images for 2 s"
     finally:

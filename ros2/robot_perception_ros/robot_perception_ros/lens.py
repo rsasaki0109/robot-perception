@@ -13,6 +13,8 @@ MIN_SHARP = 0.3  # contrast over 1/320 of the width against that over 1/20; at l
 DARK, BRIGHT = 25, 230
 LASTS_S = 3.0  # somebody may walk past the lens, and a turn blurs
 MOSTLY = 0.8  # of the images in that time
+BLANK = 0.7  # share of flat tiles from which on hardly anybody is found any more
+BLANK_LASTS_S = 1.0  # then there is nothing to wait for but somebody right in front of the lens
 
 
 def sample(pixels):
@@ -53,7 +55,7 @@ class Watch:
 
     def __init__(self):
         self.last = None  # the last sample
-        self.history = deque()  # (time, what is wrong)
+        self.history = deque()  # (time, what is wrong, whether there is next to nothing in the image)
         self.flat, self.sharp = 0.0, 1.0
 
     def add(self, pixels, now):
@@ -63,14 +65,21 @@ class Watch:
         if self.history and now - self.history[-1][0] > LASTS_S:
             self.history.clear()
         wrong, self.flat, self.sharp = judge(seen)
-        self.history.append((now, wrong or ("frozen" if same else None)))
+        self.history.append((now, wrong or ("frozen" if same else None), self.flat >= BLANK))
         # One that is at least as old stays, to know that the time has passed.
         while len(self.history) > 1 and now - self.history[1][0] >= LASTS_S:
             self.history.popleft()
 
     def wrong(self):
-        """What has been wrong with most images for LASTS_S, or None."""
-        if len(self.history) < 3 or self.history[-1][0] - self.history[0][0] < LASTS_S:
+        """What has been wrong with most images for LASTS_S, or for BLANK_LASTS_S if they show nothing; or None."""
+        if not self.history:
             return None
-        found = Counter(wrong for _, wrong in self.history if wrong)
-        return found.most_common(1)[0][0] if sum(found.values()) >= MOSTLY * len(self.history) else None
+        images, now = list(self.history), self.history[-1][0]
+        begin = next((k for k in range(len(images) - 1, -1, -1) if now - images[k][0] >= BLANK_LASTS_S), len(images))
+        return _most([wrong for _, wrong, blank in images[begin:] if blank], len(images) - begin) or (
+            _most([wrong for _, wrong, _ in images if wrong], len(images)) if now - images[0][0] >= LASTS_S else None)
+
+
+def _most(wrong, images):
+    """The most common of `wrong`, if it is most of so many images."""
+    return Counter(wrong).most_common(1)[0][0] if images >= 3 and len(wrong) >= MOSTLY * images else None
