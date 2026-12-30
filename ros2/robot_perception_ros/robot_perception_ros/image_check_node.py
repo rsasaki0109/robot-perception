@@ -49,7 +49,7 @@ class ImageCheckNode(ImageNode):
         self.looked[view.name] = now
         pixels = self.pixels(message, view)
         if pixels is not None:
-            view.watch.add(pixels, now)
+            view.look(pixels, now)
 
 
 def main():

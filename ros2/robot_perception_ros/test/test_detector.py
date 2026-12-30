@@ -177,6 +177,42 @@ def test_somebody_who_walks_past_the_lens_is_no_fault():
         assert watch.wrong() is None
 
 
+def driving(k, spot=None, body=False):
+    """`scene` k steps further, with something opaque on the lens, or the robot's own body at the lower edge."""
+    pixels = np.roll(scene(k), (17 * k, 53 * k), (0, 1))
+    if spot:
+        x, y, radius, grey = spot
+        rows, columns = np.ogrid[:480, :640]
+        pixels[np.hypot(rows - y, columns - x) < radius] = grey
+    if body:
+        pixels[400:] = 90
+    return pixels
+
+
+@pytest.mark.parametrize("spot, says", [
+    (None, None), ((500, 120, 25, 60), "upper right"), ((320, 240, 40, 130), "middle centre"), ((150, 370, 20, 200), "lower left")])
+def test_dirt_on_a_part_of_the_lens(spot, says):
+    spots, now = lens.Spots(), 0.0
+    for k in range(lens.SPOT_IMAGES + 5):
+        for _ in range(2):  # the second one is too soon
+            spots.add(driving(k, spot, body=not spot), now)
+            now += 0.6
+        assert not (spots.found and k < lens.SPOT_IMAGES - 1)
+    assert bool(spots.found) == bool(says) and (says or "") in str(spots)
+    if spot:
+        assert abs(spots.found[0] * 640 - spot[0]) < spot[2] and abs(spots.found[1] * 480 - spot[1]) < spot[2]
+        for k in range(lens.SPOT_IMAGES):  # wiped off
+            spots.add(driving(k), now + 1.1 * k)
+        assert not spots.found
+
+
+def test_a_robot_that_stands_learns_nothing_about_dirt():
+    spots = lens.Spots()
+    for k in range(200):
+        spots.add(scene(k), 1.1 * k)
+    assert sum(images for images, _, _ in spots.blocks) == 1 and not spots.found
+
+
 @pytest.fixture
 def ros():
     rclpy.init()
@@ -231,6 +267,8 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
             assert 7 <= covered[0] <= 11 and 7 <= covered[1] <= 11, "nothing in the image at all: for 1 s"
             assert show(lambda k: scene(k, 0.0, 90.0), 2) == [0, 0]
             assert min(show(scene, 2)) >= 12, "goes on by itself"
+            node.views[0].spots.found = 0.1, 0.1, 0.05
+            assert min(show(scene, 4)) >= 30, "a spot does not stop them"
             assert show(None, 5)[0] <= 21, "no images for 2 s"
     finally:
         node.destroy_node()
@@ -392,5 +430,12 @@ def test_only_warns_by_default(ros):
         for _ in range(5):  # faster than needed
             node.look(good, node.views[0])
         assert len(node.views[0].watch.history) == 1
+        published = []
+        node.diagnostics_pub, real = type("Out", (), {"publish": lambda self, message: published.append(message.status[0])})(), node.diagnostics_pub
+        node.publish_diagnostics()
+        node.views[0].spots.found = 0.1, 0.1, 0.05
+        node.publish_diagnostics()
+        node.diagnostics_pub = real
+        assert published[0].message == "ok" and "upper left" in published[1].message
     finally:
         node.destroy_node()

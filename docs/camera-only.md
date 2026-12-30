@@ -485,10 +485,29 @@ On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was
 | fog that leaves 5, 15, 30 % of the contrast | 100 / 11 / 0 % | 15 / 72 / 88 % |
 
 - These are computed, not real dirt, drops or nights, and there were no indoor images. A plain wall right in front of the camera may well be taken for a cover.
-- A small spot on the lens, or tape over less than about 45 % of the image, is not noticed.
+- Less than about 45 % of the image is not noticed here, but [a spot](#a-spot-on-the-lens) is, later.
 - By default it only warns, and the robot drives on. It can [stop](#stop-while-a-camera-cannot-see) instead.
 - A simulated camera without noise that stands still gives the same image again and again. Set `check_images: false` there.
 - It takes about 2 ms for an image. With your own detector, [`image_check_node`](../ros2/robot_perception_ros#the-images-with-your-own-detector) does the same.
+
+### A spot on the lens
+
+While the robot moves, everything in the image changes except what sticks to the lens. So a place that stays the same over 120 images with different views, at most one a second, while it changes on
+all sides of it, is reported in `/diagnostics` and by `check_camera`: `always the same in one place (upper right, about 8 % of the width)`. This **takes two minutes of driving** or more, only warns, and never stops the robot.
+
+Spots with a soft edge were put into the images of KITTI, CODa and Argoverse 2 while driving. With 60 images from two or three streets each, 12 runs for each kind:
+
+| 4, 7, 12, 20 % of the width across | Found |
+| --- | --- |
+| opaque: dark, grey or light | 144 of 144, all in the right place |
+| lets 20 % of the light through | 39 of 48 |
+| lets half through | 4 of 48 |
+| only blurs, like a drop | 0 of 48 |
+
+- Without a spot, 0 of 187 mixtures of 10 s each from two or three different streets had one. **With 10 s of a single street it was 7 of 92**, all from cameras that look ahead: a truck in front and clouds.
+  So who drives behind the same vehicle or person for minutes, or down one long straight way, may get a false warning. There were no recordings long enough to tell how often.
+- The robot's own body at the edge of the image is no spot, as it does not change on all sides. For the same reason spots that touch the edge are not found, nor any in front of something that hardly changes, like the sky.
+- It takes about 1 ms for one image a second.
 
 ### Stop while a camera cannot see
 

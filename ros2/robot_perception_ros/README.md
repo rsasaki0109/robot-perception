@@ -93,7 +93,7 @@ The detector says in its log how long an image takes. If they come faster, it ta
 | `classes` | `["person"]` | also `bicycle`, `car`, `motorcycle`, `bus`, `truck`; the tracker needs them in its `class_map` |
 | `compressed` | `false` | take JPEG or PNG from `image/compressed` |
 | `colors` | `true` | tell the tracker what people wear (topic `colors`), so that [those who cross](../../docs/camera-only.md#people-who-cross) keep their ids more often |
-| `check_images` | `true` | warn in `/diagnostics` when the images are dark, covered, blurred or always the same: [a camera that cannot see](../../docs/camera-only.md#a-camera-that-cannot-see) |
+| `check_images` | `true` | warn in `/diagnostics` when the images are dark, covered, blurred or always the same, or when there is [a spot on the lens](../../docs/camera-only.md#a-spot-on-the-lens): [a camera that cannot see](../../docs/camera-only.md#a-camera-that-cannot-see) |
 | `stop_when_blind` | `false` | publish no detections, of any camera, while one cannot see: [the robot stops](../../docs/camera-only.md#stop-while-a-camera-cannot-see) with the Nav2 layer. Needs `check_images` |
 | `cameras` | `[""]` | names of several cameras, `<name>/image` each; the time for an image counts for every one |
 
