@@ -21,6 +21,10 @@ a CPU: one image after the other, the newest first, each camera in turn, 37 ms (
 (yolox_s) for each; 4 % of the height as noise; people missed for several images in a row, and more often
 when they are small in the network's input (see MISSES).
 
+With --network the times are not assumed: the real person_detector looks at real images (--images) while the
+robot drives, on the same CPU cores as the tracker and Nav2 (--cpus), and the simulated boxes of an
+image are published when its result comes. The simulation itself runs on the other cores.
+
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
 does by default, the path is planned again every second.
@@ -134,6 +138,12 @@ class Detector:
         return [(self.free_at, name, self.waiting[name].pop(0)[1])]
 
 
+def spread(values):
+    """median / 95 % / largest, in ms."""
+    values = sorted(values)
+    return " / ".join(f"{1e3 * values[int(part * (len(values) - 1))]:.0f}" for part in (0.5, 0.95, 1)) if values else "-"
+
+
 def summary(runs):
     lines = ["| the person | runs | closest: median / worst | under 0.5 m | of these moving | time, median | arrived |",
              "| --- | --- | --- | --- | --- | --- | --- |"]
@@ -162,7 +172,19 @@ def main():
     parser.add_argument("--yaws", type=float, nargs="+", default=[0.0],
                         help="where each camera looks, degrees to the left; 0 70 -70: one ahead and one on each side")
     parser.add_argument("--detector", choices=DETECTORS, help="the camera's boxes as from this network on a CPU")
+    parser.add_argument("--network", type=Path, help="with --detector: its .onnx file, to run it for real")
+    parser.add_argument("--images", type=Path, help="with --network: directory of images with people")
+    parser.add_argument("--threads", type=int, default=2, help="with --network: of the detector")
+    parser.add_argument("--nice", type=int, default=0, help="with --network: gives the detector a lower priority (up to 19)")
+    parser.add_argument("--cpus", type=int, help="cores for Nav2, the tracker and the detector together")
+    parser.add_argument("--max-age", type=float, default=0.5, help="of the tracks in the costmap layer (s)")
     args = parser.parse_args()
+    if args.network and not (args.detector and args.images):
+        parser.error("--network needs --detector and --images")
+    if args.cpus and args.cpus >= os.cpu_count():
+        parser.error("--cpus has to leave a core for the simulation")
+    if args.cpus:
+        os.sched_setaffinity(0, range(args.cpus, os.cpu_count()))
     if args.detector and args.sensor != "camera":
         parser.error("--detector needs --sensor camera")
     focal = WIDTH / 2 / math.tan(math.radians(args.view / 2))
@@ -173,7 +195,7 @@ def main():
     from nav2_msgs.action import ComputePathToPose, FollowPath
     from nav_msgs.msg import Odometry
     from rclpy.action import ActionClient
-    from sensor_msgs.msg import CameraInfo
+    from sensor_msgs.msg import CameraInfo, Image
     from tf2_ros import TransformBroadcaster
     from vision_msgs.msg import (Detection2D, Detection2DArray, Detection3D, Detection3DArray,
                                  ObjectHypothesisWithPose)
@@ -196,15 +218,49 @@ def main():
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
+    # With --network: boxes by camera and time stamp, until the real detector has done that image.
+    undone, photos, times = {}, [], {"boxes": [], "tracks": [], "commands": []}
+    if args.network:
+        import numpy as np
+        from PIL import Image as Photo
+
+        for path in sorted(args.images.iterdir())[:40]:
+            photo = np.asarray(Photo.open(path).convert("RGB").resize((640, 480)))
+            photos.append(photo.tobytes())
+        # Its own participant: large images must not hold up the transforms.
+        context = rclpy.Context()
+        rclpy.init(context=context)
+        driver = rclpy.create_node("camera_driver", context=context)
+        photographs = {name: driver.create_publisher(Image, f"load/{name}image", 1) for name, _ in sensors}
+
+        def done(message, name):
+            stamp = message.header.stamp
+            array = undone.pop((name, stamp.sec, stamp.nanosec), None)
+            if array:
+                detections[name].publish(array)
+                times["boxes"].append(age(stamp))
+
+        for name, _ in sensors:
+            node.create_subscription(Detection2DArray, f"load/{name}detections", lambda m, name=name: done(m, name), 10)
+
+    def age(stamp):
+        return node.get_clock().now().nanoseconds * 1e-9 - stamp.sec - stamp.nanosec * 1e-9
 
     def command(message):
         twist = getattr(message, "twist", message)
-        robot.update(v=twist.linear.x, w=twist.angular.z, commanded=time.monotonic())
+        now = time.monotonic()
+        if now - robot["commanded"] < 1.0:  # longer: it was not driving
+            times["commands"].append(now - robot["commanded"])
+        robot.update(v=twist.linear.x, w=twist.angular.z, commanded=now)
 
     # Newer versions of Nav2 send stamped commands.
     node.create_subscription(Twist if distro in ("humble", "jazzy") else TwistStamped, "cmd_vel", command, 10)
 
-    node.create_subscription(ObjectWithCovarianceArray, "tracks", lambda m: world.update(tracks=m.objects), 2)
+    def on_tracks(message):
+        world.update(tracks=message.objects)
+        times["tracks"].append(age(message.header.stamp))
+
+    node.create_subscription(ObjectWithCovarianceArray, "tracks", on_tracks, 2)
 
     def tracked(person):
         """x, y, vx, vy of the track nearest to the person, as the robot has it; [] without tracks."""
@@ -283,7 +339,14 @@ def main():
         if ticks[0] % 5 == 0:
             for name, yaw in sensors:
                 array = sense(stamp, person, name, yaw)
-                if detector:
+                if photos:
+                    undone[(name, stamp.sec, stamp.nanosec)] = array
+                    while len(undone) > 100:
+                        del undone[next(iter(undone))]  # left out by the detector
+                    image = Image(width=640, height=480, step=640 * 3, encoding="rgb8", data=photos[ticks[0] // 5 % len(photos)])
+                    image.header.stamp, image.header.frame_id = stamp, optical(name)
+                    photographs[name].publish(image)
+                elif detector:
                     detector.add(name, now + ARRIVES, array)
                 else:
                     waiting.append((now + DELAY, name, array))
@@ -296,7 +359,7 @@ def main():
                 info.k = [focal, 0.0, WIDTH / 2, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 1.0]
                 info.p = [focal, 0.0, WIDTH / 2, 0.0, 0.0, focal, HEIGHT / 2, 0.0, 0.0, 0.0, 1.0, 0.0]
                 calibration[name].publish(info)
-        if detector:
+        if detector and not photos:
             waiting.extend(detector.results(now))
         while waiting and waiting[0][0] <= now:
             _, name, array = waiting.pop(0)
@@ -313,6 +376,7 @@ def main():
         return condition()
 
     settings = (HERE / "nav2.yaml").read_text()
+    settings = settings.replace('::TracksLayer"}', f'::TracksLayer", max_age: {args.max_age}}}')
     if args.sensor == "none":
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
     share = Path(f"/opt/ros/{distro}/lib")
@@ -322,12 +386,18 @@ def main():
         parameters.flush()
 
         def start(*command):
+            if args.cpus:
+                command = ("taskset", "-c", f"0-{args.cpus - 1}", *command)
             processes.append(subprocess.Popen(command, stdout=log, stderr=log))
 
         try:
             start(sys.executable, "-m", "robot_perception_ros.tracker_node", "--ros-args",
                   "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}",
                   *(("-p", f"cameras:={json.dumps(names)}") if camera and names else ()))
+            if photos:
+                start("nice", "-n", str(args.nice), sys.executable, "-m", "robot_perception_ros.detector_node", "--ros-args",
+                      "-r", "__ns:=/load", "-p", f"model:={args.network}", "-p", f"threads:={args.threads}",
+                      *(("-p", f"cameras:={json.dumps(names)}") if names else ()))
             for server in ("controller", "planner"):
                 start(str(share / f"nav2_{server}/{server}_server"), "--ros-args", "--params-file", parameters.name)
             time.sleep(2)
@@ -367,6 +437,8 @@ def main():
                 return False
 
             time.sleep(3)
+            for values in times.values():
+                values.clear()
             rng = random.Random(args.seed)
             for number in range(args.runs):
                 kind = args.kinds[number % len(args.kinds)]
@@ -400,8 +472,11 @@ def main():
                     process.kill()
     if args.json:
         args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "view": args.view,
-                                         "detector": args.detector, "runs": runs}))
-    print(f"{args.sensor}{f' with {args.detector}' if args.detector else ''}, {distro}\n{summary(runs)}", flush=True)
+                                         "detector": args.detector, "times": times, "runs": runs}))
+    print(f"{args.sensor}{f' with {args.detector}' if args.detector else ''}, {distro}\n{summary(runs)}\n"
+          "ms, median / 95 % / largest: "
+          f"boxes {spread(times['boxes'])} old, tracks {spread(times['tracks'])} old, commands {spread(times['commands'])} apart",
+          flush=True)
     os._exit(0)  # rclpy's threads do not matter any more
 
 

@@ -42,12 +42,23 @@ the global one a person who passes makes the planner change the way.
 | `prediction_cost` | `200` | cost of the way ahead, falling to a quarter; below 253, so that the robot may still cross it |
 | `min_speed` | `0.2` | slower objects (m/s) are taken to stand |
 | `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position |
-| `max_age` | `0.5` | tracks older than this (s, from the time stamp of the detections) are not used |
+| `max_age` | `0.5` | tracks older than this (s, from the time stamp of the detections) are not used. With a slow camera detector [more is needed](#with-a-slow-detector) |
 | `require_tracks` | `true` | not "current" without recent tracks. `false`: the robot drives on as if nobody were there |
 | `enabled` | `true` | |
 
 If the robot does not move, look for "no tracks yet" or "the newest tracks are X s old" in Nav2's log. An
 empty array of tracks is fine; no array means that the tracker or the detector is down.
+
+### With a slow detector
+
+`max_age` has to be more than the age of the tracks when they arrive **plus** the time until the next ones. Otherwise the robot hesitates although
+nothing is broken: Nav2 waits for the costmap, "Control loop missed its desired rate" appears, and at worst it ends the action. With the
+[person detector](../robot_perception_ros#a-camera-instead-of-a-lidar), look at how long an image takes in its log and set
+
+`max_age` = 2 x (time per image) x (number of cameras) + 0.2 s, but at least 0.5 s,
+
+for example 0.8 for two cameras and 110 to 150 ms. [Measured](../../docs/camera-only.md#driving-with-nav2). The price: when the tracks really stop, the robot stops
+that much later, at 0.8 m/s about 0.25 m for 0.3 s.
 
 ## Measured
 

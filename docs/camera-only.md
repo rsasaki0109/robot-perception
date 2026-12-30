@@ -209,9 +209,27 @@ The simulation now has that, the detector's time per image, which the cameras sh
 - **The slower detector made no clear difference** at 0.8 m/s: the layer moves everybody on by the age of the tracks. That one camera did better than above is
   chance: when somebody comes into its image decides, about 2.5 m away in all three columns.
 - In 9 of the 10 runs under 0.5 m the robot stood still, as above. In the other it drove at full speed: one camera, and the person came from the side.
-- Not in the simulation: people hidden by others, who are missed more often, things taken for people, and the load of Nav2 on the same CPU.
+- Not in the simulation: people hidden by others, who are missed more often, and things taken for people.
 
-`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras, `--detector yolox_s`).
+**With everything on the same few cores.** Here the detector really runs, on real images for two cameras (640x480, 10 a second each), on the same cores as the tracker and Nav2.
+6 runs each with people who cross; "late" is how often Nav2 said that its control loop missed its rate of 20 a second, in about 2 minutes:
+
+| Network, its threads | Cores | tracks old, median / 95 % | late, `max_age` 0.5 (default) | late, `max_age` 0.8 |
+| --- | --- | --- | --- | --- |
+| `yolox_tiny`, 1 | 1 | 162 / 203 ms | 0 | |
+| `yolox_tiny`, 2 | 2 | 93 / 134 ms | 0 | |
+| `yolox_s`, 2 | 3 | 234 / 291 ms | 2 | |
+| `yolox_s`, 2 | 2 | 256 / 319 ms | 8 | 0 |
+| `yolox_s`, 1 | 2 | 309 / 398 ms | 225 | 0 |
+| `yolox_s`, 1 | 1 | 349 / 463 ms | 214 | 18 |
+
+- **Not the load is the problem but the age of the tracks.** The costmap layer takes tracks older than `max_age` for a sign that something has stopped, and Nav2 waits. A slow detector
+  comes that late when all is well. **[Raise `max_age`](../ros2/robot_perception_nav2#with-a-slow-detector) for `yolox_s` with two cameras**, or take `yolox_tiny`.
+- A lower priority for the detector (`nice`) did not cure it, and with `yolox_tiny` even one core was enough for everything without it.
+- Of the 84 runs, those with `nice` included, one was under 0.5 m (0.46 m; the robot stood). Six runs each are too few to compare distances.
+- The cores are those of a 2.1 GHz Xeon. A Raspberry Pi or a Jetson is slower: go by the time per image in the detector's log.
+
+`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras, `--detector yolox_s`, and `--network yolox_s.onnx --images DIR --cpus 2` to run it for real).
 
 ## Several cameras
 

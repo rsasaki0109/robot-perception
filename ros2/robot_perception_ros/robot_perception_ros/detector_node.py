@@ -116,6 +116,10 @@ def main():
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        # Told to end while it looked at an image: there is nobody to publish to any more.
+        if rclpy.ok():
+            raise
     finally:
         # As in the tracker node: `ros2 launch` and the terminal both send SIGINT.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
