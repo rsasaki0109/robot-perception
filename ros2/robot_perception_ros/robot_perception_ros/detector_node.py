@@ -7,6 +7,9 @@ Subscribes:  image (sensor_msgs/Image), or with `compressed`
 Publishes:   detections (vision_msgs/Detection2DArray), for every image that was
              looked at, also if nobody is in it. Several cameras:
              <name>/detections
+             colors (sensor_msgs/Image, mono8), with the parameter `colors`: not a
+             picture, but one row of numbers for each of the detections with the
+             same stamp, by which the tracker node tells people apart who cross
 
 If images come faster than the CPU can look at them, it always takes the newest
 one and leaves out the others.
@@ -22,7 +25,7 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
-from robot_perception_ros import images, yolox
+from robot_perception_ros import colors, images, yolox
 
 TIMED = 20  # images
 
@@ -42,6 +45,12 @@ def message_of(header, found):
     return message
 
 
+def colors_of(header, pixels, found):
+    """An `Image` with a row for each box."""
+    rows = colors.describe(pixels, [box for _, box, _ in found])
+    return Image(header=header, height=len(rows), width=colors.LENGTH, step=colors.LENGTH, encoding="mono8", data=rows.tobytes())
+
+
 class DetectorNode(Node):
     def __init__(self, detector=None, **options):
         """detector: instead of the network of the parameter `model`."""
@@ -49,7 +58,7 @@ class DetectorNode(Node):
         p = self.declare_parameter
         model, min_score = p("model", "").value, p("min_score", 0.3).value
         threads, classes = p("threads", 2).value, p("classes", ["person"]).value
-        compressed = p("compressed", False).value
+        compressed, with_colors = p("compressed", False).value, p("colors", True).value
         names = [name for name in p("cameras", [""]).value if name] or [""]
         unknown = set(classes) - set(yolox.CLASSES.values())
         if unknown:
@@ -66,8 +75,9 @@ class DetectorNode(Node):
         for name in names:
             prefix = name + "/" if name else ""
             publisher = self.create_publisher(Detection2DArray, prefix + "detections", 10)
+            colors_publisher = self.create_publisher(Image, prefix + "colors", 10) if with_colors else None
             topic = prefix + ("image/compressed" if compressed else "image")
-            self.inputs[topic] = (lambda message, publisher=publisher: self.look(message, publisher)), None, None
+            self.inputs[topic] = (lambda message, publishers=(publisher, colors_publisher): self.look(message, *publishers)), None, None
         self.connect()
         self.create_timer(0.5, self.connect)
 
@@ -88,7 +98,7 @@ class DetectorNode(Node):
             newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=wanted)
             self.inputs[topic] = callback, self.create_subscription(self.type, topic, callback, newest), wanted
 
-    def look(self, message, publisher):
+    def look(self, message, publisher, colors_publisher=None):
         started = time.monotonic()
         try:
             pixels = self.read(message)
@@ -99,7 +109,11 @@ class DetectorNode(Node):
             self.problem = str(error)
             return
         self.problem = None
-        publisher.publish(message_of(message.header, self.detector(pixels)))
+        found = self.detector(pixels)
+        if found and colors_publisher is not None and colors_publisher.get_subscription_count():
+            # First, so that they are there when the detections are.
+            colors_publisher.publish(colors_of(message.header, pixels, found))
+        publisher.publish(message_of(message.header, found))
         if self.times is not None:
             self.times.append(time.monotonic() - started)
             if len(self.times) == TIMED:

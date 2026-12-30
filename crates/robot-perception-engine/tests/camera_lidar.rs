@@ -64,6 +64,7 @@ fn camera_detection(bbox: [f64; 4], class: Option<u32>, score: f64, id: u64) -> 
         bbox: BBox2D::from_corners(bbox[0], bbox[1], bbox[2], bbox[3]),
         class_label: class.map(ClassLabel::new),
         score,
+        appearance: None,
     }
 }
 

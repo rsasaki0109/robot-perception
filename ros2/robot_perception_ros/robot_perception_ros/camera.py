@@ -52,9 +52,24 @@ class Source:
         self.needs = deque()  # (when, how long the others would have had to wait), of every image
         self.need = 0.0
         self.recent = deque(maxlen=32)  # (stamp, when it arrived)
+        self.colors = deque(maxlen=16)  # (stamp, rows)
 
     def label(self, text):
         return f"{self.name}: {text}" if self.name else text
+
+    def colors_arrive(self, image):
+        """Keeps a `colors` message of the detector node until its boxes are used."""
+        width, data = image.width, bytes(image.data)
+        if width > 0 and image.step == width and len(data) == width * image.height:
+            rows = [data[k:k + width] for k in range(0, len(data), width)]
+            self.colors.append((image.header.stamp.sec * 1_000_000_000 + image.header.stamp.nanosec, rows))
+
+    def colors_of(self, stamp_ns, count):
+        """The rows for the `count` boxes with this stamp; None for each if they did not come."""
+        for stamp, rows in self.colors:
+            if stamp == stamp_ns and len(rows) == count:
+                return rows
+        return [None] * count
 
     def arrive(self, stamp_ns, now, others, wait):
         """Takes note of an image that came `now` (monotonic seconds), and how long a newer one of
@@ -169,7 +184,7 @@ def pose_values(rotation, translation):
 
 
 def batch_record(boxes, source, event_time_ns, arrival_time_ns, base_pose):
-    """One `camera_batch` input line of a `Source`. `boxes` holds (box, class id, score);
+    """One `camera_batch` input line of a `Source`. `boxes` holds (box, class id, score, colors or None);
     `base_pose` is the robot's (rotation, translation) in the tracking frame."""
     return json.dumps({
         "type": "camera_batch",
@@ -179,8 +194,9 @@ def batch_record(boxes, source, event_time_ns, arrival_time_ns, base_pose):
         "event_time_ns": event_time_ns,
         "arrival_time_ns": arrival_time_ns,
         "frame_id": CAMERA_FRAME,
-        "detections": [{"detection_id": k, "bbox": box, "class": label, "score": score}
-                       for k, (box, label, score) in enumerate(boxes)],
+        "detections": [{"detection_id": k, "bbox": box, "class": label, "score": score,
+                        **({"appearance": list(colors)} if colors and any(colors) else {})}
+                       for k, (box, label, score, colors) in enumerate(boxes)],
         "reference_pose": pose_values(*base_pose),
         "camera": source.camera.record,
     })

@@ -126,7 +126,7 @@ CODa: a Clearpath Husky among people on a campus, its camera 0.5 to 0.8 m above 
 - **People are missed where they overlap in the image.** At 5 to 10 m it found about 95 % of those who stand alone and 82 % of those who overlap with
   somebody. Nine in ten overlapped here.
 - `yolox_tiny` is similar up to 5 m; at 5 to 10 m its median is 0.44 m and it found 76 %, at 15 to 25 m only 19 %.
-- **Ids change more often:** 169 times within 15 m, with either network, against 74 with boxes made from the labels of the same windows.
+- **Ids change more often** than with boxes made from the labels: [see below](#people-who-cross).
 - The images seem to be taken after the labels' time: people's boxes were 23, 83 and 58 ms late in the three windows. The table moves labels and poses by 60 ms
   (`--image-late-ms 60`), a value found on these same windows. It changes little but the error across near the robot (0.08 m without it).
 
@@ -147,6 +147,29 @@ labels instead of 97 %, and at 10 to 15 m only 24 to 43 % of the people are foun
 ground, which was taken from the labels; [the engine notices](#is-the-camera-where-you-think) when yours is not.
 
 [`scripts/camera/measure_coda.py`](../scripts/camera/measure_coda.py) has the commands, also for boxes from a detector.
+
+### People who cross
+
+How often somebody's id changed within 15 m, in the three crowded windows of CODa (30 s together) and the same 45 s of KITTI as above. Only images in which it is
+clear whose box it is count; about half of the changes that a simple count shows are people who hide each other so much that the label does not tell it either:
+
+| | CODa, `yolox_s` | CODa, `yolox_tiny` | KITTI, `yolox_s` | KITTI, `yolox_tiny` |
+| --- | --- | --- | --- | --- |
+| before | 124 | 158 | 43 | 77 |
+| `--coasting-penalty 2` | 122 | 124 | 35 | 64 |
+| **and the colors of what they wear** (`--appearance-weight 40`) | **102** | **102** | **28** | **60** |
+
+With boxes from CODa's labels it is 45 before and 41 with the penalty.
+
+- **Most changes were thefts.** A track that had lost its person took the box of a neighbour who had a track already, because the less certain a track is, the more
+  boxes fit it. The penalty makes such tracks more expensive.
+- **The colors** are a histogram of the chest and one of the legs, 200 numbers for each box, about 0.5 ms each. They help less where people wear the same, as in
+  a warehouse, or in poor light. That was not measured, nor anything indoors.
+- Both only decide who gets a box. No box that is near enough to a track is refused for its colors: that saved a few changes more, but up to 5 % of the people at 10 to 15 m were then not found.
+  As it is now, the positions and the people found stay the same within about 1 %, and up to 3 % at 15 to 25 m.
+- They were chosen on CODa, with an eye on KITTI, so KITTI is not an untouched test. In a dense crowd ids still change: do not build on an id for longer than somebody is in plain view.
+
+[`scripts/camera/id_switches.py`](../scripts/camera/id_switches.py) counts them. The other tables on this page are from before these two.
 
 ## Is the camera where you think?
 
@@ -293,12 +316,14 @@ Without ROS, write [`camera_batch`](stream.md) records with the boxes to
 
 ```sh
 robot-perception stream --mode camera_only --setup setup.json --ground-z 0 \
-  --initial-velocity-variance 1 --accel-spectral-density 0.5 --min-birth-distance-m 0.8
+  --initial-velocity-variance 1 --accel-spectral-density 0.5 --min-birth-distance-m 0.8 \
+  --coasting-penalty 2 --appearance-weight 40
 ```
 
 The setup file has the intrinsics, `camera_to_reference`, and the poses; or each record brings the robot's pose as
 `reference_pose` (row-major 4x4, reference to tracking frame). The reference and the tracking frame need z up. Classes are numbers; people are 2.
-With several cameras, each has its own `sensor_id`, and every record its `camera`:
+A detection can have an `appearance`, any list of numbers that is similar for the same person ([compared by their angle](#people-who-cross)); the ROS 2 detector
+uses [`colors.py`](../ros2/robot_perception_ros/robot_perception_ros/colors.py). With several cameras, each has its own `sensor_id`, and every record its `camera`:
 `{"camera_to_reference": [16 numbers], "intrinsics": {...}}`, as in the setup, which is then not used. Records must come in the order of their time,
 or `--reorder-window-ns` says how long to wait for older ones:
 

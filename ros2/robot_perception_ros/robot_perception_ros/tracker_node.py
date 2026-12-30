@@ -11,7 +11,9 @@ Subscribes:  detections (vision_msgs/Detection3DArray)
              or, with mode camera_only, detections (vision_msgs/Detection2DArray)
              and camera_info (sensor_msgs/CameraInfo): people are placed where
              their boxes say they stand on the ground. Several `cameras`:
-             <name>/detections and <name>/camera_info for each
+             <name>/detections and <name>/camera_info for each. If the detector
+             node sends `colors` for the boxes, people who cross are told apart
+             by them, too
 Publishes:   tracks (derived_object_msgs/ObjectWithCovarianceArray)
              tracks/markers (visualization_msgs/MarkerArray)
              tracks/smoothed (with smooth_lag > 0: the same tracks re-estimated
@@ -51,7 +53,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.subscription import Subscription
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo
+from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection2DArray, Detection3DArray
 from visualization_msgs.msg import MarkerArray
@@ -85,7 +87,7 @@ class TrackerNode(Node):
                     "--recent-track-window-ns", "0",
                     "--min-birth-distance-m", "0.8"]
         if self.camera_only:
-            defaults = defaults[:4] + defaults[8:]
+            defaults = defaults[:4] + defaults[8:] + ["--coasting-penalty", "2", "--appearance-weight", "40"]
         engine_args = list(p("engine_args", defaults).value)
         # Mode camera_only: the robot's frame, z up; how high the ground is in
         # it; whether the detector sees the rectified image.
@@ -267,6 +269,8 @@ class TrackerNode(Node):
             self.on_message(msg, info, source)
 
         prefix = source.name + "/" if source.name else ""
+        if self.camera_only:  # before the detections: the executor takes them in this order
+            source.colors_subscription = self.create_subscription(Image, prefix + "colors", source.colors_arrive, 10)
         source.subscription = self.create_subscription(
             self.array_type, prefix + "detections",
             with_info if hasattr(Subscription, "CallbackType") else lambda msg: with_info(msg, {}),
@@ -402,7 +406,8 @@ class TrackerNode(Node):
 
     def on_detections(self, msg, received, source, rotation, translation):
         accepted, landmarks = [], []
-        for name, score, covariance, position, orientation, size in msg.items:
+        colors = source.colors_of(msg.stamp_ns, len(msg.items)) if self.camera_only else [None] * len(msg.items)
+        for (name, score, covariance, position, orientation, size), color in zip(msg.items, colors):
             if name is not None and name in self.landmark_classes:
                 if score >= self.min_score and convert.is_finite(position):
                     landmarks.append(convert.transform_point(rotation, translation, position))
@@ -419,7 +424,7 @@ class TrackerNode(Node):
                 continue
             if self.camera_only:
                 if convert.is_finite((*position, *size), (), score) and min(size) > 0.0:
-                    accepted.append((source.camera.box(position, size), label, score))
+                    accepted.append((source.camera.box(position, size), label, score, color))
                 else:
                     self.invalid += 1
                 continue

@@ -63,6 +63,7 @@ fn image(k: i64) -> CameraBatch {
             bbox: BBox2D::from_corners(feet.x - 25.0, head.y, feet.x + 25.0, feet.y),
             class_label: Some(ClassLabel::new(2)),
             score: 0.9,
+            appearance: None,
         }
     });
     CameraBatch {
@@ -224,6 +225,7 @@ fn who_leaves_the_view_is_remembered_and_not_missed() {
                         bbox: BBox2D::from_corners(feet.x - 25.0, head.y, feet.x + 25.0, feet.y),
                         class_label: Some(ClassLabel::new(2)),
                         score: 0.9,
+                        appearance: None,
                     });
                 }
             }
@@ -313,6 +315,7 @@ fn crowd(errors: &[(f64, f64)]) -> Vec<FrameHealth> {
                     ),
                     class_label: Some(ClassLabel::new(2)),
                     score: 0.9,
+                    appearance: None,
                 });
             }
             let batch = CameraBatch {
@@ -388,6 +391,7 @@ fn look(sensor: usize, k: i64, pose: &RigidTransform3D, people: &[Vector3<f64>])
                 ),
                 class_label: Some(ClassLabel::new(2)),
                 score: 0.9,
+                appearance: None,
             });
         }
     }

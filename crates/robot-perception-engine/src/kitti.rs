@@ -487,6 +487,7 @@ pub fn to_camera_detection(object: &KittiObject2d, detection_id: u64) -> CameraD
         ),
         class_label: object.class_id.map(ClassLabel::new),
         score: object.score,
+        appearance: None,
     }
 }
 
@@ -638,6 +639,7 @@ pub fn prepare_sequence(
                         bbox: object.bbox.to_vec(),
                         class: object.class_id,
                         score: object.score,
+                        appearance: None,
                     })
                     .collect(),
             });

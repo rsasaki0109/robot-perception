@@ -335,7 +335,7 @@ pub(crate) fn lift_batch(
             class_label,
             score: d.score,
             shape: None,
-            appearance: None,
+            appearance: d.appearance.clone(),
             velocity: None,
         });
     }
