@@ -121,11 +121,13 @@ def test_time_stamps_of_two_cameras_are_compared_if_the_robot_turned():
     what = "camera_time_offset left / right"
     assert what not in states(seen)
     for fault, state in (("", OK), (check.FAULT, CHECK)):
-        # position_std_too_small follows from it.
-        seen.diagnostics = [("camera_time_offset, position_std_too_small" if fault else "ok", {what: "52 ms" + fault})] * 10
+        # The others follow from it.
+        seen.diagnostics = [("camera_time_offset, heading_error, position_std_too_small" if fault else "ok", {what: "52 ms" + fault})] * 10
         found = states(seen)
         assert found[what] == state
         assert check.TRACKER_SAYS not in found
+    seen.diagnostics = [("heading_error", {})] * 10
+    assert states(seen)[check.TRACKER_SAYS] == CHECK
 
 
 def test_it_listens_until_two_cameras_are_compared():
