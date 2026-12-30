@@ -273,6 +273,25 @@ camera as the setup has it; the ROS 2 node says in its log and in `/diagnostics`
 
 People who are only far away raise nothing.
 
+### Time stamps of two cameras
+
+An image that is stamped too late is put to where the robot looks a moment later. While the robot stands nothing shows, but at 1 rad/s, 0.05 s put somebody 5 m away 0.25 m to the side.
+From how the angle between two cameras changes with the turn rate, `health.camera_time_offset` tells by how much their time stamps are apart for the same moment. The fault
+`camera_time_offset` is raised beyond 0.03 s (`--health-max-camera-time-offset-s`) and two standard deviations. In the same simulation, 20 s and 12 runs for each case:
+
+| The robot weaves with up to 0.5 or 1 rad/s | Runs with the fault |
+| --- | --- |
+| right time stamps, also with a camera turned by 0.05 or 0.2 rad, poses 0.1 s late, or 12 people | in none of 96 |
+| 0.05 to 0.15 s apart | in all 168, half of them within 4 to 9 s |
+| 0.03 s apart, which is the limit | in 5 of 24 |
+
+- At the end the offset was right within 0.007 s in 90 % of the runs, and 0.026 s off at worst; in the first seconds up to 0.05 s.
+- **The robot has to turn at different rates**, best to the left and to the right, and 8 people must be in both images. A robot that stands, drives straight or only spins at one rate tells nothing.
+- It cannot tell which of the two is wrong, and not whether both are off by the same.
+- With a wrong height or pitch it was never raised with right time stamps (0 of 64 runs), but it found an offset of 0.05 s less often: in none of 8 runs with 0.5 m too high.
+  Correct the height and the pitch first.
+- There are no real images of two cameras to test this with.
+
 ### Its height
 
 A wrong pitch is the same angle for everybody, a wrong height a larger one for those who are near. So people at different distances tell the two apart, whatever

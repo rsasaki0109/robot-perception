@@ -498,6 +498,13 @@ def with_camera_names(health, names):
                 f"{abs(yaw['error_rad']):.3f} rad: the first looks further {'right' if yaw['error_rad'] > 0 else 'left'} "
                 f"or the second further {'left' if yaw['error_rad'] > 0 else 'right'} than TF says "
                 f"(+- {yaw['std_rad']:.3f}, {yaw['people']} people){fault('camera_yaw')}")
+    for offset in health.get("camera_time_offset") or []:
+        if offset["sensor_id"] < offset["other_sensor_id"]:
+            first, second = name(offset["sensor_id"]), name(offset["other_sensor_id"])
+            angles[f"camera_time_offset {first} / {second}"] = (
+                f"for the same moment the time stamps of {first} are {1e3 * abs(offset['offset_s']):.0f} ms "
+                f"{'later' if offset['offset_s'] > 0 else 'earlier'} than those of {second} "
+                f"(+- {1e3 * offset['std_s']:.0f}, {offset['people']} people){fault('camera_time_offset')}")
     unplaced = health.get("unplaced_people")
     if unplaced:
         angles[f"camera_no_position {name(unplaced['sensor_id'])}"] = (

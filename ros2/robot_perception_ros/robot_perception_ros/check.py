@@ -190,7 +190,9 @@ def of_tracks(seen):
             yield CHECK, "tracks", "nobody, though there are boxes: were they farther than 25 m away, or never seen twice?"
         else:
             yield OK, "tracks", text
-    follows = any(text.startswith("camera_") for text in said)  # the positions are wrong, too
+    # What follows from wrong positions, and from time stamps that are off while the robot turns.
+    follows = (("position_std",) if any(text.startswith("camera_") for text in said) else ()) + (
+        ("heading_error",) if "camera_time_offset" in said else ())
     for left, right in combinations([b.name for b in seen.boxes], 2):
         # The tracker has them in its own order.
         found = values_of(seen, "camera_yaw", f"{left} / {right}") or values_of(seen, "camera_yaw", f"{right} / {left}")
@@ -201,11 +203,15 @@ def of_tracks(seen):
             yield CHECK if found[1] else OK, what, found[0]
         else:
             yield NOTE, what, "not compared: that needs 8 people whom both see at once, so images that overlap by a whole person"
-    known = re.compile(r"camera_(height|pitch|yaw|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
+        # Known only if the robot has turned: nothing is missing without it.
+        found = values_of(seen, "camera_time_offset", f"{left} / {right}") or values_of(seen, "camera_time_offset", f"{right} / {left}")
+        if found:
+            yield CHECK if found[1] else OK, f"camera_time_offset {left} / {right}", found[0]
+    known = re.compile(r"camera_(height|pitch|yaw|time_offset|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
                        r"(.*: )?(no camera_info$|no transform |no detections for )")
     for text, count in said.items():
         if count >= max(2, OFTEN * len(seen.diagnostics)) and not known.match(text) and not (
-                follows and text.startswith("position_std")):
+                text.startswith(follows)):
             yield CHECK, TRACKER_SAYS, f"{text}, in {count} of {len(seen.diagnostics)} s: see docs/operations.md"
 
 

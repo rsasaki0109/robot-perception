@@ -31,6 +31,7 @@ to trust them, and hands them to Nav2.
   up to 0.35 rad between two cameras whose images overlap, and not mistaken for a time stamp that is off while the robot turns.
 - ROS 2: `check_camera` goes through the setup of a camera, from `camera_info` to its height, and says what to correct;
   with several cameras for each by its name.
+- `camera_time_offset`: the time stamps of two cameras do not belong together, found from people whom both see while the robot turns.
 - `camera_height`: a camera that is higher or lower than the setup says, told apart from a wrong pitch.
 - `camera_no_position`: people nearby are detected but get no position, because the camera is at a wrong height in the setup or its
   frame is not the optical one. The ROS 2 node says what to check. Such a frame no longer gives wrong positions.

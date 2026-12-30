@@ -1,5 +1,6 @@
 """The verdicts of `check_camera`, and the command next to a real tracker (see test_node_e2e.py for what that needs)."""
 
+import dataclasses
 import math
 import os
 import random
@@ -16,6 +17,7 @@ else:
     rclpy = pytest.importorskip("rclpy")
 
 from geometry_msgs.msg import TransformStamped  # noqa: E402
+from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
@@ -112,6 +114,22 @@ def test_without_a_tracker_it_says_so(monkeypatch, capsys):
         rclpy.shutdown()
 
 
+def test_time_stamps_of_two_cameras_are_compared_if_the_robot_turned():
+    seen = good()
+    seen.cameras = [dataclasses.replace(seen.cameras[0], name=name) for name in ("left", "right")]
+    seen.boxes = [dataclasses.replace(seen.boxes[0], name=name) for name in ("left", "right")]
+    what = "camera_time_offset left / right"
+    assert what not in states(seen)
+    for fault, state in (("", OK), (check.FAULT, CHECK)):
+        # The others follow from it.
+        seen.diagnostics = [("camera_time_offset, heading_error, position_std_too_small" if fault else "ok", {what: "52 ms" + fault})] * 10
+        found = states(seen)
+        assert found[what] == state
+        assert check.TRACKER_SAYS not in found
+    seen.diagnostics = [("heading_error", {})] * 10
+    assert states(seen)[check.TRACKER_SAYS] == CHECK
+
+
 def test_it_listens_until_two_cameras_are_compared():
     ok, note, unsure = (OK, "a", ""), (check.NOTE, "camera_yaw", ""), (UNSURE, "b", "")
     wrong, says = (CHECK, "c", ""), (CHECK, check.TRACKER_SAYS, "position_std_too_small")
@@ -125,10 +143,11 @@ class Crowd(Node):
     """People who walk across, 3 to 11 m ahead, seen by cameras at HEIGHT, each turned to the left by its yaw. What TF
     says of a camera, and what it publishes, can be wrong."""
 
-    def __init__(self, cameras):
-        """cameras: {name: {"yaw", "height" and "turned" in TF, "tf", "info", "stops_after"}}"""
+    def __init__(self, cameras, turns=False):
+        """cameras: {name: {"yaw", "height" and "turned" in TF, "tf", "info", "stops_after", "early": its time stamps (s)}}.
+        turns: the robot does, to the left and to the right."""
         super().__init__("crowd")
-        self.cameras, self.begin = cameras, time.monotonic()
+        self.cameras, self.begin, self.turns = cameras, time.monotonic(), turns
         self.tf, self.static = TransformBroadcaster(self), StaticTransformBroadcaster(self)
         self.pubs, places = {}, []
         for name, camera in cameras.items():
@@ -149,20 +168,22 @@ class Crowd(Node):
         self.create_timer(0.1, self.step)
 
     def step(self):
-        now, passed = self.get_clock().now().to_msg(), time.monotonic() - self.begin
+        clock, passed = self.get_clock().now(), time.monotonic() - self.begin
+        now, heading = clock.to_msg(), 0.6 * math.sin(1.5 * passed) if self.turns else 0.0
         pose = TransformStamped()
         pose.header.stamp, pose.header.frame_id, pose.child_frame_id = now, "odom", "base_link"
-        pose.transform.rotation.w = 1.0
+        pose.transform.rotation.z, pose.transform.rotation.w = math.sin(heading / 2), math.cos(heading / 2)
         self.tf.sendTransform(pose)
         for name, camera in self.cameras.items():
             if passed > camera.get("stops_after", math.inf):
                 continue
             info = camera_info()
-            info.header.stamp, info.header.frame_id = now, name + "_optical" if name else "optical"
+            info.header.stamp = (clock - Duration(seconds=camera.get("early", 0.0))).to_msg()
+            info.header.frame_id = name + "_optical" if name else "optical"
             if camera.get("info", True):
                 self.pubs[name][0].publish(info)
             message = Detection2DArray(header=info.header)
-            message.detections = [box for k in range(24) if (box := self.box(k, passed, camera.get("yaw", 0.0)))]
+            message.detections = [box for k in range(24) if (box := self.box(k, passed, camera.get("yaw", 0.0) + heading))]
             self.pubs[name][1].publish(message)
 
     @staticmethod
@@ -185,7 +206,7 @@ class Crowd(Node):
         return box
 
 
-def judged(cameras, seconds, monkeypatch, capsys, parameters=(), remaps=()):
+def judged(cameras, seconds, monkeypatch, capsys, parameters=(), remaps=(), turns=False):
     """(exit code, text) of the command next to a tracker with these cameras."""
     if not Path(CLI).exists():
         assert not REQUIRED, f"robot-perception not built at {CLI}"
@@ -199,7 +220,7 @@ def judged(cameras, seconds, monkeypatch, capsys, parameters=(), remaps=()):
             Parameter("engine_executable", value=CLI), Parameter("mode", value="camera_only"), *parameters],
             cli_args=["--ros-args", "-r", "__node:=people", *(x for remap in remaps for x in ("-r", remap))])
         executors = [SingleThreadedExecutor(), SingleThreadedExecutor()]
-        crowd, node = Crowd(cameras), check_camera.CheckNode()
+        crowd, node = Crowd(cameras, turns), check_camera.CheckNode()
         for executor, spun in zip(executors, (tracker, crowd)):
             executor.add_node(spun)
             threading.Thread(target=executor.spin, daemon=True).start()
@@ -230,12 +251,14 @@ def test_the_command_finds_the_tracker_and_judges(height_in_tf, code, expected, 
     ({"info": False}, ["right: /cam/right/info"]),
     ({"stops_after": 2.5}, ["right: /cam/right/boxes"]),
     ({"turned": 0.2}, ["camera_yaw left / right"]),
+    ({"early": 0.1}, ["camera_time_offset left / right"]),
 ])
 def test_of_two_cameras_the_wrong_one_is_named(wrong, expected, monkeypatch, capsys):
     both = {"left": {"yaw": 0.5}, "right": {"yaw": -0.5, **wrong}}
     remaps = [f"{name}/{ours}:=/cam/{name}/{theirs}" for name in ("left", "right")
               for ours, theirs in (("camera_info", "info"), ("detections", "boxes"))]
-    found, text = judged(both, 12.0, monkeypatch, capsys, [Parameter("cameras", value=["left", "right"])], remaps)
+    found, text = judged(both, 12.0, monkeypatch, capsys, [Parameter("cameras", value=["left", "right"])], remaps,
+                         turns="early" in wrong)
     named = [line for line in text.splitlines() if line.startswith("CHECK")]
     assert text.count("camera_yaw left / right") == 1, text
     assert len(named) == len(expected) and all(line.startswith(f"CHECK   {what}: ") for line, what in zip(named, expected)), text

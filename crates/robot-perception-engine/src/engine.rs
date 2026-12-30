@@ -1431,6 +1431,7 @@ impl CameraAssistedLidarEngine {
         let box_angles = std::mem::take(&mut self.box_angles);
         let near_people = self.near_people.take();
         let mut camera_height = None;
+        let mut camera_time_offset = Vec::new();
         let (camera_pitch, camera_yaw) = match self.camera {
             // One for each detection, unless invalid ones were left out.
             Some(sensor) if box_angles.len() == core_batch.observations.len() => {
@@ -1461,13 +1462,17 @@ impl CameraAssistedLidarEngine {
                         (lift.person_height, height_std),
                     )
                 });
-                self.camera_angles.update(
+                let angles = self.camera_angles.update(
                     sensor,
                     batch.event_time.as_nanos(),
                     &lidar_pose,
                     &people,
                     height_std,
-                )
+                );
+                camera_time_offset = self
+                    .camera_angles
+                    .time_offsets(sensor, batch.event_time.as_nanos());
+                angles
             }
             _ => (None, Vec::new()),
         };
@@ -1475,6 +1480,7 @@ impl CameraAssistedLidarEngine {
             camera_pitch,
             camera_yaw,
             camera_height,
+            camera_time_offset,
             near_people,
             associations,
             event_ns: batch.event_time.as_nanos(),
