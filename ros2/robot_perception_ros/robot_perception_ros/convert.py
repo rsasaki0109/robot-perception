@@ -468,23 +468,29 @@ class Backlog:
         return problems, values
 
 
+FAULT = " (fault)"  # at the end of a value that is one
+
+
 def with_camera_names(health, names):
     """The health of one camera's image with `camera_angles`, {key: text} for
     the diagnostics. names: {sensor id of the engine: name of the camera}."""
     def name(sensor):
         return names.get(sensor) or "camera"
 
+    def fault(code):
+        return FAULT if code in health.get("faults", []) else ""
+
     angles = {}
     pitch = health.get("camera_pitch")
     if pitch:
         angles[f"camera_pitch {name(pitch['sensor_id'])}"] = (
             f"{abs(pitch['error_rad']):.3f} rad further {'down' if pitch['error_rad'] > 0 else 'up'} than TF says "
-            f"(+- {pitch['std_rad']:.3f}, {pitch['people']} people), if its height is right")
+            f"(+- {pitch['std_rad']:.3f}, {pitch['people']} people), if its height is right{fault('camera_pitch')}")
     height = health.get("camera_height")
     if height:
         angles[f"camera_height {name(height['sensor_id'])}"] = (
             f"{height['height_m']:.2f} m above the ground (+- {height['std_m']:.2f}, {height['people']} people), "
-            f"TF and ground_z say {height['setup_m']:.2f} m")
+            f"TF and ground_z say {height['setup_m']:.2f} m{fault('camera_height')}")
     for yaw in health.get("camera_yaw") or []:
         # The same for both cameras: say it once.
         if yaw["sensor_id"] < yaw["other_sensor_id"]:

@@ -365,7 +365,7 @@ def test_the_height_of_a_camera_is_compared_with_tf():
     _, message, values = convert.diagnostic_status(*summary.take())
     assert message == "camera_height"
     assert dict(values)["camera_height left"] == (
-        "0.93 m above the ground (+- 0.05, 21 people), TF and ground_z say 0.60 m")
+        "0.93 m above the ground (+- 0.05, 21 people), TF and ground_z say 0.60 m (fault)")
 
 
 def test_people_without_a_position_say_what_to_check():

@@ -1,0 +1,198 @@
+"""What `check_camera` makes of what it saw: a verdict for every step from the camera to the tracks, and what to do.
+No ROS in here."""
+
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+from robot_perception_ros import camera
+from robot_perception_ros.convert import FAULT
+
+OK, UNSURE, CHECK = "OK", "UNSURE", "CHECK"
+
+MIN_RATE = 3.0  # images per second; with 3.3 the positions stayed as good (docs/camera-only.md)
+MAX_AGE_S = 0.5  # the Nav2 layer stops the robot when the tracks are older
+MAX_AHEAD_S = 0.05
+MIN_BOXES = 20
+OFTEN = 0.2  # a fault in fewer of the seconds comes and goes
+MIN_UPRIGHT = 0.3  # as in the engine (lift.rs)
+PEOPLE_HINT = ("needs at least 8 people seen from head to feet, near and far. The same ones may come and go: whoever was "
+               "out of the image for more than 3 s counts again. The tracker remembers them until the next check")
+
+
+@dataclass
+class Camera:
+    """One `camera_info` topic of the tracker."""
+    topic: str
+    info: object = None  # the last message
+    publishers: int = 0
+    transform: tuple = None  # (rotation as rows, translation) from the optical frame to the base frame
+    transform_error: str = ""
+
+
+@dataclass
+class Boxes:
+    """One topic with the boxes of a detector."""
+    topic: str
+    publishers: int = 0
+    ages: list = field(default_factory=list)  # s, from the stamp to the arrival here, of each message
+    boxes: int = 0
+    images: tuple = ()  # topics of the images that the detector node takes: (name, publishers, best effort)
+
+
+@dataclass
+class Seen:
+    seconds: float
+    base_frame: str = "base_link"
+    tracking_frame: str = "odom"
+    ground_z: float = 0.0
+    rectified: bool = True
+    cameras: list = field(default_factory=list)
+    boxes: list = field(default_factory=list)
+    track_ages: list = field(default_factory=list)  # s, of each message with tracks
+    most_tracks: int = 0
+    diagnostics: list = field(default_factory=list)  # (message, {key: value}) of the tracker, once per second
+
+
+def median(values):
+    return sorted(values)[len(values) // 2]
+
+
+def pieces(message):
+    """The faults and problems in the message of a DiagnosticStatus."""
+    found = []
+    for text in message.split(", "):
+        if found and text.startswith("'"):  # a list of names
+            found[-1] += ", " + text
+        elif text != "ok":
+            found.append(text)
+    return found
+
+
+def of_camera(seen, c):
+    """The calibration and the place of a camera."""
+    if c.info is None:
+        yield CHECK, c.topic, ("nothing arrives, though somebody publishes it: a reliable subscriber of a best effort topic, or a "
+                               "camera that stands still?" if c.publishers else "nobody publishes it: is the camera running, and the "
+                               "launch argument `camera_info` right?")
+        return
+    try:
+        camera.Camera(c.info, seen.rectified)
+    except ValueError as error:
+        yield CHECK, c.topic, str(error)
+    else:
+        yield OK, c.topic, f"{c.info.width}x{c.info.height}, frame {c.info.header.frame_id}"
+    item = f"place of {c.info.header.frame_id or 'the camera'}"
+    if c.transform is None:
+        yield CHECK, item, f"no transform to {seen.base_frame}: {c.transform_error or 'publish it, for example from the URDF'}"
+        return
+    rotation, translation = c.transform
+    height = translation[2] - seen.ground_z
+    text = f"{height:.2f} m above the ground by TF and ground_z ({seen.ground_z:g})"
+    if -rotation[2][1] < MIN_UPRIGHT:
+        yield CHECK, item, (f"by TF, down in the image is not down in {seen.base_frame}. Is {c.info.header.frame_id} the optical frame "
+                            "(z ahead, x right, y down), and the camera upright?")
+    elif height <= 0.05:
+        yield CHECK, item, text + f": correct TF, or set ground_z to the height of the ground in {seen.base_frame}"
+    else:
+        yield OK, item, text + ". Compare it with a ruler"
+
+
+def of_boxes(seen, b):
+    """The rate, the delay and the people of a detector."""
+    if not b.ages:
+        text = "no boxes arrive"
+        silent = [name for name, publishers, _ in b.images if not publishers]
+        if not b.publishers:
+            text = "nobody publishes it: is the detector running?"
+        elif silent:
+            text += f": nobody publishes {' or '.join(silent)}. Is the launch argument `image` right?"
+        elif b.images:
+            text += ", though there are images: see the log of the detector"
+        yield CHECK, b.topic, text
+        return
+    rate = len(b.ages) / seen.seconds
+    text = f"{rate:.1f} images a second"
+    if rate < MIN_RATE:
+        lossy = any(best_effort for _, _, best_effort in b.images)
+        text += (f", fewer than {MIN_RATE:.0f}: does the camera send more? Then the detector is too slow (a smaller network, more threads)"
+                 + (", or images are lost: they are published as best effort" if lossy else ""))
+    yield CHECK if rate < MIN_RATE else OK, b.topic, text
+    age = median(b.ages)
+    text = f"{1e3 * age:.0f} ms after the time stamp of their image"
+    if age > MAX_AGE_S:
+        yield CHECK, "delay of the boxes", text + (
+            ": too old for Nav2. Does the camera stamp the images when it takes them, with the clock of this computer? Is the detector too slow?")
+    elif age < -MAX_AHEAD_S:
+        yield CHECK, "delay of the boxes", text + ": the stamps are ahead of this computer's clock. Synchronise the clocks"
+    else:
+        yield OK, "delay of the boxes", text
+
+
+def of_tracks(seen):
+    """The robot's pose, the people and what the engine says of the camera."""
+    said = Counter(piece for message, _ in seen.diagnostics for piece in set(pieces(message)))
+    poses = [text for text in said if text.startswith("no transform to ")]
+    boxes = sum(b.boxes for b in seen.boxes)
+    if poses:
+        yield CHECK, "pose of the robot", (f"no transform from {seen.base_frame} to {seen.tracking_frame} at the time of the images: is the "
+                                           "odometry running, and its clock the same as the camera's?")
+    elif seen.track_ages:
+        yield OK, "pose of the robot", f"{seen.base_frame} in {seen.tracking_frame} is known for the images"
+    values = {}
+    for _, latest in seen.diagnostics:
+        values.update(latest)
+    lost = {key: text for key, text in values.items() if key.startswith("camera_no_position")}
+    if lost:
+        for key, text in lost.items():
+            yield CHECK, key, text
+    elif not boxes:
+        yield UNSURE, "people", "nobody was seen: let somebody walk in front of the camera"
+    elif seen.most_tracks:
+        yield OK, "people", f"{boxes} boxes, up to {seen.most_tracks} people at once in the tracks"
+    elif boxes < MIN_BOXES:
+        yield UNSURE, "people", f"only {boxes} boxes"
+    elif seen.track_ages:
+        yield CHECK, "people", f"{boxes} boxes, but nobody in the tracks: were they farther than 25 m away, or never seen twice?"
+    if seen.track_ages:
+        age = median(seen.track_ages)
+        yield (CHECK if age > MAX_AGE_S else OK), "age of the tracks", f"{1e3 * age:.0f} ms" + (
+            ": the Nav2 layer takes them for lost beyond 500 ms" if age > MAX_AGE_S else "")
+    for what in ("camera_height", "camera_pitch"):
+        found = {key: text for key, text in values.items() if key.startswith(what)}
+        for key, text in found.items():
+            wrong = text.endswith(FAULT)
+            yield (CHECK if wrong else OK), key, text.removesuffix(FAULT)
+        if not found:
+            yield UNSURE, what, PEOPLE_HINT
+    known = re.compile(r"camera_height$|camera_pitch$|camera_no_position$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
+                       r"(.*: )?(no camera_info$|no transform |no detections for )")
+    for text, count in said.items():
+        if count >= max(2, OFTEN * len(seen.diagnostics)) and not known.match(text):
+            yield CHECK, "the tracker says", f"{text}, in {count} of {len(seen.diagnostics)} s: see docs/operations.md"
+
+
+def verdicts(seen):
+    """[(OK, UNSURE or CHECK, what, text)]"""
+    found = []
+    for c in seen.cameras:
+        found.extend(of_camera(seen, c))
+    for b in seen.boxes:
+        found.extend(of_boxes(seen, b))
+    if not seen.diagnostics:
+        found.append((CHECK, "/diagnostics", "nothing from the tracker: see its log"))
+    found.extend(of_tracks(seen))
+    return found
+
+
+def report(found):
+    """The text and the exit code: 0 all is well, 1 something to correct, 2 something not known yet."""
+    lines = [f"{state:<6}  {what}: {text}" for state, what, text in found]
+    states = Counter(state for state, _, _ in found)
+    if states[CHECK]:
+        end, code = f"{states[CHECK]} to check. Correct the first one first: those below may follow from it.", 1
+    elif states[UNSURE]:
+        end, code = "Nothing wrong was found, but not everything could be judged.", 2
+    else:
+        end, code = "All is well.", 0
+    return "\n".join([*lines, "", end]), code

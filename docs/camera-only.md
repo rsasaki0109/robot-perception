@@ -269,6 +269,7 @@ The same runs with a height that is wrong on purpose:
 - Most faults came within 3 s, some after 5 to 14 s. People have to be at different distances and seen whole.
 - `camera_pitch` takes the height as right. If both faults show, correct the height first, then see whether `camera_pitch` stays.
 - In the table above, the 24 cases with 0.1 to 1.5 m now raise `camera_height` in 21; the other 3 are 0.16 m off.
+- `ros2 run robot_perception_ros check_camera` [checks this and the rest of the setup](../ros2/robot_perception_ros#check-a-camera-after-mounting-it) at once.
 - It is relative to `person_height`: where people are 5 % smaller, for example, it says 5 % too much. The method and its limits were chosen on these same recordings.
 
 ## Driving with Nav2
