@@ -133,7 +133,8 @@ each group.
 - Camera intrinsics and sensor-to-sensor extrinsics.
 - Coordinate normalization with externally supplied ego poses (interpolated,
   never extrapolated).
-- People from the 2D boxes of a camera alone, placed by the ground and their height (`docs/camera-only.md`).
+- People from the 2D boxes of one or several cameras alone, placed by the ground and their height, with a detector for the CPU in the
+  ROS 2 package (`docs/camera-only.md`).
 - Bounded, event-time-preserving asynchronous reordering with late / duplicate
   / overflow handling and deterministic same-time order.
 - Camera class evidence as a soft association prior.
@@ -146,7 +147,7 @@ each group.
   only corrects them, from static landmarks.
 - Radar adapters and radar observation models.
 - Camera distortion models other than a rectified pinhole in the engine (the ROS 2 node removes it for a camera alone).
-- For a camera alone: slopes, several cameras, vehicles by their size, and a measurement on a small robot.
+- For a camera alone: slopes, vehicles by their size, and measurements indoors.
 - Non-linear (EKF/UKF) camera updates.
 - Python bindings.
 - 3D tracking in the browser demo (it tracks camera boxes only).
@@ -169,6 +170,6 @@ each group.
 ## Explicitly out of scope for now
 
 - Object detection inside the engine crates: they take detections as input.
-  Detectors live in `scripts/` for evaluation and demos (`docs/detector_training.md`).
+  Detectors live in `scripts/` for evaluation and demos (`docs/detector_training.md`), and a YOLOX node in the ROS 2 package.
 - Monocular depth estimation.
 - Large front-end application frameworks.

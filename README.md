@@ -21,7 +21,7 @@ It runs on the CPU, in Rust.
 > of its Nav2 layer, not by Nav2 itself. Some people sit in cafés, and those partly out of the image are placed only roughly.
 > The cover is not real: we removed the detections for 1.5 s. Of the 9 people followed before and still in view a second after it, 7 kept their identity.
 
-[Quick start](#quick-start) · [ROS 2 and Nav2](#on-a-ros-2-robot) · [What it does when things break](#when-things-break) · [How good is it?](#how-good-is-it) · [Browser demo](https://rsasaki0109.github.io/robot-perception/) · [Documentation](#documentation)
+[Quick start](#quick-start) · [ROS 2 and Nav2](#on-a-ros-2-robot) · [What it does when things break](#when-things-break) · [How good is it?](#how-good-is-it) · [What it cannot do](#what-it-cannot-do) · [Browser demo](https://rsasaki0109.github.io/robot-perception/) · [Documentation](#documentation)
 
 ## What you need
 
@@ -37,15 +37,16 @@ For a robot that moves, also its pose (odometry is enough).
 
 | The robot asks | It gets |
 | --- | --- |
-| **Who is there?** | People, and with a LiDAR bicycles and vehicles, each with an id that stays the same while they are around, and through [outages of the sensor](docs/operations.md#outages) |
+| **Who is there?** | People, and with a LiDAR bicycles and vehicles, each with an id that is kept through [outages of the sensor](docs/operations.md#outages), and from a camera also [by the colors of what they wear](docs/camera-only.md#people-who-cross) |
 | **Where are they going?** | Position and velocity in a fixed frame while the robot itself moves; [smoothed](docs/evaluation.md#fixed-lag-smoothing-coda) half a second later if you want it more exact |
 | **Where should I not drive?** | A [Nav2 costmap layer](ros2/robot_perception_nav2) with the people now and in the next 1.5 s |
+| **When should I make myself noticed?** | A [warning](ros2/robot_perception_ros#warn-people-who-walk-towards-the-robot) when somebody walks towards the robot and will soon be too close, for a horn, a light or a voice |
 | **How sure is that?** | [Covariance](docs/operations.md#uncertainty-output) for every object, which can be calibrated against your data, and the probability that two people were mixed up |
 | **Can I trust my sensors?** | [`health`](docs/operations.md#failure-detection) with every scan: a covered LiDAR or camera, a frozen detector, late or jumping poses, and what to do about it |
 
 ```mermaid
 flowchart LR
-  C["Camera: 2D boxes"] --> RP
+  I["Camera images"] --> P["Person detector<br/>(included)"] --> C["2D boxes"] --> RP
   L["and / or<br/>LiDAR: 3D detections"] --> RP
   T["Ego pose"] --> RP
   subgraph RP["Robot Perception"]
@@ -54,12 +55,12 @@ flowchart LR
     H["Watch sensors, poses<br/>and itself"]
   end
   RP --> N["Nav2 costmap"]
+  RP --> W["Warning: somebody comes"]
   RP --> O["Your program<br/>(ROS 2, JSON, Rust)"]
   RP --> G["Health and /diagnostics"]
 ```
 
-**What it is not:** it has no detector and no localization of its own. You bring the
-detections and the robot's pose. It is not a safety function either: keep a certified sensor for that.
+**What you bring:** the robot's pose, and for a LiDAR the detections. For a camera the detector is included.
 
 ## Quick start
 
@@ -97,7 +98,7 @@ cd ~/ros2_ws
 colcon build --packages-select robot_perception_ros robot_perception_nav2
 source install/setup.bash
 
-# with a camera; it finds the people itself, on the CPU
+# with a camera; it finds the people itself, on the CPU (raw images: add rectified:=false)
 pip install onnxruntime   # Ubuntu 24.04: with --break-system-packages, or in a virtual environment
 curl -LO https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
 ros2 launch robot_perception_ros camera.launch.py model:=$PWD/yolox_s.onnx \
@@ -107,6 +108,19 @@ ros2 launch robot_perception_ros camera.launch.py model:=$PWD/yolox_s.onnx \
 ros2 launch robot_perception_ros tracker.launch.py \
   detections:=/your/detector/output engine_executable:=$engine
 ```
+
+With a camera, `base_link` has to be on the ground. If it is higher, say how far below it the ground is (`ground_z: -0.2` in a
+[parameter file](ros2/robot_perception_ros#parameters)), or people are placed wrongly or not at all.
+
+In a second terminal, see who is there, and if nobody is, why:
+
+```sh
+ros2 topic echo /tracks        # or /tracks/markers in RViz, fixed frame odom
+ros2 topic echo /diagnostics   # "no camera_info", "no transform ...", a camera that looks elsewhere, ...
+```
+
+With `approach:=true` it also says on `/approach/warning` when somebody walks towards the robot.
+[Several cameras](ros2/robot_perception_ros#several-cameras) go into a parameter file.
 
 To let Nav2 drive around the people, add the layer to its parameters:
 
@@ -120,6 +134,7 @@ local_costmap:
 ```
 
 If the picture is older than half a second, the layer makes Nav2 stop instead of driving on as if nobody were there.
+[With a slow detector or several cameras](ros2/robot_perception_nav2#with-a-slow-detector) give it a little more time.
 More: [the node](ros2/robot_perception_ros), [the Nav2 layer](ros2/robot_perception_nav2),
 [example programs](ros2/robot_perception_ros#using-the-tracks-in-your-program) in Python and C++.
 
@@ -149,7 +164,8 @@ All faults, their codes and remedies: [what goes wrong, and what to do](docs/ope
 
 - **One camera**, KITTI, checked against LiDAR labels on 15 s not used for choosing settings: median error along the view 0.4 m
   at 5 to 10 m and 0.7 m at 10 to 15 m, people placed about 0.5 m too far on average; 0.16 and 0.26 m on the 30 s that were used.
-  A [camera 0.7 m above the ground](docs/camera-only.md#on-a-small-robot) on a robot was measured with boxes made from labels, not yet with a detector: 0.26 and 0.46 m.
+- **One camera 0.7 m above the ground**, on a [small robot in dense crowds](docs/camera-only.md#on-a-small-robot) (CODa), with the detector for the CPU (`yolox_s`):
+  0.34 and 0.44 m, with 82 and 70 % of the people found. The [speed](docs/camera-only.md#speed) of people within 15 m: 0.35 m/s off (median).
 - **nuScenes**, pedestrians, with the official baseline's detections and scoring: AMOTA **0.798** on the validation split,
   0.754 for the winner of the 2019 challenge (Chiu et al.), 0.094 for AB3DMOT. On the half that was not used for
   choosing settings: 0.768, 0.721 and 0.109.
@@ -158,10 +174,21 @@ All faults, their codes and remedies: [what goes wrong, and what to do](docs/ope
 - **With Nav2**, simulated: a person crossed the robot's way in 23 runs. The robot came closer than 0.5 m in 7 of them without the layer
   and no other sensor, in none with it. From one camera, the robot kept 0.85 m or more from people who stand in its way (36 runs), but people who
   crossed came closer than 0.5 m in 8 of 78 runs: they come from outside the image. [With two cameras](docs/camera-only.md#driving-with-nav2), in none of 42.
+- **The warning**, simulated: it came at least 1.4 s before for all 10 people who came closer than 0.6 m, and for none of 32 who stood.
 - **Speed**: 200 simulated people at 10 scans/s come out of the ROS 2 node about 20 ms after their detections, on 4 CPU cores.
 
-Tables, limits and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 runs](ros2/robot_perception_nav2#measured),
+Tables and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 runs](ros2/robot_perception_nav2#measured),
 [load](docs/operations.md#overload).
+
+## What it cannot do
+
+- **It is no safety function.** Keep a certified sensor for that. It knows only people whom the detector finds: not somebody behind a corner, and a poster of a person is one.
+- **It cannot always get out of the way.** When somebody who does not look walked straight at the simulated robot with two cameras, it came closer than 0.5 m in 25 of 294 runs,
+  nearly always standing still. [Nothing we tried changed that](docs/camera-only.md#driving-with-nav2), hence the warning.
+- **From a camera, far away is rough.** Beyond 10 m in a crowd the errors are larger than it says; beyond 15 m do not use the speed. The ground has to be flat, and
+  [the camera's pitch right](docs/camera-only.md#is-the-camera-where-you-think).
+- **In a dense crowd ids change**, more so from a camera. An id is good for following somebody in plain view, not for telling who somebody is.
+- **Not measured:** cameras indoors or in the dark, and people who all wear the same.
 
 ## On other robots
 
