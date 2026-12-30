@@ -47,7 +47,8 @@ protected:
   }
 
   /// One person at (x, y) with a velocity, `age` seconds ago.
-  void see(double x, double y, double vx = 0.0, double age = 0.0, const std::string & frame = "map", double variance = 0.0)
+  void see(double x, double y, double vx = 0.0, double age = 0.0, const std::string & frame = "map", double variance = 0.0,
+    double speed_variance = 0.0)
   {
     Tracks tracks;
     tracks.header.frame_id = frame;
@@ -60,6 +61,8 @@ protected:
     object.pose.pose.position.y = y;
     object.pose.covariance[0] = object.pose.covariance[7] = variance;
     object.twist.twist.linear.x = vx;
+    object.twist.covariance[0] = speed_variance;
+    object.twist.covariance[7] = 4.0 * speed_variance;  // across
     send(tracks);
   }
 
@@ -117,6 +120,16 @@ TEST_F(Costmap, TheWayAheadOfAWalkingPersonCostsLessWithTime)
   EXPECT_GT(later, 0);
   EXPECT_EQ(cost(6.95, 5.05), 0);
   EXPECT_EQ(cost(2.05, 5.05), 0);
+}
+
+TEST_F(Costmap, ASpeedWithinItsUncertaintyDrawsNoWayAhead)
+{
+  start();
+  see(3.05, 5.05, 0.8, 0.0, "map", 0.0, 0.49);
+  EXPECT_GT(cost(3.95, 5.05), 0);
+  see(3.05, 5.05, 0.6, 0.0, "map", 0.0, 0.49);
+  EXPECT_EQ(cost(3.05, 5.05), kLethal);
+  EXPECT_EQ(cost(3.95, 5.05), 0);
 }
 
 TEST_F(Costmap, AnUncertainTrackTakesMoreRoom)

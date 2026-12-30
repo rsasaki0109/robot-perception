@@ -87,7 +87,8 @@ class TrackerNode(Node):
                     "--recent-track-window-ns", "0",
                     "--min-birth-distance-m", "0.8"]
         if self.camera_only:
-            defaults = defaults[:4] + defaults[8:] + ["--coasting-penalty", "2", "--appearance-weight", "40"]
+            # Less acceleration than with a LiDAR: the noise of the distance is taken for speed otherwise.
+            defaults = defaults[:3] + ["0.2"] + defaults[8:] + ["--coasting-penalty", "2", "--appearance-weight", "40"]
         engine_args = list(p("engine_args", defaults).value)
         # Mode camera_only: the robot's frame, z up; how high the ground is in
         # it; whether the detector sees the rectified image.

@@ -36,6 +36,7 @@ void TracksLayer::onInitialize()
   prediction_time_ = parameter("prediction_time", 1.5);
   prediction_cost_ = std::clamp(parameter("prediction_cost", 200), 0, 252);
   min_speed_ = parameter("min_speed", 0.2);
+  min_speed_deviations_ = parameter("min_speed_deviations", 1.0);
   max_uncertainty_ = parameter("max_uncertainty", 0.5);
   max_age_ = parameter("max_age", 0.5);
   require_tracks_ = parameter("require_tracks", true);
@@ -106,7 +107,11 @@ bool TracksLayer::circles(std::vector<Circle> & out)
       };
     add(0.0, nav2_costmap_2d::LETHAL_OBSTACLE);
     const double speed = std::hypot(v.x, v.y);
-    if (speed < min_speed_ || prediction_time_ <= 0.0 || prediction_cost_ == 0) {
+    // The standard deviation of the speed. Somebody who stands seems to move, too, but slower than this most of the time.
+    const auto & c = object.twist.covariance;
+    const double speed_deviation = speed > 0.0 ?
+      std::sqrt(std::max(v.x * v.x * c[0] + v.x * v.y * (c[1] + c[6]) + v.y * v.y * c[7], 0.0)) / speed : 0.0;
+    if (speed < min_speed_ || speed < min_speed_deviations_ * speed_deviation || prediction_time_ <= 0.0 || prediction_cost_ == 0) {
       continue;
     }
     // Circles that overlap by at least half a radius.

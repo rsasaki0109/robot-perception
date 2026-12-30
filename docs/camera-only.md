@@ -172,6 +172,27 @@ With boxes from CODa's labels it is 45 before and 41 with the penalty.
 
 [`scripts/camera/id_switches.py`](../scripts/camera/id_switches.py) counts them. The other tables on this page are from before these two.
 
+### Speed
+
+Nav2 needs to know where people are going. The same recordings, tracks of at least 1 s within 15 m, against the slope of the labels within 0.5 s:
+
+| | CODa, `yolox_s` | CODa, `yolox_tiny` | KITTI, `yolox_s` | KITTI, `yolox_tiny` |
+| --- | --- | --- | --- | --- |
+| error of the velocity, median / 90 %, before | 0.38 / 1.68 m/s | 0.42 / 1.70 m/s | 0.31 / 1.16 m/s | 0.42 / 1.32 m/s |
+| **with `--accel-spectral-density 0.2`** instead of 0.5 | 0.35 / 1.44 m/s | 0.39 / 1.51 m/s | 0.25 / 0.85 m/s | 0.36 / 1.15 m/s |
+| where a walking person is in 1 s, median error: goes on / stays | 0.65 / 1.33 m | 0.79 / 1.31 m | 0.38 / 1.48 m | 0.60 / 1.47 m |
+| people who stand but seem to go faster than 0.2 m/s | 71 % | 67 % | 85 % | 85 % |
+
+- **Up to 15 m, the speed is worth using**: it cuts the error of where somebody will be in 1 s by 40 to 75 %. Nearly all of the error is along the view; across, the median is 0.1 m/s.
+- **Beyond 15 m, do not build on it.** On CODa half of the walking people seem to go more than 45 degrees off, and for the next 0.5 s it is no worse to take them as standing.
+- **Who stands seems to move**, so compare a speed with its own standard deviation, about 0.4 m/s here. The [Nav2 layer](../ros2/robot_perception_nav2) draws a way ahead only
+  if the speed is more than one: for 26 to 38 % of those who stand instead of 72 to 93 %, and still for 97 to 98 % of those who walk.
+- With 0.2 the ids change as often as with 0.5 (355 and 352 times in all six sets), the positions stay about the same, and people who had just changed their speed were followed about as well.
+  The standard deviation of the velocity became a little too small: 82 to 94 % are inside the 95 % ellipse, 86 to 94 % before.
+- Few people stood: about 200 boxes on CODa and 30 on KITTI, of a handful of people.
+
+[`scripts/camera/velocity.py`](../scripts/camera/velocity.py) measures it. The other tables on this page are from before, with 0.5.
+
 ## Is the camera where you think?
 
 A pitch that is a little wrong makes every distance wrong. The feet and the heads of upright people tell it: the engine compares
@@ -256,6 +277,8 @@ The simulation now has that, the detector's time per image, which the cameras sh
   chance: when somebody comes into its image decides, about 2.5 m away in all three columns.
 - In 9 of the 10 runs under 0.5 m the robot stood still, as above. In the other it drove at full speed: one camera, and the person came from the side.
 - Not in the simulation: people hidden by others, who are missed more often, and things taken for people.
+- [Steadier speeds](#speed) and no way ahead for people who stand changed little here, as only one person is there. `yolox_s` and two cameras, the same people before and after, 21 runs each:
+  stands 1.25 / 0.99 and 1.33 / 1.14 m, comes towards the robot 0.93 / 0.22 m (3 under 0.5 m) and 0.93 / 0.23 m (4), crosses 1.26 / 0.62 and 1.33 / 0.61 m.
 
 **With everything on the same few cores.** Here the detector really runs, on real images for two cameras (640x480, 10 a second each), on the same cores as the tracker and Nav2.
 6 runs each with people who cross; "late" is how often Nav2 said that its control loop missed its rate of 20 a second, in about 2 minutes:
@@ -317,7 +340,7 @@ Without ROS, write [`camera_batch`](stream.md) records with the boxes to
 
 ```sh
 robot-perception stream --mode camera_only --setup setup.json --ground-z 0 \
-  --initial-velocity-variance 1 --accel-spectral-density 0.5 --min-birth-distance-m 0.8 \
+  --initial-velocity-variance 1 --accel-spectral-density 0.2 --min-birth-distance-m 0.8 \
   --coasting-penalty 2 --appearance-weight 40
 ```
 

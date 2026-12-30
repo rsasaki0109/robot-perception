@@ -41,6 +41,7 @@ the global one a person who passes makes the planner change the way.
 | `prediction_time` | `1.5` | seconds ahead (0: only where they are now) |
 | `prediction_cost` | `200` | cost of the way ahead, falling to a quarter; below 253, so that the robot may still cross it |
 | `min_speed` | `0.2` | slower objects (m/s) are taken to stand |
+| `min_speed_deviations` | `1.0` | so are those whose speed is less than this many of its standard deviations (`0`: only `min_speed` counts) |
 | `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position |
 | `max_age` | `0.5` | tracks older than this (s, from the time stamp of the detections) are not used. With a slow camera detector [more is needed](#with-a-slow-detector) |
 | `require_tracks` | `true` | not "current" without recent tracks. `false`: the robot drives on as if nobody were there |
@@ -74,6 +75,9 @@ robot that drives 8 m straight while a person who does not look out crosses its 
 
 With a planner that finds a new way every second, people who stand in the way or come towards the robot, and one to three cameras in
 place of the LiDAR: [camera-only.md](../../docs/camera-only.md#driving-with-nav2), with `scripts/nav2/drive.py`.
+
+`min_speed_deviations` came later. With it, the closest distances were 1.21 / 1.14 m for people who stand in the way (before 1.21 / 1.13 m), 0.92 / 0.78 m for those who come
+towards the robot (0.87 / 0.49 m) and 1.31 / 1.04 m for those who cross (1.27 / 0.99 m), 14 runs each with the LiDAR: no worse. The differences can be chance.
 
 The layer needs 0.4 ms per update of the costmap with 10 walking people, 1.7 ms with 50 and 7 ms with 200.
 The prediction itself helped little here. There was no obstacle layer in any of them: one that sees
