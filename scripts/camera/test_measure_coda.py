@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from measure_coda import base_in_lidar, ground, label_boxes  # noqa: E402
+from measure_coda import base_in_lidar, ground, label_boxes, move_to_images  # noqa: E402
 
 
 def person(x, y, z=0.0, occluded="None"):
@@ -37,6 +37,17 @@ class MeasureCodaTest(unittest.TestCase):
         found = label_boxes(boxes, ahead, k, Quiet())
         self.assertEqual(len(found), 1)
         np.testing.assert_allclose(found[0]["bbox"], (575, 414.8, 625, 585.2), atol=0.5)
+
+    def test_labels_and_poses_move_to_the_time_of_the_image(self):
+        ahead = np.eye(4)
+        ahead[0, 3] = 0.1
+        setup = {"poses": [{"timestamp_ns": k * 10**8, "transform": p.ravel().tolist()} for k, p in enumerate((np.eye(4), ahead))]}
+        truth = [{"timestamp_ns": k * 10**8, "objects": [{"truth_id": 1, "position": [5, k, 0]}, {"truth_id": 2 + k, "position": [1, 1, 1]}]}
+                 for k in range(2)]
+        move_to_images(setup, truth, 6e7)
+        self.assertAlmostEqual(setup["poses"][0]["transform"][3], 0.06)
+        self.assertAlmostEqual(truth[0]["objects"][0]["position"][1], 0.6)
+        self.assertEqual(truth[0]["objects"][1]["position"], [1, 1, 1])
 
 
 if __name__ == "__main__":

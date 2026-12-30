@@ -110,20 +110,40 @@ false if it is inside the image and no labelled person is there:
 
 ### On a small robot
 
-CODa: a Clearpath Husky among people on a campus, its camera 0.5 to 0.8 m above the ground. **No detector ran on images here.** The boxes were made
+CODa: a Clearpath Husky among people on a campus, its camera 0.5 to 0.8 m above the ground.
+
+**With a detector on the images.** Three windows of 10 s in dense crowds, 0.63 to 0.74 m above the ground, `yolox_s`, boxes from a score of 0.3, no setting of the engine changed:
+
+| Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |
+| --- | --- | --- | --- | --- | --- |
+| 0 to 5 m | 0.17 / 0.37 m | -0.08 m | 0.04 m | 99 % | 185 of 187 |
+| 5 to 10 m | 0.34 / 1.02 m | +0.24 m | 0.06 m | 93 % | 1157 of 1403 |
+| 10 to 15 m | 0.44 / 1.55 m | +0.27 m | 0.09 m | 78 % | 1197 of 1704 |
+| 15 to 25 m | 0.66 / 1.94 m | -0.06 m | 0.16 m | 63 % | 883 of 2462 |
+
+- **Up to 10 m the positions and their ellipses hold. Beyond, do not trust the ellipse in a crowd:** it holds 78 % of the labels, then 63 %, instead of 95 %.
+  A larger error for the edges of the boxes did not repair that (80 % and 63 % with more than twice the error) and made KITTI worse, so it stays.
+- **People are missed where they overlap in the image.** At 5 to 10 m it found about 95 % of those who stand alone and 82 % of those who overlap with
+  somebody. Nine in ten overlapped here.
+- `yolox_tiny` is similar up to 5 m; at 5 to 10 m its median is 0.44 m and it found 76 %, at 15 to 25 m only 19 %.
+- **Ids change more often:** 169 times within 15 m, with either network, against 74 with boxes made from the labels of the same windows.
+- The images seem to be taken after the labels' time: people's boxes were 23, 83 and 58 ms late in the three windows. The table moves labels and poses by 60 ms
+  (`--image-late-ms 60`), a value found on these same windows. It changes little but the error across near the robot (0.08 m without it).
+
+**With boxes from the labels**, for more windows and without what a detector misses or gets wrong. They were made
 from the 3D labels of people who are not heavily occluded, with 2 % of their height as noise and cut off at the border of the image. So this shows what
-the low camera, the real ground, the real heights of people and the robot's motion cost, not what a detector misses or gets wrong.
+the low camera, the real ground, the real heights of people and the robot's motion cost.
 All 8 windows of 16 s, no setting changed:
 
 | Distance | Along: median / 90 % | Mean, + is too far | Across: median | Inside 95 % | Labels found |
 | --- | --- | --- | --- | --- | --- |
-| 0 to 5 m | 0.14 / 0.34 m | -0.03 m | 0.07 m | 99 % | 1216 of 1246 |
-| 5 to 10 m | 0.26 / 0.71 m | +0.05 m | 0.05 m | 97 % | 4079 of 4148 |
-| 10 to 15 m | 0.46 / 1.27 m | -0.12 m | 0.05 m | 93 % | 4697 of 4910 |
-| 15 to 25 m | 0.63 / 1.85 m | -0.21 m | 0.07 m | 86 % | 5003 of 5699 |
+| 0 to 5 m | 0.14 / 0.34 m | -0.03 m | 0.07 m | 99 % | 1214 of 1246 |
+| 5 to 10 m | 0.25 / 0.66 m | +0.04 m | 0.05 m | 97 % | 4002 of 4148 |
+| 10 to 15 m | 0.44 / 1.17 m | -0.14 m | 0.05 m | 93 % | 4461 of 4910 |
+| 15 to 25 m | 0.57 / 1.62 m | -0.23 m | 0.06 m | 89 % | 4520 of 5699 |
 
-**The camera's pitch decides.** With it 0.04 rad (2.3 degrees) wrong, the median error at 5 to 10 m is 0.6 m instead of 0.26 m, the ellipse holds only 29 to 51 % of the
-labels instead of 97 %, and at 10 to 15 m only 26 to 47 % of the people are found. The table is for a robot frame that is level with the
+**The camera's pitch decides.** With it 0.04 rad (2.3 degrees) wrong, the median error at 5 to 10 m is 0.6 m instead of 0.25 m, the ellipse holds only 29 to 52 % of the
+labels instead of 97 %, and at 10 to 15 m only 24 to 43 % of the people are found. The table is for a robot frame that is level with the
 ground, which was taken from the labels; [the engine notices](#is-the-camera-where-you-think) when yours is not.
 
 [`scripts/camera/measure_coda.py`](../scripts/camera/measure_coda.py) has the commands, also for boxes from a detector.
@@ -156,6 +176,8 @@ On the same 15 s pieces of KITTI, with the camera of the setup turned on purpose
 - **Near the ground**, on [the small robot](#on-a-small-robot) with boxes from labels, 7 of the 8 windows had enough people. With a right setup it found
   -0.012 to +0.006 rad, never a fault. With 0.04 rad added it found +0.030 to +0.045 and -0.048 to -0.030 rad, a fault in all 14 cases. With the LiDAR's frame
   taken as level, which it is not, it raised a fault in 4 of the 5 windows where the labels say the ground rises by more than 0.03; in the fifth it found 0.019.
+- **The same with a detector on the images** (three windows, `yolox_s` and `yolox_tiny`): -0.005 to +0.002 rad with a right setup, never a fault. With 0.04 rad added either way
+  it found 0.034 to 0.044 rad, a fault within 0.4 s in all 12 cases.
 - Hidden feet do more harm to a camera near the ground than to one at head height. That was only simulated (0.6 m, every sixth person with hidden feet:
   0.05 rad found within 0.01 rad).
 
