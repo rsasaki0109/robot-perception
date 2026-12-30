@@ -153,7 +153,7 @@ Sensors get covered, detectors stall, localization jumps. Every scan comes with 
 | --- | --- |
 | The LiDAR or detector is silent for 2 s | Remembers everybody; 77 to 93 % have the same id afterwards |
 | The camera is covered while people are in view | Says so after 3 images, and remembers them |
-| A camera's images are dark, covered, blurred or frozen (ROS 2) | Warns, and [stops the robot](docs/camera-only.md#a-camera-that-cannot-see) with Nav2 if you like; by day, none of 2326 good images was taken for a bad one |
+| A camera's images are dark, covered, blurred or frozen (ROS 2) | Warns, and [stops the robot](docs/camera-only.md#a-camera-that-cannot-see) with Nav2 if you like; none of 2326 good images was taken for a bad one |
 | One side of the LiDAR is covered | Says which side, and remembers the people there |
 | The localization jumps | Moves the picture along: 97 to 100 % keep their id |
 | Poses arrive late | Measures the delay, and corrects it if you like |
@@ -193,7 +193,7 @@ Tables and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 runs](ros
 - **From a camera, far away is rough.** Beyond 10 m in a crowd the errors are larger than it says; beyond 15 m do not use the speed. The ground has to be flat, and
   [the camera's pitch right](docs/camera-only.md#is-the-camera-where-you-think).
 - **In a dense crowd ids change**, more so from a camera. An id is good for following somebody in plain view, not for telling who somebody is.
-- **Not measured:** cameras indoors or in the dark, and people who all wear the same.
+- **Not measured:** cameras indoors, at night more than 10 s on a lit campus, and people who all wear the same.
 
 ## On other robots
 
