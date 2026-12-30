@@ -263,8 +263,8 @@ on the angle, up to 0.35 rad. In simulation, 20 s with 12 or 24 people who walk 
 | --- | --- |
 | drives, weaves with up to 1 rad/s or spins; also with poses 0.1 s late, or time stamps of one camera 0.02 to 0.1 s late | `camera_yaw` in none of 216 (29 before turning was treated apart); `camera_pitch` and `camera_height` as below |
 | nods by 0.02 rad when it brakes and speeds up at 1 m/s² | none of 12 |
-| nods by 0.04 rad | `camera_pitch` in 5 of 12, `camera_height` in 1, for 1 % of the time |
-| shakes by 0.03 rad | `camera_pitch` and `camera_height` in 1 of 12, for less than 1 % of the time |
+| nods by 0.04 rad | `camera_pitch` in 5 of 12, for 1 % of the time |
+| shakes by 0.03 rad | `camera_pitch` in 1 of 12, for less than 1 % of the time |
 
 A fault that comes and goes while the robot brakes is thus no wrong setup. With 0.05 rad added to the pitch or 0.5 m to the height, the fault came in all 120 runs, whether the robot stood, drove or turned. Turned by 0.05 or
 0.2 rad against the other camera, it came in 12 and 15 of 24 runs while the robot stood and drove straight, as few people were in both images, in 20 and 24 of 24 while it weaved with 0.5 and 1 rad/s, and
@@ -324,7 +324,8 @@ known without error. 48 runs of 15 s for each row, half of them with the right c
 
 A wrong pitch is the same angle for everybody, a wrong height a larger one for those who are near. So people at different distances tell the two apart, whatever
 height the setup has. People too far away for a position (`max_range`) count, too. From 8 people on, `health.camera_height` says how high the camera is, how sure that is, and what the setup says. The fault `camera_height` is raised
-when they differ by more than 0.2 m (`--health-max-camera-height-error-m`) beyond two standard deviations.
+when they differ by more than 0.2 m (`--health-max-camera-height-error-m`) beyond two standard deviations for 4 s; until then `suspected` is set. The first few people can give a wrong impression that
+goes away with more of them.
 
 With a right height in the setup it found, in 6 pieces of KITTI and CODa with `yolox_s` and `yolox_tiny`, 3 pieces with `yolox_l` and the 8 windows with boxes from labels:
 
@@ -335,21 +336,21 @@ The same runs with a height that is wrong on purpose:
 
 | Setup too high / too low by | CODa (0.51 to 0.76 m): `camera_height` | any of the three faults | KITTI (1.67 m): `camera_height` | any of the three faults |
 | --- | --- | --- | --- | --- |
-| 0.2 m | 1 / 6 of 14 | 8 / 11 | 3 / 2 of 9 | 9 / 2 |
-| 0.3 m | 5 / 12 of 14 | 9 / 13 | 5 / 3 of 9 | 9 / 3 |
-| 0.4 m | 11 / 13 of 14 | 13 / 13 | 8 / 8 of 9 | 9 / 8 |
-| 0.5 m | 12 of 14 / 12 of 13 | 13 / 12 | 9 / 8 of 9 | 9 / 9 |
+| 0.2 m | 0 / 3 of 14 | 8 / 8 | 0 / 1 of 9 | 7 / 1 |
+| 0.3 m | 4 / 11 of 14 | 9 / 12 | 5 / 2 of 9 | 9 / 2 |
+| 0.4 m | 7 / 13 of 14 | 13 / 13 | 6 / 3 of 9 | 9 / 3 |
+| 0.5 m | 10 of 14 / 12 of 13 | 13 / 12 | 7 / 7 of 9 | 9 / 8 |
 
 - "Any" also counts `camera_pitch` and `camera_no_position`. In 6 of the 14 runs on CODa `camera_pitch` shows with the right height, too, mostly as those windows have a tilt left in the setup.
 - **An error of 0.3 m can go unnoticed, and sometimes 0.4 or 0.5 m, so measure the height.** That is not better than a ruler, but it finds a wrong number in the setup, a forgotten `ground_z` or a mast that was changed.
-- Most faults came within 3 s, some after 5 to 14 s. People have to be at different distances and seen whole.
+- These recordings last 10 to 16 s. In 14 of the 26 runs with 0.4 or 0.5 m and no `camera_height`, the height was suspected when the recording ended, so the fault would probably have come a few seconds later.
+- Half of the faults came within 7 s, nine of ten within 12 s. People have to be at different distances and seen whole.
 - `camera_pitch` takes the height as right. If both faults show, correct the height first, then see whether `camera_pitch` stays.
-- In the table above, the 24 cases with 0.1 to 1.5 m now raise `camera_height` in 21; the other 3 are 0.16 m off.
+- In the table above, the 24 cases with 0.1 to 1.5 m now raise `camera_height` in 19; of the other 5, 3 are 0.16 m off and 2 about 0.5 m.
 - `ros2 run robot_perception_ros check_camera` [checks this and the rest of the setup](../ros2/robot_perception_ros#check-a-camera-after-mounting-it) at once.
-- **People on a pavement look like a lower camera.** With the right height of three cars in Argoverse 2 (1.7 to 1.8 m above the wheels) `camera_height` came in 5 of 14 runs with one camera each, for 13 to 39 % of the
-  time. In 4 of them the people stood 0.1 to 0.3 m higher than the wheels, by the labels. In the fifth they were mostly 18 to 37 m away on ground that is not flat, and the height found was 0.5 m too low.
-  A robot on the same ground as the people does not have the first problem. The uncertainty does not contain either.
-- In the same 14 runs a setup that is 0.3 m too high was found in 13, one that is 0.3 m too low only in 4: that looks right to people on a pavement.
+- **People on a pavement look like a lower camera.** On three cars in Argoverse 2 (1.7 to 1.8 m above the wheels, 14 runs of 16 s with one camera each) people stood up to 0.3 m higher than the wheels, by the labels, and the height
+  came out up to 0.5 m too low. With the right setup there was no fault, but in 5 runs the height was suspected for 2 to 3 s, which was a fault before the wait of 4 s was added. Longer drives may still raise it.
+- In the same 14 runs a setup that is 0.3 m too high was found in 13, one that is 0.3 m too low in none, and 0.5 m too low in 3: that looks right to people on a pavement.
 - It is relative to `person_height`: where people are 5 % smaller, for example, it says 5 % too much. The method and its limits were chosen on these same recordings.
 
 ## Driving with Nav2

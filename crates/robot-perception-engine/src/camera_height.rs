@@ -34,6 +34,9 @@ pub struct CameraHeight {
     pub setup_m: f64,
     /// Number of people it was found from.
     pub people: usize,
+    /// The setup seems to be off, but not for long enough yet for the fault.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspected: bool,
 }
 
 impl CameraHeight {
@@ -303,6 +306,7 @@ impl CameraHeights {
             std_m,
             setup_m,
             people,
+            suspected: false,
         })
     }
 }
@@ -360,6 +364,7 @@ mod tests {
             std_m,
             setup_m: 0.7,
             people,
+            suspected: false,
         });
         assert!(!height.is_some_and(|h| h.exceeds(0.2)), "{height:?}");
     }

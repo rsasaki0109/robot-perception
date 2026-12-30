@@ -123,7 +123,7 @@ OK      tracks: up to 15 people at once, 70 ms after the time stamp of the image
 It ends after 15 s if everything is known by then, and after 2 minutes at the latest (`--seconds`). Its exit code is 0 if all is well, 1 if there is something to check, 2 if something
 is not known. The height and the pitch need [8 people](../../docs/camera-only.md#its-height), but the same ones may come and go: in a simulation it took three people 42 to
 77 s, and two 66 to 148 s. The tracker remembers them, so the command can be run again. The height is relative to how tall these people are: with two of 1.85 and 1.9 m,
-a camera at 1.2 m came out 0.16 to 0.23 m too low.
+a camera at 1.2 m came out 0.16 to 0.23 m too low. While a height looks wrong but has not for 4 s yet, the line is `UNSURE` and ends with `(not sure yet)`; the command waits for the answer.
 
 With [several cameras](#several-cameras) every line begins with the name of its camera, so the wrong one is named. Two cameras whose images overlap are also compared
 with each other (`camera_yaw left / right`); that takes at least [8 people whom both see](../../docs/camera-only.md#is-the-camera-where-you-think). While some were seen but not enough, the line is

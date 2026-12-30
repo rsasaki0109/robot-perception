@@ -345,6 +345,20 @@ fn crowd_with(errors: &[(f64, f64)], too_high: f64, nearest: f64) -> Vec<FrameHe
     }
     engine.flush().unwrap();
     let frames = engine.lidar_frames();
+    let height_off = |f: &robot_perception_engine::LidarFrameOutput| {
+        let health = f.health.as_ref().unwrap();
+        let fault = health.faults.iter().any(|f| f == "camera_height");
+        (fault, health.camera_height.is_some_and(|h| h.suspected))
+    };
+    if let Some(first) = frames.iter().position(|f| height_off(f).0) {
+        // Suspected for the 4 s before, and not once it is a fault.
+        let before = first.saturating_sub(4 * errors.len() * 10)..first;
+        assert!(before.len() >= 40);
+        assert!(frames[before].iter().all(|f| height_off(f).1));
+        assert!(frames[first..]
+            .iter()
+            .all(|f| height_off(f) == (true, false)));
+    }
     let last = &frames[frames.len() - errors.len()..];
     last.iter().map(|f| f.health.clone().unwrap()).collect()
 }
