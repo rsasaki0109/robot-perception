@@ -231,15 +231,18 @@ from 8 people on, with the fault `camera_yaw`. It cannot tell which of the two i
 person fits, 10 degrees at 3 m. A single camera's yaw is not checked.
 
 With more than about 0.05 rad the tracker no longer takes the two for one person. So all pairs of people at a similar distance are compared: those who are one person agree
-on the angle, up to 0.35 rad. This was only tested in simulation, 20 s with 12 or 24 people who walk across 3 to 11 m ahead, and boxes with noise and misses:
+on the angle, up to 0.35 rad. In simulation, 20 s with 12 or 24 people who walk across 3 to 11 m ahead, and boxes with noise and misses:
 
-| Two cameras | Fault with images that overlap by 21 degrees | by 10 degrees |
+| Two simulated cameras | Fault with images that overlap by 21 degrees | by 10 degrees |
 | --- | --- | --- |
 | turned by 0.03 or 0.05 rad | in 24 of 24 | 23 of 24 |
 | turned by 0.07 to 0.3 rad | in 48 of 48 | 39 of 48 |
 | right, with 24 or 40 people | in none of 32 | none of 32 |
 
-- The angle was right within 0.005 rad. In 96 more runs of right cameras whose images overlap by 4 degrees or not at all, there was no fault either.
+- **On real images**, KITTI's left and right camera, 0.54 m apart, in the same three pieces of 15 s, with `yolox_s` and `yolox_tiny`: no fault in the 6 runs with the right setup. Turned
+  in the setup by 0.05, 0.1 or 0.2 rad, it was found in all 24 runs, right within 0.006 rad. The deviation it reports is too small there: the error was 2 to 4 times as large.
+  These two cameras look the same way and see the same people; cameras that look apart and overlap a little were only simulated.
+- In simulation the angle was right within 0.005 rad. In 96 more runs of right cameras whose images overlap by 4 degrees or not at all, there was no fault either.
 - **While the robot turns**, a time stamp that is off in one camera looks like an angle: 0.05 s at 1 rad/s are 0.05 rad. But it changes sides when the robot turns the other way.
   So images taken at more than 0.2 rad/s count only if turning left and turning right give the same angle. A robot that only ever turns one way gets no answer until it stands or drives straight.
 - It needs people who walk differently. While all walk side by side, somebody and their neighbour look like one person, and nothing is reported.
@@ -282,15 +285,29 @@ From how the angle between two cameras changes with the turn rate, `health.camer
 | The robot weaves with up to 0.5 or 1 rad/s | Runs with the fault |
 | --- | --- |
 | right time stamps, also with a camera turned by 0.05 or 0.2 rad, poses 0.1 s late, or 12 people | in none of 96 |
-| 0.05 to 0.15 s apart | in all 168, half of them within 4 to 9 s |
-| 0.03 s apart, which is the limit | in 5 of 24 |
+| 0.05 to 0.15 s apart | in all 168, half of them within 4 to 10 s |
+| 0.03 s apart, which is the limit | in 1 of 24 |
 
-- At the end the offset was right within 0.007 s in 90 % of the runs, and 0.026 s off at worst; in the first seconds up to 0.05 s.
+- At the end the offset was right within 0.003 s in 90 % of the runs, and 0.010 s off at worst; in the first seconds up to 0.02 s.
 - **The robot has to turn at different rates**, best to the left and to the right, and 8 people must be in both images. A robot that stands, drives straight or only spins at one rate tells nothing.
 - It cannot tell which of the two is wrong, and not whether both are off by the same.
-- With a wrong height or pitch it was never raised with right time stamps (0 of 64 runs), but it found an offset of 0.05 s less often: in none of 8 runs with 0.5 m too high.
+- With a wrong height or pitch it was never raised with right time stamps (0 of 64 runs), but it found an offset of 0.05 s less often: in none of 8 runs with 0.5 m too high or the pitch 0.05 rad too far one way.
   Correct the height and the pitch first.
-- There are no real images of two cameras to test this with.
+
+**With people on real images** it is less exact. KITTI's car hardly turns where there are many people, so there it says nothing, and raises nothing. To test it, the boxes that YOLOX found in the left and
+right images were moved as if both cameras had also turned to and fro, by 0.25 to 1 rad with up to 0.5 to 0.9 rad/s. That is exact for where a box is, but adds no blur, and the turning itself is
+known without error. 48 runs of 15 s for each row, half of them with the right camera also turned by 0.05 rad in the setup:
+
+| Time stamps of the right camera | Runs with the fault at any time | Error at the end (root mean square) | At worst |
+| --- | --- | --- | --- |
+| right | none | 0.006 s | 0.023 s |
+| 0.05 s late | 44 | 0.010 s | 0.024 s |
+| 0.05 s early | 38 | 0.009 s | 0.027 s |
+| 0.1 s late | 40; 7 more never got an answer | 0.019 s | 0.059 s |
+
+- So take it as "these stamps are apart", and correct them at their source, not by the number found.
+- How the offset is worked out was improved on these three recordings, with other movements than those in the table.
+- `scripts/camera/two_cameras.py` repeats both measurements on KITTI's images.
 
 ### Its height
 
