@@ -110,7 +110,7 @@ ros2 launch robot_perception_ros tracker.launch.py \
 ```
 
 With a camera, `base_link` has to be on the ground. If it is higher, say how far below it the ground is (`ground_z: -0.2` in a
-[parameter file](ros2/robot_perception_ros#parameters)), or people are placed wrongly or not at all.
+[parameter file](ros2/robot_perception_ros#parameters)), or people are placed wrongly or not at all; if nobody is placed, the log says so.
 
 In a second terminal, see who is there, and if nobody is, why:
 
@@ -155,6 +155,7 @@ Sensors get covered, detectors stall, localization jumps. Every scan comes with 
 | Poses arrive late | Measures the delay, and corrects it if you like |
 | Your error model is wrong | Says which value fits |
 | A camera is not where you think, after a bump | Says by how much, from the people it sees |
+| A camera's height or frame is set up wrongly, so nobody gets a position | Says what to check |
 | The engine or the node crashes, or cannot keep up | Starts again, or skips scans instead of falling behind |
 
 The numbers were measured by [breaking LiDAR recordings on purpose](docs/operations.md#does-it-notice-real-faults).

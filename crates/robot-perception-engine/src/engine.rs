@@ -36,6 +36,7 @@ use crate::camera::{
     ClassEvidence, ClassEvidenceConfig,
 };
 use crate::camera_angle::{BoxAngles, CameraAngles, SeenPerson};
+use crate::camera_place::UnplacedPeople;
 use crate::diagnostics::{
     AllCounters, DiagnosticEvent, DiagnosticLevel, DiagnosticLog, EngineCounters,
 };
@@ -570,6 +571,8 @@ pub struct CameraAssistedLidarEngine {
     views: BTreeMap<SensorId, View>,
     /// What the boxes of the batch in work say about the camera's angles.
     box_angles: Vec<BoxAngles>,
+    /// `camera_only`: how many people who are near got a position in it.
+    near_people: Option<UnplacedPeople>,
     camera_angles: CameraAngles,
     /// The camera `health` belongs to; the monitors of the others are in `views`.
     camera: Option<SensorId>,
@@ -626,6 +629,7 @@ impl CameraAssistedLidarEngine {
             health,
             views: BTreeMap::new(),
             box_angles: Vec::new(),
+            near_people: None,
             camera_angles: CameraAngles::default(),
             camera: None,
             counters: EngineCounters::default(),
@@ -1037,7 +1041,7 @@ impl CameraAssistedLidarEngine {
                 return Ok(());
             }
         }
-        let (mut lifted, angles) = crate::lift::lift_batch(
+        let (mut lifted, angles, near) = crate::lift::lift_batch(
             batch,
             &calibration,
             &self.config.class_map,
@@ -1062,6 +1066,7 @@ impl CameraAssistedLidarEngine {
         }
         self.look_with(batch.sensor_id, calibration, batch.event_time);
         self.box_angles = angles;
+        self.near_people = Some(near);
         self.process_lidar(&lifted, arrival_time)
     }
 
@@ -1451,6 +1456,7 @@ impl CameraAssistedLidarEngine {
         let health = self.health.frame(ScanFacts {
             camera_pitch,
             camera_yaw,
+            near_people: self.near_people.take(),
             associations,
             event_ns: batch.event_time.as_nanos(),
             latency_ns: (arrival_time.as_nanos() != i64::MAX).then(|| {

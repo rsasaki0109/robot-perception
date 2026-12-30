@@ -28,6 +28,8 @@ to trust them, and hands them to Nav2.
 - People whom the sensor cannot see, behind a cover or outside a camera's image, stay in the output (`out_of_sight`)
   and in Nav2's costmap for up to 3 s.
 - `camera_pitch` and `camera_yaw`: a camera that looks elsewhere than the setup says, found from the people it sees.
+- `camera_no_position`: people nearby are detected but get no position, because the camera is at a wrong height in the setup or its
+  frame is not the optical one. The ROS 2 node says what to check. Such a frame no longer gives wrong positions.
 - `detection_gaps`: how often the detector loses objects, by class and distance.
 - Ids survive outages of the sensor, a covered side of the LiDAR and jumps of the localization.
 - Covariance, 95 % ellipse and `id_change_probability` of every track; calibration against labelled data.

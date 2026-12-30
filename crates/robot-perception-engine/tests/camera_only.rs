@@ -492,3 +492,37 @@ fn a_pose_jump_moves_the_people_once_and_not_per_camera() {
     assert_eq!(ids.len(), 2);
     assert_eq!(jumps, 1);
 }
+
+#[test]
+fn a_camera_in_a_wrong_place_is_reported() {
+    // (height in the setup, in its optical frame, distance of the people, fault)
+    for (height, optical, ahead, expected) in [
+        (0.6, true, 8.0, false),
+        (0.0, true, 8.0, true),
+        (0.0, true, 22.0, false),
+        (0.6, false, 8.0, true),
+    ] {
+        let mut engine = engine(None);
+        for k in 0..40 {
+            let person = Vector3::new(ahead, 1.0, 0.0);
+            let mut batch = look(0, k, &RigidTransform3D::identity(), &[person]);
+            assert_eq!(batch.detections.len(), 1);
+            let camera = batch.camera.as_mut().unwrap();
+            let place = &camera.camera_to_reference;
+            let at = Vector3::new(place.translation().x, place.translation().y, height);
+            let turn = if optical {
+                *place.rotation()
+            } else {
+                Matrix3::identity()
+            };
+            camera.camera_to_reference = RigidTransform3D::new(turn, at).unwrap();
+            give(&mut engine, batch);
+        }
+        engine.flush().unwrap();
+        let health = engine.lidar_frames().last().unwrap().health.clone();
+        let health = health.unwrap();
+        let fault = health.faults.iter().any(|f| f == "camera_no_position");
+        assert_eq!(fault, expected, "{height} {optical} {ahead}: {health:?}");
+        assert_eq!(health.unplaced_people.is_some(), expected);
+    }
+}

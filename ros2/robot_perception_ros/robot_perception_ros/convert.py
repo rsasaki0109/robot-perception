@@ -487,6 +487,13 @@ def with_camera_names(health, names):
                 f"{abs(yaw['error_rad']):.3f} rad: the first looks further {'right' if yaw['error_rad'] > 0 else 'left'} "
                 f"or the second further {'left' if yaw['error_rad'] > 0 else 'right'} than TF says "
                 f"(+- {yaw['std_rad']:.3f}, {yaw['people']} people)")
+    unplaced = health.get("unplaced_people")
+    if unplaced:
+        angles[f"camera_no_position {name(unplaced['sensor_id'])}"] = (
+            f"{unplaced['without_position']} of {unplaced['boxes']} boxes of people nearby tell no position. TF and ground_z put "
+            f"the camera {unplaced['camera_height_m']:.2f} m above the ground: if that is wrong, correct TF, or set ground_z to the "
+            "height of the ground in the base frame. If it is right, check that the frame of camera_info is an optical one "
+            "(z ahead, y down)")
     return {**health, "camera_angles": angles} if angles else health
 
 
