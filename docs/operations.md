@@ -20,7 +20,7 @@ for that. Everything here applies to the 3D LiDAR pipeline
 | The detector or LiDAR stalls | `scan_gap`, `scan_rate_drop`, `high_latency`; without any input `input_timeout` (`stream --input-timeout-ms`) | [Holds the tracks](#outages) for up to 5 s. After a 2 s outage 77 to 93 % of the people on CODa have the same id | Check the driver and the load |
 | Detections are missing, false or frozen | `all_tracks_missed`, `tracks_missed`, `unmatched_detections`, `repeated_detections` | Goes on with what it gets | Check the detector |
 | The detector often loses people, for example far away | no fault, but [`detection_gaps`](#gaps-in-the-detections): pauses per minute, by class and distance | Bridges most of them | Improve the detector there rather than the tracker |
-| One side of the LiDAR is covered | `blind_sector`, with its direction | Goes on with the rest | Clean or uncover the sensor |
+| One side of the LiDAR is covered | `blind_sector`, with its direction | Goes on with the rest; with [`stop_when_blind`](#stop-while-a-side-is-blind) the robot stops with the Nav2 layer | Clean or uncover the sensor |
 | The ego pose jumps (relocalization, loop closure) | `pose_jump` | [Moves the tracks along](#ego-pose-jumps): 97 to 100 % of the people keep their id | Apply `pose_jump_shift` to positions you remember |
 | The heading is off for a moment, or the pose freezes | `heading_error`, `pose_frozen` | [Turns the tracks along](#small-heading-errors) with a heading error | Check the localization |
 | The ego poses are late or early | `pose_delay`, with the delay | Only reports it, unless you turn the [correction](#correcting-late-poses) on: `--follow-pose-delay` | Put the time stamps right; until then use the correction |
@@ -109,7 +109,7 @@ happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
 `--health-min-hit-rate`, `--health-max-unmatched-share`,
-`--health-blind-sector-tracks`, `--health-heading-errors`,
+`--health-blind-sector-tracks`, `--health-blind-sector-hold-ms`, `--health-heading-errors`,
 `--health-max-pose-delay-ms`, `--health-max-refused-share` and
 `--health-max-position-std-ratio`, `--health-max-camera-angle-rad`,
 `--health-max-camera-height-error-m` and `--health-max-camera-time-offset-s`.
@@ -1114,6 +1114,33 @@ view blind:
 - Without a blind direction nothing changes: of 8 CODa windows, 40 Argoverse 2
   and 98 CrowdBot recordings, 143 give the same output to the byte. In the other
   three `blind_sector` was reported, for 29 frames in total.
+
+### Stop while a side is blind
+
+By default a robot goes on as if nobody were on the covered side, except for the 3 s in which the people there are remembered. With the parameter `stop_when_blind: true`
+the ROS 2 node publishes no tracks while a direction is blind, and the [Nav2 layer](../ros2/robot_perception_nav2) stops the robot. It also differs from `blind_sector` as described above in that
+
+- it does not end after 5 s, but when somebody is seen again within 30 degrees of the middle of the blind part or of one of its directions (`--health-blind-sector-hold-ms 0`);
+- it counts when nobody is detected all around, too: then the whole LiDAR may be covered.
+
+Detections were removed for 10 s from the 95 CrowdBot recordings of 30 s or more, at a random time in each:
+
+| Covered | People there | Found | After, median |
+| --- | --- | --- | --- |
+| all | 8 or more | 95 of 95 | 0.4 s |
+| half | 3 or more | 93 of 95 | 0.4 s |
+| a quarter | 3 or more | 71 of 80 | 0.4 to 0.5 s |
+| a quarter | less than 3 | 5 of 15 | |
+
+After it was found, the direction stayed blind to the end of the cover (98 to 100 % of the time). In a simulated drive with Nav2 at up to 0.8 m/s (Jazzy, four people
+along the left, which was covered for 8 s: `scripts/nav2/drive.py --sensor lidar --cover 0 --stop-when-blind`), the robot stood after 1.1 to 1.2 s and 0.7 to 0.8 m in 6 of 6 runs, and drove on 0.3 to 0.5 s after
+the cover was gone. Without the parameter it drove on in 3 of 3.
+
+- **It needs at least three people on that side**, tracked until then. With one or two, or in an empty hall, the robot drives on.
+- Without a cover the 98 recordings (216 min) would have stopped the robot twice, for 0.8 and 0.3 s. That is in crowds, where somebody is seen again soon. **When three people leave together behind
+  a wall and nobody comes, the robot waits until somebody does.** So it is off by default, and somebody has to be able to help it.
+- It is no safety function: that needs a certified sensor.
+- Without the Nav2 layer, or with its `require_tracks: false`, nothing stops the robot. Everything else that uses the tracks gets none, either.
 
 ### Ego-pose jumps
 

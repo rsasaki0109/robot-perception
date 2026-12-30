@@ -15,6 +15,7 @@ fail if REQUIRE_ROS_E2E is set (CI).
 
 import contextlib
 import copy
+import functools
 import math
 import os
 import signal
@@ -446,3 +447,25 @@ def test_late_poses_are_corrected_and_the_correction_is_published():
     assert largest_error(True) < 0.3 < 0.6 < largest_error(False)
     warnings = [v for a in scene.diagnostics for s in a.status for v in s.values]
     assert any(v.key == "pose_delay_corrected_ms" and abs(float(v.value) - 150) < 15 for v in warnings)
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_no_tracks_while_a_side_of_the_lidar_is_covered(stop):
+    """Four people on the left. It is covered from scan 20 to 45, 2.5 s."""
+    def change(message, covered):
+        for k in range(3):
+            detection = copy.deepcopy(message.detections[0])
+            detection.bbox.center.position.x = 1.0 + 2 * k
+            detection.bbox.center.position.y = 4.0 + k % 2
+            message.detections.append(detection)
+        if covered:
+            message.detections = [d for d in message.detections if d.bbox.center.position.y < 0.0]
+    changes = {k: functools.partial(change, covered=20 <= k < 45) for k in range(70)}
+    scene = run_scene(Parameter("stop_when_blind", value=stop), scans=70, changes=changes)
+    times = [m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 for m in scene.tracks]
+    gap = max(b - a for a, b in zip(times, times[1:]))
+    said = any("no tracks are published" in text for _, text in scene.messages())
+    if stop:
+        assert 1.7 < gap < 2.4 and said, "after half a second, until they are seen again"
+    else:
+        assert gap < 1.0 and not said

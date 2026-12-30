@@ -16,7 +16,7 @@
 //! | `all_tracks_missed` | degraded | for `all_missed_scans` scans in a row, none of at least `all_missed_min_tracks` established tracks got a detection (detector dropout, or an ego-pose jump that moved every detection) |
 //! | `tracks_missed` | degraded | over the last `rate_window_scans` scans, the tracks seen within the last 0.5 s got a detection less often than `min_hit_rate` (or, if the detector often misses people, clearly less often than usual), for 3 scans in a row and 0.2 s (part of the detections missing, or moved away from the tracks) |
 //! | `unmatched_detections` | degraded | over the same scans, more than `max_unmatched_share` of the detections, and 2 more, belong to no established track, for 7 scans in a row and 0.6 s (people who walk into view are new too, but not for long) (false detections, noisy positions, an ego-pose jump) |
-//! | `blind_sector` | degraded | in 90 degrees around the LiDAR nothing is detected for 0.5 s, although at least `blind_sector_min_tracks` tracks that were detected in most scans were seen there within the last second (part of the view covered or lost); stays until something is detected there, at most 5 s |
+//! | `blind_sector` | degraded | in 90 degrees around the LiDAR nothing is detected for 0.5 s, although at least `blind_sector_min_tracks` tracks that were detected in most scans were seen there within the last second (part of the view covered or lost); stays until something is detected there, at most `blind_sector_hold_ns` |
 //! | `repeated_detections` | degraded | `repeated_scans` scans in a row carry exactly the same detections (a detector that repeats its last output) |
 //! | `scan_rate_drop` | degraded | the last 5 scans came more than `max_period_ratio` times slower than usual (scans dropped now and then) |
 //! | `pose_jump` | degraded | the ego pose is more than `pose_jump_m` or `pose_jump_deg` away from where its previous motion leads |
@@ -92,6 +92,10 @@ pub struct HealthConfig {
     /// `blind_sector` when at least this many reliably seen tracks are lost in
     /// a direction without any detection; 0 disables.
     pub blind_sector_min_tracks: usize,
+    /// `blind_sector` ends this long after the last of these tracks was lost,
+    /// as they may have left. 0: not before something is detected there, and
+    /// also when nothing is detected in any direction.
+    pub blind_sector_hold_ns: i64,
     /// `heading_error` from this many heading errors within a minute; 0
     /// disables.
     pub heading_errors_per_minute: usize,
@@ -147,6 +151,7 @@ impl Default for HealthConfig {
             min_hit_rate: 0.5,
             max_unmatched_share: 0.15,
             blind_sector_min_tracks: 3,
+            blind_sector_hold_ns: 5_000_000_000,
             heading_errors_per_minute: 3,
             max_pose_delay_ms: 50.0,
             max_refused_share: 0.002,
@@ -174,6 +179,11 @@ impl HealthConfig {
 
     /// Validates the thresholds.
     pub fn validate(&self) -> EngineResult<()> {
+        if self.blind_sector_hold_ns < 0 {
+            return Err(EngineError::config(
+                "health: blind_sector_hold_ns must not be negative",
+            ));
+        }
         if self.max_scan_gap_ns <= 0 || self.failed_scan_gap_ns < self.max_scan_gap_ns {
             return Err(EngineError::config(
                 "health: need 0 < max_scan_gap_ns <= failed_scan_gap_ns",
@@ -675,11 +685,16 @@ struct SectorMonitor {
     seen: BTreeMap<u64, (f64, i32)>,
     /// Middles of the directions that are blind now (degrees).
     blind: Vec<f64>,
+    /// The middle of all of them.
+    middle: Option<f64>,
 }
 
 impl SectorMonitor {
     const COUNT: usize = 24;
     const HALF_WIDTH_DEG: f64 = 45.0;
+    /// With `blind_sector_hold_ns` 0, only a detection this close to the
+    /// middle ends it.
+    const SEES_AGAIN_DEG: f64 = 30.0;
     const EMPTY_SCANS: u32 = 3;
     const EMPTY_NS: i64 = 450_000_000;
     /// Lost tracks count while their last detection is at most this old ...
@@ -688,28 +703,43 @@ impl SectorMonitor {
     /// before: others come and go without a fault.
     const MIN_SEEN: f64 = 0.8;
     const SEEN_ALPHA: f64 = 0.2;
-    /// Without any detection the people may as well have left.
-    const HOLD_NS: i64 = 5_000_000_000;
 
     /// The middle of the blind directions, if any.
     fn update(&mut self, c: &HealthConfig, facts: &ScanFacts) -> Option<f64> {
         let lost = self.lost_bearings(&facts.sightings);
         self.blind.clear();
+        let hold = c.blind_sector_hold_ns;
         // Nothing detected at all is not about a direction (`all_tracks_missed`).
-        if c.blind_sector_min_tracks == 0 || facts.detection_bearings.is_empty() {
+        // But whoever waits until something is seen has to do so then, too.
+        let nothing = facts.detection_bearings.is_empty();
+        if c.blind_sector_min_tracks == 0 || (nothing && hold > 0) {
             return None;
         }
         let now = facts.event_ns;
+        // Somebody in the middle of all that was blind shows that the cover is
+        // gone; there may be nobody in some of the directions.
+        let near = |b: &f64| {
+            self.middle
+                .is_some_and(|m| wrap_deg(b - m).abs() <= Self::SEES_AGAIN_DEG)
+        };
+        if hold == 0 && facts.detection_bearings.iter().any(near) {
+            for sector in &mut self.sectors {
+                sector.blind_ns = None;
+            }
+        }
         let mut sum = (0.0, 0.0);
         for (k, sector) in self.sectors.iter_mut().enumerate() {
             let center = k as f64 * 360.0 / Self::COUNT as f64;
-            let count = |bearings: &[f64]| {
-                bearings
-                    .iter()
-                    .filter(|&&b| wrap_deg(b - center).abs() <= Self::HALF_WIDTH_DEG)
-                    .count()
+            let within = |bearings: &[f64], half_width_deg: f64| {
+                let near = |b: &&f64| wrap_deg(**b - center).abs() <= half_width_deg;
+                bearings.iter().filter(near).count()
             };
-            if count(&facts.detection_bearings) > 0 {
+            let count = |bearings: &[f64]| within(bearings, Self::HALF_WIDTH_DEG);
+            // Somebody at the edge of a cover does not show that it is gone.
+            let still_blind = hold == 0
+                && sector.blind_ns.is_some()
+                && within(&facts.detection_bearings, Self::SEES_AGAIN_DEG) == 0;
+            if count(&facts.detection_bearings) > 0 && !still_blind {
                 *sector = Sector {
                     last_detection_ns: Some(now),
                     ..Sector::default()
@@ -725,13 +755,17 @@ impl SectorMonitor {
             {
                 sector.blind_ns = Some(now);
             }
-            if sector.blind_ns.is_some_and(|t| now - t <= Self::HOLD_NS) {
+            if sector
+                .blind_ns
+                .is_some_and(|t| hold == 0 || now - t <= hold)
+            {
                 self.blind.push(center);
                 sum.0 += center.to_radians().cos();
                 sum.1 += center.to_radians().sin();
             }
         }
-        (!self.blind.is_empty()).then(|| sum.1.atan2(sum.0).to_degrees().round())
+        self.middle = (!self.blind.is_empty()).then(|| sum.1.atan2(sum.0).to_degrees().round());
+        self.middle
     }
 
     fn is_blind(&self, bearing_deg: f64) -> bool {
@@ -1370,6 +1404,53 @@ mod tests {
         assert_eq!(health.faults, vec!["blind_sector"]);
         let health = monitor.frame(sector_scan(102, &[0.0, 90.0], &[], 0));
         assert!(health.faults.is_empty());
+    }
+
+    #[test]
+    fn a_blind_direction_can_last_until_something_is_seen_there() {
+        let mut monitor = HealthMonitor::new(HealthConfig {
+            blind_sector_hold_ns: 0,
+            ..HealthConfig::default()
+        });
+        let all = [0.0, 60.0, 90.0, 120.0];
+        for k in 0..10 {
+            monitor.frame(sector_scan(k, &all, &[], k));
+        }
+        for k in 10..15 {
+            monitor.frame(sector_scan(k, &all[..1], &all[1..], 9));
+        }
+        for k in 15..500 {
+            // Nobody at all for a while does not end it, either.
+            let around = if k < 300 { &all[..1] } else { &[] };
+            let health = monitor.frame(sector_scan(k, around, &[], 0));
+            assert_eq!(health.blind_direction_deg, Some(90.0));
+        }
+        // Somebody at its edge does not end it, but in the middle.
+        let health = monitor.frame(sector_scan(501, &[0.0, 50.0], &[], 0));
+        assert_eq!(health.faults, vec!["blind_sector"]);
+        let health = monitor.frame(sector_scan(502, &[0.0, 90.0], &[], 0));
+        assert!(health.faults.is_empty());
+        // Lost at 30 to 90 degrees. Then somebody in the middle shows that
+        // it is over, though nobody is in some of the directions.
+        let some = [30.0, 35.0, 40.0, 90.0];
+        for k in 510..530 {
+            monitor.frame(sector_scan(k, &[180.0, 30.0, 35.0, 40.0, 90.0], &[], k));
+        }
+        for k in 530..536 {
+            monitor.frame(sector_scan(k, &[180.0], &some, 529));
+        }
+        assert!(monitor.sectors.blind.contains(&0.0) && monitor.sectors.blind.contains(&60.0));
+        let health = monitor.frame(sector_scan(537, &[180.0, 40.0], &[], 0));
+        assert!(health.faults.is_empty());
+        // The whole LiDAR is covered.
+        for k in 540..560 {
+            monitor.frame(sector_scan(k, &all, &[], k));
+        }
+        for k in 560..565 {
+            monitor.frame(sector_scan(k, &[], &all, 559));
+        }
+        let health = monitor.frame(sector_scan(600, &[], &[], 0));
+        assert!(health.blind_direction_deg.is_some());
     }
 
     #[test]

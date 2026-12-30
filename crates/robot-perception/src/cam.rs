@@ -147,6 +147,9 @@ pub struct TrackerOverrides {
     /// Health: `blind_sector` when this many tracks are lost in a direction
     /// without detections; 0 disables.
     pub health_blind_sector_tracks: Option<usize>,
+    /// Health: `blind_sector` lasts at most this long (ms) without a detection
+    /// there; 0: until there is one.
+    pub health_blind_sector_hold_ms: Option<i64>,
     /// Health: `heading_error` from this many within a minute; 0 disables.
     pub health_heading_errors: Option<usize>,
     /// Health: `pose_delay` above this many ms; 0 disables.
@@ -485,6 +488,9 @@ fn engine_config(
     }
     if let Some(value) = overrides.health_blind_sector_tracks {
         config.health.blind_sector_min_tracks = value;
+    }
+    if let Some(value) = overrides.health_blind_sector_hold_ms {
+        config.health.blind_sector_hold_ns = value * 1_000_000;
     }
     if let Some(value) = overrides.health_heading_errors {
         config.health.heading_errors_per_minute = value;

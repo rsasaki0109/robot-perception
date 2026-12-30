@@ -256,6 +256,11 @@ struct TrackerArgs {
     /// tracks were seen within the last second; 0 disables. Default 3.
     #[arg(long)]
     health_blind_sector_tracks: Option<usize>,
+    /// Health: `blind_sector` ends this long (ms) after the people there were
+    /// lost, as they may have left; 0: not before something is detected
+    /// there again. Default 5000.
+    #[arg(long)]
+    health_blind_sector_hold_ms: Option<i64>,
     /// Health: `heading_error` when the ego heading was off this many times
     /// within a minute; 0 disables. Default 3.
     #[arg(long)]
@@ -373,6 +378,7 @@ impl TrackerArgs {
             health_max_latency_ms: self.health_max_latency_ms,
             health_min_hit_rate: self.health_min_hit_rate,
             health_blind_sector_tracks: self.health_blind_sector_tracks,
+            health_blind_sector_hold_ms: self.health_blind_sector_hold_ms,
             health_heading_errors: self.health_heading_errors,
             health_max_pose_delay_ms: self.health_max_pose_delay_ms,
             health_max_refused_share: self.health_max_refused_share,
