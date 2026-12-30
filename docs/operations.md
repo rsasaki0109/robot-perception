@@ -1160,13 +1160,15 @@ Measured on 71 pieces of CODa with 6299 scans (10.5 min at 10 Hz, a 128-ring LiD
 | half left | 40, 90, 180, 360 degrees | 0 of 64 |
 
 - All were found after 1.0 s, and were over with the first free scan.
+- In a simulated drive with Nav2 at up to 0.8 m/s (Jazzy, a corridor 10 m wide, nobody around, the left half covered for 8 s: `scripts/nav2/drive.py --sensor lidar --cloud --cover 0 --stop-when-blind`), the robot
+  stood after 1.8 to 1.9 s and 1.1 to 1.3 m in 6 of 6 runs, and drove on 0.3 to 0.5 s after the cover was gone. Without `stop_when_blind` it drove on in 3 of 3. In 18 runs past one person without
+  a cover the node held nothing back, and the robot took as long as without it. The clouds there are computed: the ground, two walls and a cylinder for the person.
 - **Without a cover it was never blind**, also with only 16 of the rings, and without the points beyond 30, 20, 10 or 5 m. But the limits were chosen on these recordings, and 10 min are not much. In four places something
   passed the LiDAR at about 0.4 m and hid a part of 30 degrees, for up to 3 scans in a row. So the wait is 1 s. Somebody who stands that close for longer stops the robot.
 - With `min_range` 1 m instead of 0.5 m, 9 of the 71 pieces have a false alarm.
 - **Not found:** a cover narrower than 40 degrees, a film or dirt that lets half of the points through, and a plate further away than 0.5 m.
 - Real covers, indoor recordings and other LiDARs were not tested. Glass, black walls or an open place without ground in view may give so few points that it looks like a cover. So look at `/diagnostics` for a while before you set `stop_when_blind`.
 - On the way through the node the detections lose 1.4 to 1.5 ms (median; 5 ms at most), and it takes 4 % of a core for 28800 points at 10 Hz and 10 % for 131072 at 20 Hz.
-- The drive with Nav2 was not simulated with this node. It stops the detections as `image_check_node` does.
 
 ### Ego-pose jumps
 

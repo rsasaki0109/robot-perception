@@ -1,10 +1,11 @@
+import math
 import random
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, image_box, scenario, stop, summary  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, image_box, scenario, stop, summary  # noqa: E402
 
 
 class Still:
@@ -66,6 +67,29 @@ class SimulationTest(unittest.TestCase):
         after = [b for a, b in zip(seen, seen[1:]) if not a]
         self.assertAlmostEqual(after.count(False) / len(after), 0.85, delta=0.03)
         self.assertFalse(any(misses.found(15, noise) for _ in range(20)))
+
+    def test_point_clouds(self):
+        import numpy as np
+
+        def horizontal(points):
+            """Of the ring that looks up the most."""
+            return np.hypot(points[-1024:, 0], points[-1024:, 1])
+
+        robot, walls = {"x": 3.0, "y": 1.0, "a": math.pi / 2}, (0.0, 0.0, 0.0)
+        free = cloud(robot, walls, [], False)
+        self.assertEqual(free.shape, (16 * 1024, 3))
+        self.assertAlmostEqual(np.nanmin(free[:, 2]), -0.6, places=5)  # the ground
+        flat = horizontal(free)
+        self.assertAlmostEqual(flat[0], 4.0, places=4)  # it looks at the left wall
+        self.assertAlmostEqual(flat[512], 6.0, places=4)
+        self.assertTrue(np.isnan(flat[256]))  # along the corridor
+        # Somebody 2 m to the right.
+        flat = horizontal(cloud(robot, walls, [(5.0, 1.0)], False))
+        self.assertAlmostEqual(flat[768], 1.75, places=4)
+        self.assertTrue(np.isnan(flat[256]))
+        left = cloud(robot, walls, [], True).reshape(16, 1024, 3)
+        self.assertTrue(np.isnan(left[:, 1:512]).all())
+        np.testing.assert_array_equal(left[:, 513:], free.reshape(16, 1024, 3)[:, 513:])
 
     def test_summary(self):
         run = {"kind": "stands", "closest_m": 0.4, "speed": 0.0, "seconds": 12.2, "arrived": True}

@@ -31,6 +31,9 @@ the parameter of person_detector; with --own-detector that of image_check_node, 
 With --sensor lidar --cover 0, everything on the left of the LiDAR is covered instead, where four people stand along the way, and
 --stop-when-blind is the parameter of the tracker node.
 
+With --cloud the LiDAR also gives point clouds (the ground, two walls and the people), and the detections go through
+lidar_check_node, which then has --stop-when-blind instead. With --cover 0 nobody is around at all.
+
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
 does by default, the path is planned again every second.
@@ -61,6 +64,7 @@ CAMERA_X, CAMERA_Z = 0.2, 0.5
 MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
 WARNED = 0.6  # `distance` of approach_node
 BODY = 0.5
+LIDAR_Z, WALLS = 0.6, 5.0
 # Seconds per image with 2 threads of a 2.1 GHz Xeon, and width of the network's input.
 DETECTORS = {"yolox_tiny": (0.037, 416), "yolox_s": (0.109, 640)}
 ARRIVES = 0.03  # until an image has reached the detector
@@ -102,6 +106,31 @@ def image_box(ahead, left, tall, pitch, noise, focal, rough=0.02):
     if x1 - x0 < 0.4 * focal * BODY / ahead or y1 - y0 < 20:
         return None
     return x0, y0, x1, y1
+
+
+def cloud(robot, walls, people, covered, rings=16, columns=1024):
+    """Points (n, 3) as float32 in the frame of a LiDAR in the middle of the robot, LIDAR_Z above the ground, nan where it
+    gets none. walls: (x, y, heading) of the middle between two endless ones; people: [(x, y)]; covered: its left."""
+    import numpy as np
+
+    turn = np.arange(columns) * 2 * math.pi / columns
+    # Horizontal distance to the walls, or to somebody in front of them.
+    x, y, heading = walls
+    across = math.cos(heading) * (robot["y"] - y) - math.sin(heading) * (robot["x"] - x)
+    sideways = np.sin(turn + robot["a"] - heading)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        flat = np.maximum((WALLS - across) / sideways, (-WALLS - across) / sideways)
+        for other in people:
+            dx, dy = other[0] - robot["x"], other[1] - robot["y"]
+            along = dx * np.cos(turn + robot["a"]) + dy * np.sin(turn + robot["a"])
+            half = np.sqrt((BODY / 2) ** 2 - (dx * dx + dy * dy - along * along))  # nan: beside them
+            flat = np.where((half >= 0) & (along > half), np.minimum(flat, along - half), flat)
+        up = np.radians(np.linspace(-20, 10, rings))[:, None]
+        flat = np.where(up < 0, np.minimum(flat, LIDAR_Z / np.tan(-up)), flat)
+    flat = np.where(flat < 50, flat, np.nan)
+    if covered:
+        flat[:, 1:columns // 2] = np.nan
+    return np.stack([flat * np.cos(turn), flat * np.sin(turn), flat * np.tan(up)], axis=-1).reshape(-1, 3).astype("<f4")
 
 
 class Misses:
@@ -214,7 +243,10 @@ def main():
     parser.add_argument("--cover", type=int, metavar="K", help="covers the lens of camera K (0: the first; needs --network) or the left of the LiDAR in every run")
     parser.add_argument("--stop-when-blind", action="store_true", help="with --cover: parameter of the detector or the tracker node")
     parser.add_argument("--own-detector", action="store_true", help="with --network: like a detector without that parameter")
+    parser.add_argument("--cloud", action="store_true", help="with --sensor lidar: point clouds, and lidar_check_node")
     args = parser.parse_args()
+    if args.cloud and args.sensor != "lidar":
+        parser.error("--cloud needs --sensor lidar")
     if args.cover is not None and args.sensor != "lidar" and not (args.network and 0 <= args.cover < len(args.yaws)):
         parser.error("--cover needs --network and the number of a camera, or --sensor lidar")
     if args.network and not (args.detector and args.images):
@@ -233,7 +265,7 @@ def main():
     from nav2_msgs.action import ComputePathToPose, FollowPath
     from nav_msgs.msg import Odometry
     from rclpy.action import ActionClient
-    from sensor_msgs.msg import CameraInfo, Image
+    from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
     from std_msgs.msg import Bool
     from tf2_ros import TransformBroadcaster
     from vision_msgs.msg import (Detection2D, Detection2DArray, Detection3D, Detection3DArray,
@@ -249,12 +281,13 @@ def main():
     names = [f"camera{k}" for k in range(len(args.yaws))] if len(args.yaws) > 1 else []
     sensors = list(zip([name + "/" for name in names] or [""], map(math.radians, args.yaws))) if camera else [("", 0.0)]
     calibration = {name: node.create_publisher(CameraInfo, name + "camera_info", 10) for name, _ in sensors}
-    detections = {name: node.create_publisher(Detection2DArray if camera else Detection3DArray, name + "detections", 10)
+    detections = {name: node.create_publisher(Detection2DArray if camera else Detection3DArray, name + ("detections_in" if args.cloud and args.stop_when_blind else "detections"), 10)
                   for name, _ in sensors}
+    clouds = node.create_publisher(PointCloud2, "points", 1) if args.cloud else None
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": []}
+             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "walls": (0.0, 0.0, 0.0)}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -409,6 +442,12 @@ def main():
                     detector.add(name, now + ARRIVES, array)
                 else:
                     waiting.append((now + DELAY, name, array))
+            if clouds:
+                points = cloud(robot, world["walls"], [person] if person else [], world["covered"][0] <= now < world["covered"][1])
+                message = PointCloud2(height=1, width=len(points), point_step=12, row_step=12 * len(points), data=points.tobytes())
+                message.header.stamp, message.header.frame_id = stamp, "base_link"
+                message.fields = [PointField(name=n, offset=4 * k, datatype=PointField.FLOAT32, count=1) for k, n in enumerate("xyz")]
+                clouds.publish(message)
             if person:
                 world["trace"].append([round(v, 2) for v in (
                     robot["x"], robot["y"], robot["a"], robot["v"], *person, *tracked(person))])
@@ -452,8 +491,12 @@ def main():
         try:
             start(sys.executable, "-m", "robot_perception_ros.tracker_node", "--ros-args",
                   "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}",
-                  "-p", f"stop_when_blind:={str(args.stop_when_blind).lower()}",
+                  "-p", f"stop_when_blind:={str(args.stop_when_blind and not args.cloud).lower()}",
                   *(("-p", f"cameras:={json.dumps(names)}") if camera and names else ()))
+            if args.cloud:
+                # It passes the detections on only with stop_when_blind.
+                start(sys.executable, "-m", "robot_perception_ros.lidar_check_node", "--ros-args",
+                      "-p", f"stop_when_blind:={str(args.stop_when_blind).lower()}")
             if photos:
                 start("nice", "-n", str(args.nice), sys.executable, "-m", "robot_perception_ros.detector_node", "--ros-args",
                       "-r", "__ns:=/load", "-p", f"model:={args.network}", "-p", f"threads:={args.threads}",
@@ -521,7 +564,10 @@ def main():
                 goal.pose.orientation.z, goal.pose.orientation.w = math.sin(robot["a"] / 2), math.cos(robot["a"] / 2)
                 world["person"] = (x0 + c * x - s * y, y0 + s * x + c * y, c * vx - s * vy, s * vx + c * vy,
                                    time.monotonic())
-                if args.cover is not None and not camera:  # the person on the right
+                world["walls"] = x0, y0, robot["a"]
+                if args.cloud and args.cover is not None:
+                    world["person"] = None
+                elif args.cover is not None and not camera:  # the person on the right
                     world["person"] = (*(x0 + c * x + s * abs(y), y0 + s * x - c * abs(y)), 0.0, 0.0, time.monotonic())
                     # Those of the last run stay: gone at once, they would look like covered ones.
                     world["group"] = world["group"][-4:] + [(x0 + c * a - s * b, y0 + s * a + c * b) for a, b in ((2, 3), (4, 4), (6, 3), (8, 4))]
@@ -531,7 +577,7 @@ def main():
                 if args.cover is not None:
                     world["covered"] = tuple(began + t for t in COVERED)
                 arrived = drive(goal, 40)
-                runs.append({"kind": kind, "closest_m": round(world["closest"], 3), "speed": round(world["speed"], 2),
+                runs.append({"kind": kind, "closest_m": round(min(world["closest"], 99.0), 3), "speed": round(world["speed"], 2),
                              "arrived": arrived, "warned_s": world["ahead"] and round(world["ahead"], 1),
                              "seconds": round(time.monotonic() - began, 1), "tall": round(world["tall"], 2),
                              "pitch": round(world["pitch"], 4), "trace": world["trace"]})
