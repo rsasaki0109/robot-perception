@@ -93,6 +93,7 @@ The detector says in its log how long an image takes. If they come faster, it ta
 | `classes` | `["person"]` | also `bicycle`, `car`, `motorcycle`, `bus`, `truck`; the tracker needs them in its `class_map` |
 | `compressed` | `false` | take JPEG or PNG from `image/compressed` |
 | `colors` | `true` | tell the tracker what people wear (topic `colors`), so that [those who cross](../../docs/camera-only.md#people-who-cross) keep their ids more often |
+| `check_images` | `true` | warn in `/diagnostics` when the images are dark, covered, blurred or always the same: [a camera that cannot see](../../docs/camera-only.md#a-camera-that-cannot-see) |
 | `cameras` | `[""]` | names of several cameras, `<name>/image` each; the time for an image counts for every one |
 
 Uncompressed images of 1 MB and more often do not arrive if the camera's driver publishes them as best effort: in a test on one computer, 12 to 15 of 80 came
@@ -113,6 +114,7 @@ OK      /camera/camera_info: 1242x375, frame optical
 OK      place of optical: 1.17 m above the ground by TF and ground_z (-1.73). Compare it with a ruler
 OK      /detections: 10.0 images a second
 OK      delay of the boxes: 66 ms after the time stamp of their image
+OK      image: neither dark, covered, blurred nor frozen
 OK      people: 758 boxes
 CHECK   camera_height: 1.78 m above the ground (+- 0.13, 19 people), TF and ground_z say 1.17 m
         If a ruler agrees, and the people do not stand on a pavement, this puts it right. Then check again:

@@ -464,7 +464,30 @@ images. If they overlap, the engine [notices](#is-the-camera-where-you-think).
   the sides and in the back it knows nothing.
 - **No box, no person.** Keep a sensor for obstacles: a camera that finds no people says nothing about walls, glass or a dog.
 - When the camera is covered, health becomes `degraded` (`all_tracks_missed`) after 3 images if at least two people were followed, and they are held.
-  With nobody in view, a dark image cannot be told from an empty room.
+  With nobody in view, the engine cannot tell this from an empty room. The detector node [can](#a-camera-that-cannot-see).
+
+## A camera that cannot see
+
+A lens cap, a dirty lens or a driver that repeats its last image look like an empty room: no boxes. So `detector_node` looks at the images themselves and says in `/diagnostics` when, for 3 s, at least
+80 % of them had nothing to see in 45 % of the image or more (`too dark`, `too bright`, `nothing to see`), were `blurred`, or were `always exactly the same`. `check_camera` shows it, too.
+
+On KITTI, CODa and Argoverse 2 (2326 images in 16 pieces, by day) **no image was taken for a bad one**, with room to spare: at most 11 % of an image had nothing in it, and the sharpness was at least 0.53 where the limit is 0.3.
+117 of them were spoilt on purpose, with the noise of a camera added; what `yolox_s` still finds is from 52 of the 2326:
+
+| The image | Taken for a bad one | People found, of those in the good image |
+| --- | --- | --- |
+| black, taped over, a hand on the lens | 100 % | 0 % |
+| 80 % / half of it taped over | 100 / 100 % | 17 / 52 % |
+| 1/20, 1/10, 1/5 of the light | 100 / 50 / 4 % | 29 / 66 / 86 % |
+| 12, 6, 3 times too bright | 75 / 48 / 7 % | 9 / 45 / 92 % |
+| blurred by 16, 8, 4, 2 pixels (of 1242) | 100 / 97 / 27 / 0 % | 0 / 20 / 69 / 90 % |
+| fog that leaves 5, 15, 30 % of the contrast | 100 / 11 / 0 % | 15 / 72 / 88 % |
+
+- These are computed, not real dirt, drops or nights, and there were no indoor images. A plain wall right in front of the camera may well be taken for a cover.
+- A small spot on the lens, or tape over less than about 45 % of the image, is not noticed.
+- It only warns: the detections go on, and the Nav2 layer does not stop for it. Let the robot react to the status `person_detector: image` if it must not drive blind.
+- A simulated camera without noise that stands still gives the same image again and again. Set `check_images: false` there.
+- It takes about 2 ms for an image. With your own detector there is no such check.
 
 ## Use it
 

@@ -15,7 +15,7 @@ from rclpy.parameter import Parameter  # noqa: E402
 from sensor_msgs.msg import CompressedImage, Image  # noqa: E402
 from vision_msgs.msg import Detection2DArray  # noqa: E402
 
-from robot_perception_ros import colors, images, yolox  # noqa: E402
+from robot_perception_ros import check, check_camera, colors, images, lens, yolox  # noqa: E402
 from robot_perception_ros.camera import Source, read  # noqa: E402
 from robot_perception_ros.detector_node import DetectorNode, colors_of, message_of  # noqa: E402
 
@@ -124,6 +124,51 @@ def test_raw_output_of_the_network():
     np.testing.assert_allclose(box, [10, 2, 18, 18])
 
 
+def scene(seed=0, light=1.0, add=0.0, blur=0):
+    """640 x 480 pixels of boxes in all brightnesses, with the noise of a camera."""
+    r = np.random.default_rng(7)
+    pixels = np.full((480, 640), 120.0)
+    for _ in range(250):
+        x, y, w, h = r.integers(0, 600), r.integers(0, 440), r.integers(10, 120), r.integers(10, 90)
+        pixels[y:y + h, x:x + w] = r.uniform(10, 245)
+    for _ in range(3 if blur else 0):
+        for axis in (0, 1):
+            pixels = sum(np.roll(pixels, k, axis) for k in range(-blur, blur + 1)) / (2 * blur + 1)
+    pixels = pixels * light + add + np.random.default_rng(seed).normal(0, 1.5, pixels.shape)
+    return np.repeat(np.clip(pixels, 0, 255).astype(np.uint8)[..., None], 3, 2)
+
+
+def taped(seed):
+    pixels = scene(seed)
+    pixels[:, :380] = scene(seed, 0.0, 90.0)[:, :380]
+    return pixels
+
+
+@pytest.mark.parametrize("wrong, make", [
+    (None, scene), (None, lambda k: scene(k, 0.4)), (None, lambda k: scene(k, 0.5, 120.0)), (None, lambda k: scene(k, blur=1)),
+    ("dark", lambda k: scene(k, 0.0, 3.0)), ("bright", lambda k: scene(k, 1.0, 250.0)), ("covered", taped),
+    ("blurred", lambda k: scene(k, blur=10)), ("frozen", lambda k: scene(0)),
+    (None, lambda k: np.zeros((4, 6, 3), np.uint8) + k)])  # too small to tell
+def test_images_that_show_nothing(wrong, make):
+    watch = lens.Watch()
+    for k in range(29):
+        watch.add(make(k), 0.1 * k)
+        assert watch.wrong() is None, "only for a moment"
+    for k in range(29, 40):
+        watch.add(make(k), 0.1 * k)
+    assert watch.wrong() == wrong
+    for k in range(40, 50):  # good again
+        watch.add(scene(k), 0.1 * k)
+    assert watch.wrong() is None
+
+
+def test_somebody_who_walks_past_the_lens_is_no_fault():
+    watch = lens.Watch()
+    for k in range(100):
+        watch.add(taped(k) if k % 40 < 20 else scene(k), 0.1 * k)
+        assert watch.wrong() is None
+
+
 @pytest.fixture
 def ros():
     rclpy.init()
@@ -199,3 +244,35 @@ def test_subscribes_the_way_the_camera_publishes(ros):
     finally:
         node.destroy_node()
         camera.destroy_node()
+
+
+def test_a_covered_camera_is_named(ros):
+    """In /diagnostics, and by check_camera."""
+    from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+
+    node = DetectorNode(lambda pixels: [], parameter_overrides=[Parameter("cameras", value=["left", "right"])])
+    camera, command, said = rclpy.create_node("camera_driver"), check_camera.CheckNode(), {}
+    command.tracker, command.seen = ("tracker", "/"), check.Seen(1.0, boxes=[check.Boxes("/left/detections"), check.Boxes("/right/detections")])
+    camera.create_subscription(DiagnosticArray, "/diagnostics", lambda m: (command.on_diagnostics(m), said.update(
+        {s.name: (s.level, s.message) for s in m.status})), 10)
+    publishers = {name: camera.create_publisher(Image, name + "/image", 1) for name in ("left", "right")}
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(camera)
+    try:
+        begin, k = time.monotonic(), 0
+        while time.monotonic() < begin + 20 and "covered" not in said.get("person_detector: right image", ("", ""))[1]:
+            for name, pixels in (("left", scene(k)), ("right", taped(k))):
+                publishers[name].publish(image("rgb8", pixels))
+            k += 1
+            until = time.monotonic() + 0.1
+            while time.monotonic() < until:
+                executor.spin_once(timeout_sec=0.02)
+    finally:
+        executor.shutdown()
+        for one in (node, camera, command):
+            one.destroy_node()
+    assert said["person_detector: left image"] == (DiagnosticStatus.OK, "ok")
+    assert said["person_detector: right image"] == (DiagnosticStatus.WARN, lens.SAYS["covered"])
+    left, right = command.seen.boxes
+    assert left.looks == (False, "ok") and right.looks == (True, lens.SAYS["covered"])
