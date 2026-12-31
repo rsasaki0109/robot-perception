@@ -450,10 +450,27 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
   | two cameras, 90 degrees each | 10 | 66 |
 
   The same setup gave 8 and 12 in two sets of 40 runs, so the first four rows do not differ clearly. Slower does not mean safer here: the robot is among the people for longer.
+- **Where to point the cameras: three with a view of 120 degrees, all around, were best.** Half of the runs with 6 people and half with 10. The best looking ones and those they compete with were run again with other movements:
+
+  | | people it drove towards, closer than 0.5 m, in 80 runs | in 80 new runs | arrived within 40 s, all runs |
+  | --- | --- | --- | --- |
+  | two, 90 degrees, 40 degrees to the left and right | 10 | 12 | 136 of 160 |
+  | two, 90 degrees, ahead and back | 12 | | 69 of 80 |
+  | two, 120 degrees, 60 degrees to the left and right | 9 | 11 | 143 of 160 |
+  | two, 120 degrees, ahead and back | 4 | 7 | 140 of 160 |
+  | three, 90 degrees, ahead and 80 degrees to each side | 8 | 5 | 148 of 160 |
+  | three, 90 degrees, ahead and 120 degrees to each side | 14 | | 69 of 80 |
+  | three, 120 degrees, ahead and 120 degrees to each side | **3** | **3** | 150 of 160 |
+
+  - With cameras all around, the people it still drove towards had all been in the image, and in 5 of the 6 cases it was at 0.3 m/s or less. Of the 11 with two cameras ahead and back, 10 came from outside the images, and the robot was faster in 7.
+  - With two cameras, ahead and back may be better than left and right if they see 120 degrees; the new runs do not show it clearly. **With 90 degrees do not do it:** it was no better, and in 1 of 40 runs with one person who crosses (`--kinds crosses`) the robot drove to within 0.22 m.
+    With the other places no robot drove closer than 0.5 m to somebody who crosses, in 40 runs each.
+  - Cameras whose images do not overlap [cannot be compared with each other](../ros2/robot_perception_ros#check-a-camera-after-mounting-it). Check the direction and the time stamps of each one yourself.
+  - The robot itself was not in the way of any camera.
 - **People who make way help only if all do.** 40 runs each with 6 and 10 people (`--yield`), people it drove towards when nobody / half of them / all make way: one camera 8 / 3 / 0, two (90 degrees) 3 / 5 / 0, three 4 / 1 / 1.
   When all do, it arrived among 10 people in only 12 to 14 of 20 runs. How they make way is made up, and some real people do not look. So the advice stays.
 - **With two or three cameras it did not happen among 3 people in these runs, but it did among more.** People also come from behind and walk past.
-- Among 6 or more people take a LiDAR, or drive only while somebody watches.
+- Among 6 or more people take a LiDAR, or drive only while somebody watches. That goes for cameras all around, too.
 - People who do not look also walked closer than 0.5 m to the robot by themselves, 14 to 20 times in the 60 runs of each row. Boxes are computed, not from images; things that hide people are not there.
 
 ### On the same cores

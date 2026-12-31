@@ -137,7 +137,7 @@ global_costmap:
   | 6 people, corridor 4 m wide | 21 of 24 | 16 of 24 |
 
   In narrow, busy corridors expect it to wait. Plan for people who do not make way: some do not look.
-  That is with a LiDAR. **With one camera do not drive among several people**: [people come close from the side and from behind](camera-only.md#among-several-people), where it does not see them, and it drives on. With two or three cameras it did not happen among 3 people, but it did among 6 and 10.
+  That is with a LiDAR. **With one camera do not drive among several people**: [people come close from the side and from behind](camera-only.md#among-several-people), where it does not see them, and it drives on. With two or three cameras it did not happen among 3 people, but it did among 6 and 10, least with three that see 120 degrees each and look all around.
 - Leave `require_tracks` at `true`. With `false` nothing on this page stops the robot.
 - When it stops for longer, Nav2 ends the action. It drives on by itself only if the goal is sent again, as Nav2's behaviour trees usually do.
 
