@@ -449,24 +449,44 @@ def test_late_poses_are_corrected_and_the_correction_is_published():
     assert any(v.key == "pose_delay_corrected_ms" and abs(float(v.value) - 150) < 15 for v in warnings)
 
 
+def four_on_the_left(message, covered):
+    """The standing person and three more; not with a cover on the left."""
+    for k in range(3):
+        detection = copy.deepcopy(message.detections[0])
+        detection.bbox.center.position.x = 1.0 + 2 * k
+        detection.bbox.center.position.y = 4.0 + k % 2
+        message.detections.append(detection)
+    if covered:
+        message.detections = [d for d in message.detections if d.bbox.center.position.y < 0.0]
+
+
+def longest_gap(scene):
+    times = [m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 for m in scene.tracks]
+    return max(b - a for a, b in zip(times, times[1:]))
+
+
 @pytest.mark.parametrize("stop", [True, False])
 def test_no_tracks_while_a_side_of_the_lidar_is_covered(stop):
     """Four people on the left. It is covered from scan 20 to 45, 2.5 s."""
-    def change(message, covered):
-        for k in range(3):
-            detection = copy.deepcopy(message.detections[0])
-            detection.bbox.center.position.x = 1.0 + 2 * k
-            detection.bbox.center.position.y = 4.0 + k % 2
-            message.detections.append(detection)
-        if covered:
-            message.detections = [d for d in message.detections if d.bbox.center.position.y < 0.0]
-    changes = {k: functools.partial(change, covered=20 <= k < 45) for k in range(70)}
+    changes = {k: functools.partial(four_on_the_left, covered=20 <= k < 45) for k in range(70)}
     scene = run_scene(Parameter("stop_when_blind", value=stop), scans=70, changes=changes)
-    times = [m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 for m in scene.tracks]
-    gap = max(b - a for a, b in zip(times, times[1:]))
+    gap = longest_gap(scene)
     said = any("no tracks are published" in text for _, text in scene.messages())
     if stop:
         # 2.5 s of cover, found after half a second; and 0.3 s more, as a single detection may be false.
         assert 1.9 < gap < 2.8 and said, "after half a second, until they are seen again"
     else:
         assert gap < 1.0 and not said
+
+
+@pytest.mark.parametrize("covered", [True, False])
+def test_a_crash_of_the_engine_does_not_end_a_cover(covered):
+    """The cover: from scan 20 to 80. The engine is killed at scan 35 and runs again about 1 s later."""
+    changes = {k: functools.partial(four_on_the_left, covered=covered and 20 <= k < 80) for k in range(105)}
+    scene = run_scene(Parameter("stop_when_blind", value=True), scans=105, crash_at=35, changes=changes)
+    assert any("engine exited" in text for _, text in scene.messages())
+    gap = longest_gap(scene)
+    if covered:
+        assert 5.4 < gap < 6.3, "from half a second after it came until they are seen again"
+    else:
+        assert gap < 3.0, "only until the engine runs again"

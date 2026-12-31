@@ -364,6 +364,7 @@ In recordings of 40 more such approaches with the camera, one was missed and nin
 | `engine_timeout` | `5.0` | seconds without a reaction to a scan before the engine counts as hung and is restarted (0 disables) |
 | `restart_engine` | `true` | restart the engine process when it exits (0.5 s back-off, doubling up to 10 s); published ids stay unique |
 | `ids_since` | `0.0` | a time (`time.monotonic()`) before the first start of the node, set by the launch file: ids then begin at 100 for every second since, so that a node that is started again does not use old ids (0: begin at 1) |
+| `state_file` | empty | with `stop_when_blind`: a file for the direction that is blind, set by the launch file, so that a node that is started again [stays stopped](../../docs/operations.md#stop-while-a-side-is-blind). Empty: only a new engine knows it |
 | `max_speed_mps` | `4.0` | reset a track's velocity above this horizontal speed (0 disables) |
 | `class_accel_spectral_density` | 10 for vehicles and bicycles | motion noise (m²/s³) of single engine classes, as `class=value`; other classes use the value in `engine_args`. `[""]`: none (also for the next three) |
 | `class_initial_velocity_variance` | 100 for vehicles, 25 for bicycles | the same for the velocity variance (m²/s²) of a new track |

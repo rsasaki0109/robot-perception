@@ -58,7 +58,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection2DArray, Detection3DArray
 from visualization_msgs.msg import MarkerArray
 
-from robot_perception_ros import camera, convert, detections, markers, tracks
+from robot_perception_ros import blind, camera, convert, detections, markers, tracks
 from robot_perception_ros.templates import ArrayWriter
 
 
@@ -115,6 +115,8 @@ class TrackerNode(Node):
         self.stop_when_blind = p("stop_when_blind", False).value and not self.camera_only
         if self.stop_when_blind:
             engine_args += ["--health-blind-sector-hold-ms", "0"]
+        state_file = p("state_file", "").value
+        self.blind = blind.BlindDirection(state_file if self.stop_when_blind else "")
         fgo_lag = p("fgo_lag", 0).value
         if fgo_lag > 0:
             engine_args += ["--fgo-lag", str(fgo_lag)]
@@ -224,10 +226,11 @@ class TrackerNode(Node):
         self.create_timer(0.2, self.supervise_engine)
 
     def start_engine(self):
-        self.get_logger().info("starting engine: " + " ".join(self.command))
+        command = self.command + self.blind.engine_args()
+        self.get_logger().info("starting engine: " + " ".join(command))
         # In its own session, so that Ctrl-C reaches only this node; the engine
         # ends when its input closes, also if the node is killed.
-        engine = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        engine = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, bufsize=1, start_new_session=True)
         with self.engine_lock:
             self.engine = engine
@@ -503,6 +506,7 @@ class TrackerNode(Node):
                 self.correction_pub.publish(
                     self.transform_message(frame, frame["pose_correction"] or convert.IDENTITY_4X4))
             direction = (frame["health"] or {}).get("blind_direction_deg") if self.stop_when_blind else None
+            self.blind.set(direction)
             if direction is None:
                 self.publish(frame)
             else:
@@ -532,6 +536,10 @@ class TrackerNode(Node):
 
     def publish_diagnostics(self):
         health, problems = self.health.take()
+        if self.blind.degrees is not None:
+            self.blind.save()
+        if self.blind.problem:
+            problems.append((convert.DIAGNOSTIC_WARN, f"after a restart the robot would not know what is blind: {self.blind.problem}"))
         overload, delay_values = self.backlog.take()
         problems.extend(overload)
         unknown, class_values = self.ignored_classes.report()
