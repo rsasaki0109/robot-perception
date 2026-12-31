@@ -43,7 +43,8 @@ class ImageCheckNode(ImageNode):
             publisher.publish(data)
 
     def look(self, message, view):
-        view.last = now = time.monotonic()
+        now = time.monotonic()
+        view.touch(now)
         if now - self.looked.get(view.name, -EVERY_S) < EVERY_S:
             return
         self.looked[view.name] = now

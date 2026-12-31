@@ -140,7 +140,7 @@ Without the launch file: `ros2 run robot_perception_ros lidar_check_node`, with 
 
 | parameter | default | |
 | --- | --- | --- |
-| `stop_when_blind` | `false` | pass no detections on while the LiDAR cannot see, or no cloud comes for 2 s. The launch argument counts, not the file |
+| `stop_when_blind` | `false` | pass no detections on while the LiDAR cannot see, or no cloud comes for 1 s, and until it [has seen well](../../docs/operations.md#a-cover-with-another-fault) for 0.5 s. The launch argument counts, not the file |
 | `ignore` | `[""]` | where the robot itself is in the way or the LiDAR does not look, counterclockwise in degrees of the cloud's frame: `["150:-150"]` is 60 degrees behind |
 | `min_range` | `0.5` | points closer than this (m) do not count as seen |
 
