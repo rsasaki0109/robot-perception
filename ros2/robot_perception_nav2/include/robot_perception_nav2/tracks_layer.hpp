@@ -49,7 +49,7 @@ private:
   std::vector<Circle> circles_;
 
   double radius_, vehicle_radius_, prediction_time_, min_speed_, min_speed_deviations_, max_uncertainty_, max_age_;
-  int prediction_cost_, uncertainty_cost_;
+  int prediction_cost_;
   bool require_tracks_, block_behaviors_;
 };
 
