@@ -114,7 +114,7 @@ def image_box(ahead, left, tall, pitch, noise, focal, rough=0.02):
     return x0, y0, x1, y1
 
 
-def cloud(robot, walls, people, covered, rings=16, columns=1024, things=()):
+def cloud(robot, walls, people, covered, rings=16, columns=1024, things=(), beside=WALLS):
     """Points (n, 3) as float32 in the frame of a LiDAR in the middle of the robot, LIDAR_Z above the ground, nan where it
     gets none. walls: (x, y, heading) of the middle between two endless ones; people: [(x, y)], and things, which are thinner; covered: its left."""
     import numpy as np
@@ -125,7 +125,7 @@ def cloud(robot, walls, people, covered, rings=16, columns=1024, things=()):
     across = math.cos(heading) * (robot["y"] - y) - math.sin(heading) * (robot["x"] - x)
     sideways = np.sin(turn + robot["a"] - heading)
     with np.errstate(divide="ignore", invalid="ignore"):
-        flat = np.maximum((WALLS - across) / sideways, (-WALLS - across) / sideways)
+        flat = np.maximum((beside - across) / sideways, (-beside - across) / sideways)
         for other, radius in [(p, BODY / 2) for p in people] + [(t, THING / 2) for t in things]:
             dx, dy = other[0] - robot["x"], other[1] - robot["y"]
             along = dx * np.cos(turn + robot["a"]) + dy * np.sin(turn + robot["a"])
@@ -260,14 +260,16 @@ def main():
     parser.add_argument("--cloud", action="store_true", help="with --sensor lidar: point clouds, and lidar_check_node")
     parser.add_argument("--layers", choices=("tracks", "obstacles", "both"), default="tracks", help="of the costmaps; the obstacle layer needs --cloud")
     parser.add_argument("--things", type=int, default=0, help="with --cloud: so many posts, 0.3 m thick, 0.7 to 1.5 m beside the way of every run")
+    parser.add_argument("--open", action="store_true", help="with --cloud: no walls, so that many rays never come back")
+    parser.add_argument("--no-ground", action="store_true", help="the obstacle layer does not clear with points on the ground")
     parser.add_argument("--tree", nargs="?", const="", metavar="XML", help="drive with bt_navigator and behavior_server: Nav2's default behaviour tree, or this one")
     parser.add_argument("--local-only", action="store_true", help="the layer in the local costmap only, as its README advises")
     parser.add_argument("--covered", type=float, default=COVERED[1] - COVERED[0], help="with --cover: for how long (s)")
     args = parser.parse_args()
     if args.cloud and args.sensor != "lidar":
         parser.error("--cloud needs --sensor lidar")
-    if (args.layers != "tracks" or args.things) and not args.cloud:
-        parser.error("--layers and --things need --cloud")
+    if (args.layers != "tracks" or args.things or args.open) and not args.cloud:
+        parser.error("--layers, --things and --open need --cloud")
     if args.cover is not None and args.sensor != "lidar" and not (args.network and 0 <= args.cover < len(args.yaws)):
         parser.error("--cover needs --network and the number of a camera, or --sensor lidar")
     if args.network and not (args.detector and args.images):
@@ -470,7 +472,7 @@ def main():
                     waiting.append((now + DELAY, name, array))
             if clouds:
                 points = cloud(robot, world["walls"], [person] if person else [], world["covered"][0] <= now < world["covered"][1],
-                               things=world["things"])
+                               things=world["things"], beside=1e6 if args.open else WALLS)
                 message = PointCloud2(height=1, width=len(points), point_step=12, row_step=12 * len(points), data=points.tobytes())
                 message.header.stamp, message.header.frame_id = stamp, "lidar"
                 message.fields = [PointField(name=n, offset=4 * k, datatype=PointField.FLOAT32, count=1) for k, n in enumerate("xyz")]
@@ -506,6 +508,8 @@ def main():
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
     if args.layers != "tracks":
         settings = settings.replace("[tracks_layer, inflation_layer]", f"[obstacle_layer, {'tracks_layer, ' * (args.layers == 'both')}inflation_layer]")
+    if args.no_ground:
+        settings = settings.replace("observation_sources: points ground", "observation_sources: points")
     if args.local_only:
         local, planner = settings.split("planner_server:")
         settings = local + "planner_server:" + planner.replace("tracks_layer, inflation_layer]", "inflation_layer]")
