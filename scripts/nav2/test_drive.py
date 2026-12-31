@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, image_box, moved_blind, scenario, stop, summary  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, crowd, hidden, image_box, moved_blind, scenario, stop, summary, walked  # noqa: E402
 
 
 class Still:
@@ -94,6 +94,23 @@ class SimulationTest(unittest.TestCase):
         left = cloud(robot, walls, [], True).reshape(16, 1024, 3)
         self.assertTrue(np.isnan(left[:, 1:512]).all())
         np.testing.assert_array_equal(left[:, 513:], free.reshape(16, 1024, 3)[:, 513:])
+
+    def test_a_crowd(self):
+        people = crowd(10, 2.0, random.Random(1))
+        self.assertEqual(len(people), 10)
+        self.assertEqual({(vx > 0) - (vx < 0) for _, _, vx, vy in people if not vy}, {-1, 0, 1})
+        for person in people:
+            places = [walked(person, k / 10, 2.0) for k in range(600)]
+            for (x, y), (x1, y1) in zip(places, places[1:]):
+                self.assertTrue(-2 <= x <= 12 and abs(y) <= 1.6)
+                self.assertLessEqual(math.hypot(x1 - x, y1 - y), 0.14 + 1e-9)
+            self.assertAlmostEqual(math.dist(places[0], person[:2]), 0.0)
+        robot, near, far = {"x": 0.0, "y": 0.0}, (2.0, 0.1), (4.0, 0.0)
+        self.assertTrue(hidden(far, [near, far], robot))
+        self.assertFalse(hidden(near, [near, far], robot))
+        self.assertFalse(hidden((4.0, 2.0), [near], robot))
+        run = {"kind": "crowd", "people": 3, "closest_m": 0.4, "seconds": 12.2, "arrived": True, "stood_s": 1.0, "drove_into": 1, "walked_into": 2}
+        self.assertIn("| 3 | 2 | 2 | 12 / 12 s | 1.0 / 1.0 s | 0.40 / 0.40 m | 2 | 4 |", summary([run, run]))
 
     def test_summary(self):
         run = {"kind": "stands", "closest_m": 0.4, "speed": 0.0, "seconds": 12.2, "arrived": True}
