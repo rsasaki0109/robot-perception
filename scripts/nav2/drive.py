@@ -327,6 +327,7 @@ def main():
     parser.add_argument("--width", type=float, default=2 * WALLS, help="between the walls (m); without --cloud only the people turn there")
     parser.add_argument("--open", action="store_true", help="with --cloud: no walls, so that many rays never come back")
     parser.add_argument("--no-ground", action="store_true", help="the obstacle layer does not clear with points on the ground")
+    parser.add_argument("--no-reverse", action="store_true", help="the controller does not drive backwards")
     parser.add_argument("--tree", nargs="?", const="", metavar="XML", help="drive with bt_navigator and behavior_server: Nav2's default behaviour tree, or this one")
     parser.add_argument("--local-only", action="store_true", help="the layer in the local costmap only, as its README advises")
     parser.add_argument("--covered", type=float, default=COVERED[1] - COVERED[0], help="with --cover: for how long (s)")
@@ -541,7 +542,9 @@ def main():
                 if distance < CONTACT:
                     towards = robot["v"] * math.cos(math.atan2(y - robot["y"], x - robot["x"]) - robot["a"])
                     if towards > 0.1 and number not in world["why"]:
-                        world["why"][number] = why(world["history"], number)
+                        world["why"][number] = {
+                            **why(world["history"], number), "speed": round(robot["v"], 2),
+                            "left_deg": round(math.degrees(math.remainder(math.atan2(y - robot["y"], x - robot["x"]) - robot["a"], 2 * math.pi)))}
                     world["into"][number] = max(world["into"].get(number, 0.0), towards)
             if ticks[0] % 5 == 0:
                 offs = [tracked(p) for p in world["crowd"]]
@@ -607,6 +610,8 @@ def main():
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
     if args.layers != "tracks":
         settings = settings.replace("[tracks_layer, inflation_layer]", f"[obstacle_layer, {'tracks_layer, ' * (args.layers == 'both')}inflation_layer]")
+    if args.no_reverse:
+        settings = settings.replace("vx_min: -0.35", "vx_min: 0.0")
     if args.no_ground:
         settings = settings.replace("observation_sources: points ground", "observation_sources: points")
     if args.local_only:
