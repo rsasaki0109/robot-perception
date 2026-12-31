@@ -113,9 +113,9 @@ class SimulationTest(unittest.TestCase):
         self.assertIn("| 3 | 2 | 2 | 12 / 12 s | 1.0 / 1.0 s | 0.40 / 0.40 m | 2 | 4 |", summary([run, run]))
 
     def test_what_the_robot_knew(self):
-        history = [[(False, 0.1), (k >= 15, 3.0 if k < 20 else 0.2)] for k in range(25)]
-        self.assertEqual(why(history, 1), {"detected": 0.5, "tracked": 0.25, "off_m": 3.0})
-        self.assertEqual(why(history, 0), {"detected": 0.0, "tracked": 1.0, "off_m": 0.1})
+        history = [[(False, 0.1, True, False), (k >= 15, 3.0 if k < 20 else 0.2, False, k < 10)] for k in range(25)]
+        self.assertEqual(why(history, 1), {"detected": 0.5, "outside": 0.0, "hidden": 0.25, "tracked": 0.25, "off_m": 3.0})
+        self.assertEqual(why(history, 0), {"detected": 0.0, "outside": 1.0, "hidden": 0.0, "tracked": 1.0, "off_m": 0.1})
         self.assertEqual(why([], 0)["off_m"], None)
 
     def test_summary(self):

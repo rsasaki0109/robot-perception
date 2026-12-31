@@ -264,10 +264,13 @@ def moved_blind(run):
 
 
 def why(history, number):
-    """What the robot knew of a person of the crowd in the last 2 s, from [(detected, tracks off by m)] per person at 10 Hz:
-    the part of the time with a detection, the part with a track closer than 0.5 m, and how far off the nearest track was 1 s ago."""
+    """What the robot knew of a person of the crowd in the last 2 s, from [(detected, tracks off by m, outside every
+    image, hidden by others)] per person at 10 Hz: the part of the time with a detection, outside, hidden, and with a track closer than 0.5 m, and
+    how far off the nearest track was 1 s ago."""
     last = [row[number] for row in history[-20:]]
-    return {"detected": round(sum(d for d, _ in last) / max(len(last), 1), 2), "tracked": round(sum(o < 0.5 for _, o in last) / max(len(last), 1), 2),
+    part = lambda values: round(sum(values) / max(len(last), 1), 2)  # noqa: E731
+    return {"detected": part(p[0] for p in last), "outside": part(p[2] for p in last), "hidden": part(p[3] for p in last),
+            "tracked": part(p[1] < 0.5 for p in last),
             "off_m": last[-min(10, len(last))][1] if last else None}
 
 
@@ -327,6 +330,7 @@ def main():
     parser.add_argument("--width", type=float, default=2 * WALLS, help="between the walls (m); without --cloud only the people turn there")
     parser.add_argument("--open", action="store_true", help="with --cloud: no walls, so that many rays never come back")
     parser.add_argument("--no-ground", action="store_true", help="the obstacle layer does not clear with points on the ground")
+    parser.add_argument("--speed", type=float, default=0.8, help="of the robot, at most (m/s)")
     parser.add_argument("--no-reverse", action="store_true", help="the controller does not drive backwards")
     parser.add_argument("--tree", nargs="?", const="", metavar="XML", help="drive with bt_navigator and behavior_server: Nav2's default behaviour tree, or this one")
     parser.add_argument("--local-only", action="store_true", help="the layer in the local costmap only, as its README advises")
@@ -447,7 +451,7 @@ def main():
         array.header.stamp, array.header.frame_id = stamp, optical(name) if camera else "odom"
         in_view = [(None, person, world["tall"])] if person else []
         if camera and world["crowd"]:
-            lens = {"x": robot["x"] + CAMERA_X * math.cos(robot["a"]), "y": robot["y"] + CAMERA_X * math.sin(robot["a"])}
+            lens = lens_place()
             in_view = [(number, p, tall) for number, (p, tall) in enumerate(zip(world["crowd"], world["talls"])) if not hidden(p, world["crowd"], lens)]
         # The camera shakes as a whole.
         shake = noise.gauss(0, 0.005) if len(in_view) > 1 else None
@@ -487,6 +491,16 @@ def main():
                 add(array, hypothesis, other)
                 world["seen"].add(number)
         return array
+
+    def lens_place():
+        return {"x": robot["x"] + CAMERA_X * math.cos(robot["a"]), "y": robot["y"] + CAMERA_X * math.sin(robot["a"])} if camera else robot
+
+    def unseen(person):
+        """Whether somebody is outside every image, and if not, whether others hide them."""
+        lens = lens_place()
+        left = math.atan2(person[1] - lens["y"], person[0] - lens["x"]) - robot["a"]
+        outside = camera and all(abs(math.remainder(left - yaw, 2 * math.pi)) > math.radians(args.view / 2) for _, yaw in sensors)
+        return outside, not outside and hidden(person, world["crowd"], lens)
 
     def add(array, hypothesis, person):
         detection = Detection3D(results=[hypothesis])
@@ -548,7 +562,7 @@ def main():
                     world["into"][number] = max(world["into"].get(number, 0.0), towards)
             if ticks[0] % 5 == 0:
                 offs = [tracked(p) for p in world["crowd"]]
-                world["history"].append([(number in world["seen"], round(math.dist(p, off[:2]), 2) if off else 99.0)
+                world["history"].append([(number in world["seen"], round(math.dist(p, off[:2]), 2) if off else 99.0, *unseen(p))
                                          for number, (p, off) in enumerate(zip(world["crowd"], offs))])
                 world["seen"] = set()
             if ticks[0] % 25 == 0:
@@ -610,6 +624,7 @@ def main():
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
     if args.layers != "tracks":
         settings = settings.replace("[tracks_layer, inflation_layer]", f"[obstacle_layer, {'tracks_layer, ' * (args.layers == 'both')}inflation_layer]")
+    settings = settings.replace("vx_max: 0.8", f"vx_max: {args.speed}")
     if args.no_reverse:
         settings = settings.replace("vx_min: -0.35", "vx_min: 0.0")
     if args.no_ground:
