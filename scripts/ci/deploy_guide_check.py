@@ -118,10 +118,7 @@ def main():
     os.environ["engine"] = str(engine)
     moving = subprocess.Popen([sys.executable, __file__, "--odometry"])
     atexit.register(moving.kill)
-    rclpy.init()
-    robot = check.Robot()
-    lidar, camera = Lidar(robot.node), Camera(robot.node)
-    routes = [("LiDAR", lidar, "points:=/lidar/points"), ("camera", camera, "mode:=camera_only")]
+    routes = [("LiDAR", Lidar, "points:=/lidar/points"), ("camera", Camera, "mode:=camera_only")]
     with tempfile.TemporaryDirectory() as directory:
         os.chdir(directory)
         settings = block("yaml", "class_map")
@@ -131,21 +128,22 @@ def main():
         if network:
             Path("yolox_s.onnx").symlink_to(network[0])
 
-        robot.sensor = lidar
+        robot = check.Robot(Lidar)
         wanted = {"tf2_echo": "Translation: [0.000, 0.000, 0.000]", "topic hz": "average rate: 10", "topic delay": "average delay: 0.0"}
         for line in block("bash", "tf2_echo").splitlines():
             text = next(text for name, text in wanted.items() if name in line)
             listen(robot, line, lambda said: text in said)
+        robot.close()
 
         def command(_, *more):
             return ["bash", "-c", " ".join([launch, *more])]
         check.command = command
         for title, sensor, part in routes:
             launch = block("bash", part)
-            check.run(robot, title, sensor, True)
-        for title, sensor, part in [*routes, *([("included detector", camera, "camera.launch.py")] if network else [])]:
+            check.run(title, sensor, True)
+        for title, sensor, part in [*routes, *([("included detector", Camera, "camera.launch.py")] if network else [])]:
             launch = block("bash", part)
-            robot.sensor, robot.said = sensor, {}
+            robot = check.Robot(sensor)
             process = subprocess.Popen(command(""), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             try:
                 robot.until("3 s with good reports only", good_for(robot, 3.0), 60.0)
@@ -155,6 +153,7 @@ def main():
                     return all(any(name in a and b.strip() == "message: ok" for a, b in zip(lines, lines[1:])) for name in robot.said)
                 listen(robot, block("bash", "topic echo /diagnostics"), all_ok)
             finally:
+                robot.close()
                 os.killpg(process.pid, signal.SIGINT)
                 process.wait(20)
             print(f"{title}: all ok in /diagnostics", flush=True)

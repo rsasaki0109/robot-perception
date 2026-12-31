@@ -17,6 +17,7 @@ import rclpy
 from derived_object_msgs.msg import ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TransformStamped
+from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from tf2_ros import TransformBroadcaster
 from vision_msgs.msg import Detection2D, Detection2DArray, Detection3D, Detection3DArray, ObjectHypothesisWithPose
@@ -121,13 +122,26 @@ class Cameras:
 
 
 class Robot:
-    def __init__(self):
-        self.node = rclpy.create_node("robot")
-        self.sensor, self.covered, self.number, self.last, self.said = None, False, 0, None, {}
+    """A new participant for each launch: once somebody who listened was killed, the old one sometimes reaches nobody any more
+    (docs/operations.md, "Restarting programs")."""
+
+    def __init__(self, sensor):
+        """sensor: makes it for a node."""
+        self.context = rclpy.Context()
+        rclpy.init(context=self.context)
+        self.node = rclpy.create_node("robot", context=self.context)
+        self.executor = SingleThreadedExecutor(context=self.context)
+        self.executor.add_node(self.node)
+        self.sensor, self.covered, self.number, self.last, self.said = sensor(self.node), False, 0, None, {}
         self.node.create_subscription(ObjectWithCovarianceArray, "tracks", self.on_tracks, 10)
         self.node.create_subscription(DiagnosticArray, "/diagnostics", lambda m: self.said.update(
             {s.name: s.message for s in m.status}), 10)
         self.node.create_timer(0.02, self.publish)
+
+    def close(self):
+        self.executor.shutdown()
+        self.node.destroy_node()
+        rclpy.shutdown(context=self.context)
 
     def on_tracks(self, tracks):
         if tracks.objects:
@@ -138,11 +152,10 @@ class Robot:
     def publish(self):
         """Transforms at 50 Hz, the rest at 10 Hz."""
         self.number += 1
-        if self.sensor:
-            stamp = self.node.get_clock().now().to_msg()
-            self.sensor.move(stamp)
-            if self.number % 5 == 0:
-                self.sensor.publish(stamp, self.covered, self.number // 5)
+        stamp = self.node.get_clock().now().to_msg()
+        self.sensor.move(stamp)
+        if self.number % 5 == 0:
+            self.sensor.publish(stamp, self.covered, self.number // 5)
 
     def until(self, what, condition, seconds=30.0):
         """How long it took."""
@@ -150,7 +163,7 @@ class Robot:
         while not condition():
             if time.monotonic() - begin > seconds:
                 sys.exit(f"not in {seconds:.0f} s: {what}; /diagnostics: {self.said}")
-            rclpy.spin_once(self.node, timeout_sec=0.05)
+            self.executor.spin_once(timeout_sec=0.05)
         return time.monotonic() - begin
 
     def tracked(self):
@@ -160,20 +173,23 @@ class Robot:
         return time.monotonic() - self.last > 0.5
 
 
-def run(robot, title, sensor, stop, *arguments, launch_file="tracker.launch.py", node="_check_node", kill_covered=False):
+def run(title, sensor, stop, *arguments, launch_file="tracker.launch.py", node="_check_node", kill_covered=False):
     """kill_covered: kills the node under the cover, too."""
     def kill():
         pids = re.findall(rf"\[\w*{node}-\d+\]: process started with pid \[(\d+)\]", Path(log.name).read_text())
         os.kill(int(pids[-1]), signal.SIGKILL)
         return len(pids)
 
-    robot.sensor, robot.covered, robot.last, robot.said = sensor, False, None, {}
+    robot = Robot(sensor)
+    sensor = robot.sensor
     with tempfile.NamedTemporaryFile("w+") as log:
         process = subprocess.Popen(command(launch_file, *arguments, *(["stop_when_blind:=true"] if stop is True else [])),
                                    stdout=log, stderr=log, start_new_session=True)
         try:
             robot.until("tracks", robot.tracked)
             robot.until("a good report", lambda: robot.said.get(sensor.said) == "ok")
+            begin = time.monotonic()
+            robot.until("time to get to know the people", lambda: time.monotonic() - begin > 1.0)
             robot.covered = True
             robot.until("a report of the cover", lambda: sensor.covered_text in robot.said[sensor.said])
             if not stop:
@@ -205,7 +221,7 @@ def run(robot, title, sensor, stop, *arguments, launch_file="tracker.launch.py",
             print(Path(log.name).read_text())
             raise
         finally:
-            robot.sensor = None
+            robot.close()
             os.killpg(process.pid, signal.SIGINT)
             try:
                 process.wait(20)
@@ -219,22 +235,20 @@ def main():
     refused("`stop_when_blind` needs `image`", "mode:=camera_only", "stop_when_blind:=true")
     refused("`points` is not for", "mode:=camera_only", "points:=/lidar/points")
     refused("`image` is not for", "image:=/my/image")
-    rclpy.init()
-    robot = Robot()
-    lidar = Lidar(robot.node), ("detections:=/my/objects", "points:=/lidar/points")
-    camera = Cameras(robot.node), ("mode:=camera_only", "detections:=/my/boxes", "image:=/my/image", "camera_info:=/my/camera_info")
+    lidar = Lidar, ("detections:=/my/objects", "points:=/lidar/points")
+    camera = Cameras, ("mode:=camera_only", "detections:=/my/boxes", "image:=/my/image", "camera_info:=/my/camera_info")
     for title, (sensor, arguments) in (("LiDAR", lidar), ("camera", camera)):
         for stop in (False, True):
-            run(robot, title, sensor, stop, *arguments)
+            run(title, sensor, stop, *arguments)
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
         file.write("robot_perception_node:\n  ros__parameters:\n    stop_when_blind: true\n")
         file.flush()
-        run(robot, "people", People(robot.node), "from the file", "detections:=/my/objects", f"params_file:={file.name}",
+        run("people", People, "from the file", "detections:=/my/objects", f"params_file:={file.name}",
             node="tracker_node", kill_covered=True)
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
         file.write('/**:\n  ros__parameters:\n    cameras: ["left", "right"]\n')
         file.flush()
-        run(robot, "two cameras", Cameras(robot.node, ("left", "right")), True, "mode:=camera_only", f"params_file:={file.name}")
+        run("two cameras", lambda node: Cameras(node, ("left", "right")), True, "mode:=camera_only", f"params_file:={file.name}")
 
 
 if __name__ == "__main__":

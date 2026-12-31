@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, crowd, hidden, image_box, moved_blind, scenario, stop, summary, walked  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, crowd, hidden, image_box, moved_blind, scenario, stop, summary, walked, why  # noqa: E402
 
 
 class Still:
@@ -111,6 +111,12 @@ class SimulationTest(unittest.TestCase):
         self.assertFalse(hidden((4.0, 2.0), [near], robot))
         run = {"kind": "crowd", "people": 3, "closest_m": 0.4, "seconds": 12.2, "arrived": True, "stood_s": 1.0, "drove_into": 1, "walked_into": 2}
         self.assertIn("| 3 | 2 | 2 | 12 / 12 s | 1.0 / 1.0 s | 0.40 / 0.40 m | 2 | 4 |", summary([run, run]))
+
+    def test_what_the_robot_knew(self):
+        history = [[(False, 0.1, True, False), (k >= 15, 3.0 if k < 20 else 0.2, False, k < 10)] for k in range(25)]
+        self.assertEqual(why(history, 1), {"detected": 0.5, "outside": 0.0, "hidden": 0.25, "tracked": 0.25, "off_m": 3.0})
+        self.assertEqual(why(history, 0), {"detected": 0.0, "outside": 1.0, "hidden": 0.0, "tracked": 1.0, "off_m": 0.1})
+        self.assertEqual(why([], 0)["off_m"], None)
 
     def test_summary(self):
         run = {"kind": "stands", "closest_m": 0.4, "speed": 0.0, "seconds": 12.2, "arrived": True}
