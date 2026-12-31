@@ -124,6 +124,8 @@ global_costmap:
         max_age: 0.5
 ```
 
+- The **obstacle layer** sees walls and things, which the tracks do not have. With a 3D LiDAR, give it [a second source that clears with points on the ground](../ros2/robot_perception_nav2#together-with-the-obstacle-layer):
+  otherwise people who walked by may stay in the costmap in open places, and the robot stands before them.
 - `max_age`: when no tracks are younger than this, the robot stops. 0.5 s is right for a LiDAR at 10 Hz. For the detector that is included, its log says how long an image takes:
   [2 x that x the number of cameras + 0.2 s](../ros2/robot_perception_nav2#with-a-slow-detector), at least 0.5 s.
 - Leave `require_tracks` at `true`. With `false` nothing on this page stops the robot.
@@ -158,6 +160,7 @@ ros2 topic echo /cmd_vel
 | Do this | It has to happen |
 | --- | --- |
 | Step into its way, 3 m ahead | it goes around you or stops |
+| Walk across its way in the widest place you have, and look at the costmap in RViz | nothing is left behind you after a second or two |
 | Cover the whole sensor | `/cmd_vel` is 0, or nothing comes any more, after about 2 s, and **it stays so** as long as the cover is there |
 | Cover half of it | the same; a camera needs about 3 s |
 | Take the cover off | it drives on, once the goal is sent again |
