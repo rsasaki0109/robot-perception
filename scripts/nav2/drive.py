@@ -82,6 +82,9 @@ ARRIVES = 0.03  # until an image has reached the detector
 # the height in the network's input. Measured with both networks on KITTI (3 x 15 s), people
 # whom nothing hides. Nobody was found below 16 pixels.
 MISSES = ((24, 0.12, 0.83), (32, 0.08, 0.75), (48, 0.045, 0.67), (64, 0.04, 0.73), (math.inf, 0.01, 0.85))
+# So many more are missed so many degrees from the middle of the image, where a wide lens stretches
+# people sideways and the border cuts them. Measured with scripts/camera/wide_lens.py.
+STRETCHED = ((48, 0.0), (55, 0.07), (58, 0.2), (60, 0.3))
 
 
 def scenario(kind, rng):
@@ -261,14 +264,20 @@ class Misses:
     def __init__(self):
         self.missed = None
 
-    def found(self, pixels, noise):
-        """pixels: height in the network's input."""
+    def found(self, pixels, noise, degrees=0.0):
+        """pixels: height in the network's input. degrees: from the middle of the image, sideways."""
         if pixels < 16:
             self.missed = True
             return False
         _, after_hit, after_miss = next(row for row in MISSES if pixels < row[0])
+        share = after_hit / (1 + after_hit - after_miss)
+        for (low, few), (high, many) in zip(STRETCHED, STRETCHED[1:]):
+            if low < abs(degrees) and (abs(degrees) <= high or high == STRETCHED[-1][0]):
+                share = 1 - (1 - share) * (1 - few - (many - few) * min((abs(degrees) - low) / (high - low), 1.0))
+                after_hit = min(share * (1 - after_miss) / (1 - share), 1.0)
+                break
         if self.missed is None:  # comes into the image
-            after_hit = after_miss = after_hit / (1 + after_hit - after_miss)
+            after_hit = after_miss = share
         self.missed = noise.random() < (after_miss if self.missed else after_hit)
         return not self.missed
 
@@ -538,12 +547,13 @@ def main():
                 c, s = math.cos(robot["a"]), math.sin(robot["a"])
                 ahead, left = c * dx + s * dy - CAMERA_X, c * dy - s * dx
                 c, s = math.cos(yaw), math.sin(yaw)
-                box = image_box(c * ahead + s * left, c * left - s * ahead, tall,
+                ahead, left = c * ahead + s * left, c * left - s * ahead
+                box = image_box(ahead, left, tall,
                                 world["pitch"] + (noise.gauss(0, 0.005) if shake is None else shake), noise, focal,
                                 0.04 if detector else 0.02)
                 if detector and box:
                     pixels = (box[3] - box[1]) * DETECTORS[args.detector][1] / WIDTH
-                    if not misses.setdefault((name, number), Misses()).found(pixels, noise):
+                    if not misses.setdefault((name, number), Misses()).found(pixels, noise, math.degrees(math.atan2(left, ahead))):
                         box = None
                 if box:
                     detection = Detection2D(results=[hypothesis])
