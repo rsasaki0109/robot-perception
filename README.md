@@ -21,7 +21,7 @@ It runs on the CPU, in Rust.
 > of its Nav2 layer, not by Nav2 itself. Some people sit in cafés, and those partly out of the image are placed only roughly.
 > The cover is not real: we removed the detections for 1.5 s. Of the 9 people followed before and still in view a second after it, 7 kept their identity.
 
-[Quick start](#quick-start) · [ROS 2 and Nav2](#on-a-ros-2-robot) · [What it does when things break](#when-things-break) · [How good is it?](#how-good-is-it) · [What it cannot do](#what-it-cannot-do) · [Browser demo](https://rsasaki0109.github.io/robot-perception/) · [Documentation](#documentation)
+[Quick start](#quick-start) · **[Onto your robot, step by step](docs/deploy.md)** · [ROS 2 and Nav2](#on-a-ros-2-robot) · [What it does when things break](#when-things-break) · [How good is it?](#how-good-is-it) · [What it cannot do](#what-it-cannot-do) · [Browser demo](https://rsasaki0109.github.io/robot-perception/) · [Documentation](#documentation)
 
 ## What you need
 
@@ -122,6 +122,8 @@ ros2 topic echo /diagnostics   # "no camera_info", "no transform ...", a camera 
 With a camera, let some people walk in front of it and run `ros2 run robot_perception_ros check_camera`: it
 [goes through the setup](ros2/robot_perception_ros#check-a-camera-after-mounting-it) and says what to correct.
 
+**For a robot that drives, go on with [Onto your robot, step by step](docs/deploy.md):** is everybody in the right place, how it stops when a sensor is covered, and what to try before it drives.
+
 With `approach:=true` it also says on `/approach/warning` when somebody walks towards the robot.
 [Several cameras](ros2/robot_perception_ros#several-cameras) go into a parameter file.
 
@@ -219,7 +221,7 @@ Tables and how to repeat them: [evaluation](docs/evaluation.md), [Nav2 runs](ros
 
 | | |
 | --- | --- |
-| **Use it** | [A camera alone](docs/camera-only.md) · [Your own detections](docs/stream.md) · [CLI and Rust API](docs/usage.md) · [ROS 2 node](ros2/robot_perception_ros) · [Nav2 layer](ros2/robot_perception_nav2) · [Go2 simulation](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md) |
+| **Use it** | [Onto your robot, step by step](docs/deploy.md) · [A camera alone](docs/camera-only.md) · [Your own detections](docs/stream.md) · [CLI and Rust API](docs/usage.md) · [ROS 2 node](ros2/robot_perception_ros) · [Nav2 layer](ros2/robot_perception_nav2) · [Go2 simulation](https://github.com/rsasaki0109/RobotNativeEngine/blob/claude/relaxed-cerf-z71crt/examples/151_go2_people/README.md) |
 | **Operate it** | [Faults, uncertainty, recovery, vehicles, load](docs/operations.md) |
 | **Understand it** | [Architecture](docs/architecture.md) · [Algorithms](docs/algorithms.md) · [Camera and LiDAR](docs/camera-lidar.md) · [Data format](docs/data-format.md) |
 | **Check it** | [Evaluation](docs/evaluation.md) · [Datasets](docs/datasets.md) · [Training a detector](docs/detector_training.md) |

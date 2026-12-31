@@ -11,6 +11,7 @@ to trust them, and hands them to Nav2.
 - 3D tracking of LiDAR detections in a fixed frame, with camera detections as evidence for the class.
   2D tracking of image boxes.
 - People in metres from the 2D boxes of one or several calibrated cameras, without a LiDAR (`--mode camera_only`).
+- `docs/deploy.md`: from a ROS 2 robot to one that drives around people and stops when it cannot see, step by step. The CI runs its commands.
 - ROS 2: `camera.launch.py` goes from camera images to tracked people, with a YOLOX detector for the CPU.
 - From a camera alone, people who cross keep their ids more often: by the colors of what they wear, and as tracks that lost
   their person no longer take the boxes of others.

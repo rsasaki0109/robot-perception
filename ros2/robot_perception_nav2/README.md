@@ -12,6 +12,8 @@ its own. The layer
 
 ## Use
 
+The whole way onto a robot, with what to check: [Onto your robot, step by step](../../docs/deploy.md).
+
 ```bash
 cd ~/ros2_ws/src && ln -s /path/to/robot-perception/ros2/robot_perception_{ros,nav2} .
 sudo apt install ros-$ROS_DISTRO-nav2-costmap-2d ros-$ROS_DISTRO-derived-object-msgs

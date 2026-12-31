@@ -29,6 +29,8 @@ ros2 run robot_perception_ros check_camera --help > /dev/null
 
 # With the checks whether the LiDAR or the cameras see.
 python3 "$packages/../scripts/ci/covered_launch_check.py" "$engine"
+# The commands of docs/deploy.md.
+python3 "$packages/../scripts/ci/deploy_guide_check.py" "$engine"
 
 cat > params.yaml <<'YAML'
 robot_perception_node:
