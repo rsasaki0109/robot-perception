@@ -131,11 +131,15 @@ class SimulationTest(unittest.TestCase):
         self.assertLess(min(math.dist(p, robot[:2]) for p in nearest(0.0, robot)), 0.2)
         path = nearest(1.0, robot)
         self.assertGreater(min(math.dist(p, robot[:2]) for p in path), 0.6)
-        self.assertLess(path[-1][0], -0.5)  # went on
-        self.assertLess(abs(path[-1][1] - 0.1), 0.3)  # and came back to their way
+        path = path[:[p[0] < 0.2 for p in path].index(True)]  # went on
+        self.assertLess(abs(path[-1][1] - 0.1), 0.35)  # and came back to their way
         for a, b in zip(path, path[1:]):
             self.assertLess(math.dist(a, b), 0.0201)
 
+        # Nobody closes the corridor by going to and fro: they come back 4 m farther on.
+        places = [walked((4.0, 0.0, 0.0, 1.0), k / 10, 2.0) for k in range(145)]
+        self.assertEqual({round(x, 6) for x, y in places if abs(y) < 1.5}, {4.0, 8.0})
+        self.assertLess(math.dist(places[144], places[0]), 0.11)
         # Across, there and back.
         walkers = Walkers([(4.0, 0.0, 0.0, 1.0)], 1.0, 2.0, rng)
         ways = [walkers.step(0.02, away, k % 5 == 0)[0][1] for k in range(1500)]

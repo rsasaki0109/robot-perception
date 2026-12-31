@@ -38,7 +38,7 @@ With --layers obstacles or both the clouds also go to Nav2's obstacle layer, as 
 Only the obstacle layer knows them.
 
 With --people N the way leads through N people at once: some walk along the corridor in both directions, some across, some stand together.
-They walk straight on, turn at the walls and do not look at the robot, so they also walk into one that stands. With --yield 1.0 those who walk
+They walk straight on, along the wall for a while when they come to one, and do not look at the robot, so they also walk into one that stands. With --yield 1.0 those who walk
 make way for the robot and for each other, with 0.5 half of them. That is made up, not measured.
 
 With --tree the goal goes to Nav2's bt_navigator, with its default behaviour tree or the given one, and to its behaviour
@@ -118,13 +118,21 @@ def crowd(count, half, rng):
 
 
 def walked(person, seconds, half):
-    """(x, y) of one of crowd() later: turns 2 m behind the robot's start, 12 m ahead of it and 0.4 m before the walls."""
-    def between(value, low, high):
-        value = (value - low) % (2 * (high - low))
-        return low + min(value, 2 * (high - low) - value)
-
+    """(x, y) of one of crowd() later. Along: turns 2 m behind the robot's start and 12 m ahead of it. Across: 0.4 m before the wall goes on
+    along it for 4 m, comes back there, and so on. Somebody who only went to and fro would close a narrow corridor like a door."""
     x, y, vx, vy = person
-    return between(x + vx * seconds, -2.0, 12.0), between(y + vy * seconds, 0.4 - half, half - 0.4)
+    if not vy:
+        way = (x + vx * seconds + 2.0) % 28.0
+        return min(way, 28.0 - way) - 2.0, y
+    side, depth = half - 0.4, 4.0 if x < 5 else -4.0
+    way = (math.copysign(1, vy) * y + side + abs(vy) * seconds) % (4 * side + 8.0)
+    for length, place in ((2 * side, lambda w: (0.0, w - side)), (4.0, lambda w: (w / 4.0, side)), (2 * side, lambda w: (1.0, side - w)),
+                          (4.0, lambda w: (1.0 - w / 4.0, -side))):
+        if way <= length:
+            break
+        way -= length
+    part, across = place(min(way, length))
+    return x + depth * part, math.copysign(1, vy) * across
 
 
 class Walkers:
@@ -134,7 +142,7 @@ class Walkers:
     def __init__(self, people, share, half, rng):
         self.people, self.half, self.seconds = people, half, 0.0
         walk = [n for n, p in enumerate(people) if p[2] or p[3]]
-        self.polite = {n: {"at": people[n][:2], "v": people[n][2:], "to": people[n][2:], "ahead": rng.uniform(1.5, 3.0), "room": rng.uniform(0.7, 0.9)}
+        self.polite = {n: {"at": people[n][:2], "v": people[n][2:], "goal": 0.0, "waited": 0, "ahead": rng.uniform(1.5, 3.0), "room": rng.uniform(0.7, 0.9)}
                        for n in rng.sample(walk, round(share * len(walk)))}
 
     def step(self, seconds, robot, choose):
@@ -160,22 +168,21 @@ class Walkers:
 
     def choice(self, one, person, others):
         x, y = one["at"]
-        across, side = bool(person[3]), self.half - 0.4
-        low, high, place = (-side, side, y) if across else (-2.0, 12.0, x)
-        along = one["to"][1] if across else one["to"][0]
-        if place + 0.6 * along > high if along > 0 else place + 0.6 * along < low:  # before the wall counts below
-            one["to"] = -one["to"][0], -one["to"][1]
-            along = -along
-        # Towards a point on their line, 2 m ahead.
-        dx, dy = (person[0] - x, math.copysign(2.0, along)) if across else (math.copysign(2.0, along), person[1] - y)
-        speed, wanted = abs(along), math.atan2(dy, dx)
+        side, speed = self.half - 0.4, math.hypot(*person[2:])
+        # Towards a point 2 m on along their way.
+        for _ in range(200):
+            to = walked(person, one["goal"], self.half)
+            if math.dist(to, (x, y)) >= 2.0:
+                break
+            one["goal"] += 0.05
+        wanted = math.atan2(to[1] - y, to[0] - x)
         near = [(ox - x, oy - y, ovx, ovy) for ox, oy, ovx, ovy in others if math.hypot(ox - x, oy - y) < 6.0
                 and abs(math.remainder(math.atan2(oy - y, ox - x) - wanted, 2 * math.pi)) < math.radians(100)]
         best = None
-        for turn in (0, 12, -12, 25, -25, 40, -40, 60, -60, 85, -85):
+        for turn in (0, 12, -12, 25, -25, 40, -40, 60, -60, 85, -85, 120, -120):
             for part in (1.0, 0.6, 0.0) if turn else (1.0, 0.6, 0.3, 0.0):
                 vx, vy = part * speed * math.cos(wanted + math.radians(turn)), part * speed * math.sin(wanted + math.radians(turn))
-                cost = abs(turn) / 60 + 1.2 * (1 - part) + 0.5 * math.hypot(vx - one["v"][0], vy - one["v"][1])
+                cost = abs(turn) / 60 + (1.2 + 0.1 * one["waited"]) * (1 - part) + 0.5 * math.hypot(vx - one["v"][0], vy - one["v"][1])
                 if abs(y + 0.5 * vy) > side + 0.05:
                     cost += 5.0
                 for ox, oy, ovx, ovy in near:
@@ -186,6 +193,8 @@ class Walkers:
                         cost += (one["room"] - gap) / one["room"] * 8.0 / (0.5 + when)
                 if best is None or cost < best[0]:
                     best = cost, (vx, vy)
+        # Who has to wait goes a longer way around, or closer past, the sooner the longer it takes.
+        one["waited"] = one["waited"] + 1 if math.hypot(*best[1]) < 0.3 * speed + 1e-9 else max(one["waited"] - 2, 0)
         return best[1]
 
 
