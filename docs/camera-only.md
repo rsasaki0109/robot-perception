@@ -435,7 +435,10 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
 | three, 90 degrees, ahead and 80 degrees to each side | 0 / 3 / 3 | 19 / 19 / 16 |
 | LiDAR | **0 / 0 / 0** | 20 / 19 / 18 |
 
-- **The reason is what no camera looks at.** All 14 people of the first row were outside the image for at least 1.8 of the 2 s before, and the robot turned or drove towards them. Neither hidden people (1 of the 34 in the table) nor wrong distances matter as much.
+- **The reason is what no camera looks at.** All 14 people of the first row were outside the image for at least 1.8 of the 2 s before. Neither hidden people (1 of the 34 in the table) nor wrong distances matter as much.
+- **They come to the robot from the side and from behind, while it drives on.** Of 39 times that somebody got within 0.75 m of a driving robot with one camera (in the runs with 3 to 10 people in which that happened), they were beside its image 2 s before in 25 and behind it in 13.
+  With two cameras, 90 degrees each, they were behind it in 12 of 17. In 6 of these 56 the robot had turned towards them (by more than 15 degrees in 1 s), in 6 it drove backwards.
+- **So keeping the robot out of places it has not looked at would not help.** It was about to be built, but the robot nearly always drove where it had looked less than 1 s before: at most 3 of the 39 times and 3 of the 17 could have been prevented.
 - **One camera cannot be helped by settings.** In 40 runs each with 6 and 10 people: 9 people as above, 11 with a view of 120 degrees, 9 at half the speed; and without driving backwards 15 instead of 13.
 - **With two or three cameras it is rare among 3 people, not among more.** In 15 more runs with 3 people it was one person with each. People also come from behind and walk past. Four cameras all around were tried in 40 runs only (1 person).
 - Among 6 or more people take a LiDAR, or drive only while somebody watches.
