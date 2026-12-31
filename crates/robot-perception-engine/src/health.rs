@@ -96,6 +96,10 @@ pub struct HealthConfig {
     /// as they may have left. 0: not before something is detected there, and
     /// also when nothing is detected in any direction.
     pub blind_sector_hold_ns: i64,
+    /// With `blind_sector_hold_ns` 0: this direction (degrees to the left of
+    /// the LiDAR's x axis) is blind from the start, as it was when a run
+    /// before this one ended.
+    pub blind_sector_start_deg: Option<f64>,
     /// `heading_error` from this many heading errors within a minute; 0
     /// disables.
     pub heading_errors_per_minute: usize,
@@ -152,6 +156,7 @@ impl Default for HealthConfig {
             max_unmatched_share: 0.15,
             blind_sector_min_tracks: 3,
             blind_sector_hold_ns: 5_000_000_000,
+            blind_sector_start_deg: None,
             heading_errors_per_minute: 3,
             max_pose_delay_ms: 50.0,
             max_refused_share: 0.002,
@@ -182,6 +187,14 @@ impl HealthConfig {
         if self.blind_sector_hold_ns < 0 {
             return Err(EngineError::config(
                 "health: blind_sector_hold_ns must not be negative",
+            ));
+        }
+        if self
+            .blind_sector_start_deg
+            .is_some_and(|deg| !deg.is_finite() || self.blind_sector_hold_ns != 0)
+        {
+            return Err(EngineError::config(
+                "health: blind_sector_start_deg must be finite and needs blind_sector_hold_ns 0",
             ));
         }
         if self.max_scan_gap_ns <= 0 || self.failed_scan_gap_ns < self.max_scan_gap_ns {
@@ -691,6 +704,8 @@ struct SectorMonitor {
     last_scan_ns: Option<i64>,
     /// Middles of the directions that are blind now (degrees).
     blind: Vec<f64>,
+    /// The direction that was reported last.
+    reported: Option<f64>,
     /// The middle of all of them, unless they are all around.
     middle: Option<f64>,
     /// Whether somebody is in that middle.
@@ -743,6 +758,19 @@ impl SectorMonitor {
     /// Length of the mean of the blind directions from which on they have a
     /// middle; 0.64 for one half.
     const MIN_MEAN: f64 = 0.3;
+
+    /// As if `direction_deg` had been found blind, and nothing else were known.
+    fn starting(direction_deg: Option<f64>) -> Self {
+        let mut monitor = Self::default();
+        if let Some(direction) = direction_deg {
+            let step = 360.0 / Self::COUNT as f64;
+            let nearest = (direction.rem_euclid(360.0) / step).round() as usize % Self::COUNT;
+            monitor.sectors[nearest].blind_ns = Some(0);
+            monitor.middle = Some(direction);
+            monitor.reported = Some(direction);
+        }
+        monitor
+    }
 
     /// The middle of the blind directions, if any.
     fn update(&mut self, c: &HealthConfig, facts: &ScanFacts) -> Option<f64> {
@@ -816,6 +844,7 @@ impl SectorMonitor {
         }
         let middle = (!self.blind.is_empty()).then(|| sum.1.atan2(sum.0).to_degrees().round());
         let mean = sum.0.hypot(sum.1) / self.blind.len().max(1) as f64;
+        self.reported = middle;
         self.middle = middle.filter(|_| mean >= Self::MIN_MEAN);
         middle
     }
@@ -943,6 +972,7 @@ impl PeriodMonitor {
 impl HealthMonitor {
     pub(crate) fn new(config: HealthConfig) -> Self {
         HealthMonitor {
+            sectors: SectorMonitor::starting(config.blind_sector_start_deg),
             config,
             epoch: 0,
             last_scan_ns: None,
@@ -950,7 +980,6 @@ impl HealthMonitor {
             nis_average: None,
             pending: HealthEvents::default(),
             rates: RateMonitor::default(),
-            sectors: SectorMonitor::default(),
             repeated: RepeatMonitor::default(),
             periods: PeriodMonitor::default(),
             pose: PoseMonitor::default(),
@@ -989,7 +1018,10 @@ impl HealthMonitor {
         self.all_missed_streak = 0;
         self.nis_average = None;
         self.rates = RateMonitor::default();
-        self.sectors = SectorMonitor::default();
+        // Other times do not take a cover away.
+        let blind = self.sectors.reported;
+        self.sectors =
+            SectorMonitor::starting(blind.filter(|_| self.config.blind_sector_hold_ns == 0));
         self.repeated = RepeatMonitor::default();
         self.periods = PeriodMonitor::default();
         self.pose = PoseMonitor::default();
@@ -1527,6 +1559,38 @@ mod tests {
         for k in 601..620 {
             let health = monitor.frame(sector_scan(k, &[0.0], &[], 0));
             assert!(health.blind_direction_deg.is_some());
+        }
+    }
+
+    #[test]
+    fn a_blind_direction_survives_a_restart_and_a_reset() {
+        let ahead_and_left = [0.0, 60.0, 90.0, 120.0];
+        for start in [Some(92.0), Some(-268.0), None] {
+            let mut monitor = HealthMonitor::new(HealthConfig {
+                blind_sector_hold_ns: 0,
+                blind_sector_start_deg: start,
+                ..HealthConfig::default()
+            });
+            for k in 0..20 {
+                if k == 10 {
+                    monitor.note_reset();
+                }
+                let health = monitor.frame(sector_scan(k, &[0.0], &[], 0));
+                assert_eq!(health.blind_direction_deg, start.map(|_| 90.0));
+            }
+            for k in 20..24 {
+                monitor.frame(sector_scan(k, &ahead_and_left, &[], k));
+            }
+            let health = monitor.frame(sector_scan(24, &ahead_and_left, &[], 24));
+            assert_eq!(health.blind_direction_deg, None);
+        }
+        for (hold_ns, start) in [(1, 90.0), (0, f64::NAN)] {
+            let config = HealthConfig {
+                blind_sector_hold_ns: hold_ns,
+                blind_sector_start_deg: Some(start),
+                ..HealthConfig::default()
+            };
+            assert!(config.validate().is_err());
         }
     }
 

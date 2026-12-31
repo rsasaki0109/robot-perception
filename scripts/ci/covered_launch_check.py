@@ -61,6 +61,26 @@ class Lidar:
         self.boxes.publish(boxes)
 
 
+class People:
+    """No cloud: the tracker's own `stop_when_blind`, which goes by the people. Four on the left, one on the right."""
+
+    said, covered_text = "robot_perception_node: tracking", "no tracks are published"
+
+    def __init__(self, node):
+        self.boxes = node.create_publisher(Detection3DArray, "/my/objects", 10)
+
+    def move(self, stamp):
+        """The detections are in the tracking frame."""
+
+    def publish(self, stamp, covered, number):
+        boxes = Detection3DArray()
+        boxes.header.frame_id, boxes.header.stamp = "odom", stamp
+        for x, y in ((2.0, -3.0), *(() if covered else ((1.0, 4.0), (3.0, 5.0), (5.0, 4.0), (-1.0, 4.0)))):
+            boxes.detections.append(person(Detection3D))
+            boxes.detections[-1].bbox.center.position.x, boxes.detections[-1].bbox.center.position.y = x, y + 0.01 * (number % 5)
+        self.boxes.publish(boxes)
+
+
 class Cameras:
     """640 x 480 pixels, 1 m above the ground. Only the last one gets covered. Somebody stands 5 m ahead of the first."""
 
@@ -140,10 +160,16 @@ class Robot:
         return time.monotonic() - self.last > 0.5
 
 
-def run(robot, title, sensor, stop, *arguments, launch_file="tracker.launch.py", node="_check_node"):
+def run(robot, title, sensor, stop, *arguments, launch_file="tracker.launch.py", node="_check_node", kill_covered=False):
+    """kill_covered: kills the node under the cover, too."""
+    def kill():
+        pids = re.findall(rf"\[\w*{node}-\d+\]: process started with pid \[(\d+)\]", Path(log.name).read_text())
+        os.kill(int(pids[-1]), signal.SIGKILL)
+        return len(pids)
+
     robot.sensor, robot.covered, robot.last, robot.said = sensor, False, None, {}
     with tempfile.NamedTemporaryFile("w+") as log:
-        process = subprocess.Popen(command(launch_file, *arguments, *(["stop_when_blind:=true"] if stop else [])),
+        process = subprocess.Popen(command(launch_file, *arguments, *(["stop_when_blind:=true"] if stop is True else [])),
                                    stdout=log, stderr=log, start_new_session=True)
         try:
             robot.until("tracks", robot.tracked)
@@ -158,14 +184,21 @@ def run(robot, title, sensor, stop, *arguments, launch_file="tracker.launch.py",
             held = robot.last
             robot.until("time", lambda: time.monotonic() - held > 2.0)
             assert robot.last == held, f"tracks {robot.last - held:.2f} s later, {robot.age:.2f} s old, though the cover is there"
+            if kill_covered:
+                starts = kill()
+                robot.until("a new node", lambda: Path(log.name).read_text().count(": process started with pid [") > starts)
+                robot.said.clear()
+                robot.until("a report of the cover by the new node", lambda: sensor.covered_text in robot.said.get(sensor.said, ""))
+                begin = time.monotonic()
+                robot.until("time", lambda: time.monotonic() - begin > 2.0)
+                assert robot.last == held, "no tracks from the new node, as the cover is still there"
             robot.covered = False
             print(f"{title}: tracks {robot.until('tracks after the cover', robot.tracked):.1f} s after the cover was gone")
-            pid = int(re.findall(rf"\[\w*{node}-\d+\]: process started with pid \[(\d+)\]", Path(log.name).read_text())[-1])
-            os.kill(pid, signal.SIGKILL)
+            kill()
             killed = time.monotonic()
             robot.until("no tracks without the node", robot.silent)
             robot.until("tracks with the new node", robot.tracked)
-            print(f"{title}: tracks {time.monotonic() - killed:.1f} s after the node that checks was killed", flush=True)
+            print(f"{title}: tracks {time.monotonic() - killed:.1f} s after {node.strip('_')} was killed", flush=True)
         except BaseException:
             print(Path(log.name).read_text())
             raise
@@ -191,6 +224,11 @@ def main():
     for title, (sensor, arguments) in (("LiDAR", lidar), ("camera", camera)):
         for stop in (False, True):
             run(robot, title, sensor, stop, *arguments)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
+        file.write("robot_perception_node:\n  ros__parameters:\n    stop_when_blind: true\n")
+        file.flush()
+        run(robot, "people", People(robot.node), "from the file", "detections:=/my/objects", f"params_file:={file.name}",
+            node="tracker_node", kill_covered=True)
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
         file.write('/**:\n  ros__parameters:\n    cameras: ["left", "right"]\n')
         file.flush()

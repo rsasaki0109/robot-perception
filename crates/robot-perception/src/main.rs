@@ -261,6 +261,11 @@ struct TrackerArgs {
     /// there again. Default 5000.
     #[arg(long)]
     health_blind_sector_hold_ms: Option<i64>,
+    /// Health, with `--health-blind-sector-hold-ms 0`: this direction (degrees
+    /// to the left of the LiDAR's x axis) is blind from the start, as
+    /// `blind_direction_deg` was when an engine before this one ended.
+    #[arg(long, allow_hyphen_values = true)]
+    health_blind_sector_start_deg: Option<f64>,
     /// Health: `heading_error` when the ego heading was off this many times
     /// within a minute; 0 disables. Default 3.
     #[arg(long)]
@@ -379,6 +384,7 @@ impl TrackerArgs {
             health_min_hit_rate: self.health_min_hit_rate,
             health_blind_sector_tracks: self.health_blind_sector_tracks,
             health_blind_sector_hold_ms: self.health_blind_sector_hold_ms,
+            health_blind_sector_start_deg: self.health_blind_sector_start_deg,
             health_heading_errors: self.health_heading_errors,
             health_max_pose_delay_ms: self.health_max_pose_delay_ms,
             health_max_refused_share: self.health_max_refused_share,

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import yaml
 from launch import LaunchDescription
+from launch.logging import launch_config
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -86,6 +87,8 @@ def tracker_node(context):
             "rectified": ParameterValue(LaunchConfiguration("rectified"), value_type=bool),
             # The same for every start of the node, so that it does not use ids again.
             "ids_since": time.monotonic(),
+            # Of this launch only. With the node's own `stop_when_blind`: what is blind.
+            "state_file": launch_config.get_log_file_path(f"blind_direction_{time.monotonic_ns()}.json"),
         }] + file,
         remappings=detections + [
                     ("camera_info", LaunchConfiguration("camera_info")), ("colors", LaunchConfiguration("colors"))],

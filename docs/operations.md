@@ -109,7 +109,7 @@ happened since the previous frame. The thresholds are fields of
 `EngineConfig::health` (`HealthConfig`). In the CLI, set them with
 `--health-max-scan-gap-ms`, `--health-max-latency-ms`, `--health-max-nis`,
 `--health-min-hit-rate`, `--health-max-unmatched-share`,
-`--health-blind-sector-tracks`, `--health-blind-sector-hold-ms`, `--health-heading-errors`,
+`--health-blind-sector-tracks`, `--health-blind-sector-hold-ms`, `--health-blind-sector-start-deg`, `--health-heading-errors`,
 `--health-max-pose-delay-ms`, `--health-max-refused-share` and
 `--health-max-position-std-ratio`, `--health-max-camera-angle-rad`,
 `--health-max-camera-height-error-m` and `--health-max-camera-time-offset-s`.
@@ -1142,7 +1142,9 @@ the cover was gone. Without the parameter it drove on in 3 of 3.
   a wall and nobody comes, the robot waits until somebody does.** So it is off by default, and somebody has to be able to help it.
 - **With another fault at the same time** (gaps of 0.6 to 4 s, scans lost, swapped or with wrong time stamps, no detections at all for 1 s, false detections; 772 runs on CrowdBot with at least 6 people under a cover of 10 s) tracks were
   sent later than 1.5 s after the cover came in 48 runs; before these rules in 276. Most of those left are false detections and a second without any detection. In return 6 of 264 covers were not over 8 s after they had gone, before 1.
-- A tracker node or engine that is restarted under the cover does not know who was there, and the robot drives on. `lidar_check_node` holds then.
+- **A restart under the cover does not end the stop.** The node starts the engine again with the direction that was blind (`--health-blind-sector-start-deg`). When the node itself ends, the next one reads it from a small file that `tracker.launch.py` names for it
+  (`state_file`), if it is not older than 60 s. The end is the same as without a restart: somebody is seen there again. On CrowdBot, with an engine that was killed while the side was blind and ran again 1 s later, tracks were sent under the cover in 2 of 376 runs; before in all.
+- Not with a restart before the side was found blind, mostly the first 0.5 s (all of 31 runs), nor after the launch file or the computer is started again. `lidar_check_node`, which goes by the point cloud, holds then, too.
 - It is no safety function: that needs a certified sensor.
 - Without the Nav2 layer, or with its `require_tracks: false`, nothing stops the robot. Everything else that uses the tracks gets none, either.
 
