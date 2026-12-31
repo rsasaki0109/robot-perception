@@ -130,7 +130,7 @@ global_costmap:
   [2 x that x the number of cameras + 0.2 s](../ros2/robot_perception_nav2#with-a-slow-detector), at least 0.5 s.
 - **Many people:** the robot rather waits than drives at somebody. In simulation it came through 6 to 10 people in a place 10 m wide in 39 of 48 runs, but through 3 to 6 in a corridor 4 m wide in only 20 of 48, within 40 s.
   In a wide place with a LiDAR [one setting](../ros2/robot_perception_nav2#among-several-people) lets it wait less. Do not count on it in narrow, busy corridors.
-  That is with a LiDAR. **With one camera do not drive among several people**: [it drives towards those beside it](camera-only.md#among-several-people), whom it does not see. With two or three cameras that was rare among 3 people, but not among 6.
+  That is with a LiDAR. **With one camera do not drive among several people**: [people come close from the side and from behind](camera-only.md#among-several-people), where it does not see them, and it drives on. With two or three cameras that was rare among 3 people, but not among 6.
 - Leave `require_tracks` at `true`. With `false` nothing on this page stops the robot.
 - When it stops for longer, Nav2 ends the action. It drives on by itself only if the goal is sent again, as Nav2's behaviour trees usually do.
 
