@@ -12,7 +12,7 @@
 Robot Perception stands between your detector and your robot's decisions. It turns single detections into a steady
 picture of the people around the robot, in metres, says how certain that picture is, notices when a
 sensor or the localization fails, and hands the result to [Nav2](ros2/robot_perception_nav2) or to your own
-program. **[One camera is enough to start](docs/camera-only.md)**; it sees only what is ahead, two also see who comes from the side. With a LiDAR it is more exact, looks
+program. **[One camera is enough to start](docs/camera-only.md)**; it sees only what is ahead, two also see who comes from the side, and [among several people](docs/camera-only.md#among-several-people) take a LiDAR. With a LiDAR it is more exact, looks
 all around and also follows vehicles.
 It runs on the CPU, in Rust.
 

@@ -422,6 +422,27 @@ Then it stands within the uncertainty of the person's position, where Nav2 finds
 None is better than what chance does: the same settings gave 1 to 5 in 42 runs. So nothing was changed. **Do not count on the robot to step aside** for somebody who does not look: let it stop and be seen or heard. [`approach_node`](../ros2/robot_perception_ros/README.md#warn-people-who-walk-towards-the-robot) says when.
 To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at least 100 runs.
 
+### Among several people
+
+**Do not let a robot with one camera drive among several people.** 8 m through people who walk along, across and stand in pairs, all within 10 x 14 m (`--people 6`), with `yolox_tiny` and the costmap layer alone.
+20 runs each with 3, 6 and 10 people, with other movements than those the cameras were compared on (Jazzy):
+
+| | people it drove towards, closer than 0.5 m: 3 / 6 / 10 people | arrived within 40 s: 3 / 6 / 10 people |
+| --- | --- | --- |
+| one camera, 90 degrees | 3 / 4 / 7 | 20 / 19 / 13 |
+| two, 90 degrees, 40 degrees to the left and right | 0 / 2 / 6 | 20 / 20 / 15 |
+| two, 120 degrees, 60 degrees to the left and right | 0 / 2 / 4 | 20 / 19 / 11 |
+| three, 90 degrees, ahead and 80 degrees to each side | 0 / 3 / 3 | 19 / 19 / 16 |
+| LiDAR | **0 / 0 / 0** | 20 / 19 / 18 |
+
+- **The reason is what no camera looks at.** All 14 people of the first row were outside the image for at least 1.8 of the 2 s before, and the robot turned or drove towards them. Neither hidden people (1 of the 34 in the table) nor wrong distances matter as much.
+- **One camera cannot be helped by settings.** In 40 runs each with 6 and 10 people: 9 people as above, 11 with a view of 120 degrees, 9 at half the speed; and without driving backwards 15 instead of 13.
+- **Two or three cameras were enough for 3 people, not for more.** People also come from behind and walk past. Four cameras all around were tried in 40 runs only (1 person).
+- Among 6 or more people take a LiDAR, or drive only while somebody watches.
+- The people here do not look out: they also walked into the robot while it stood, 24 to 32 times in the 60 runs of each row. Boxes are computed, not from images; things that hide people are not there.
+
+### On the same cores
+
 **With everything on the same few cores.** Here the detector really runs, on real images for two cameras (640x480, 10 a second each), on the same cores as the tracker and Nav2.
 6 runs each with people who cross; "late" is how often Nav2 said that its control loop missed its rate of 20 a second, in about 2 minutes:
 
@@ -461,7 +482,7 @@ images. If they overlap, the engine [notices](#is-the-camera-where-you-think).
 ## What it cannot do
 
 - **It sees only where a camera looks.** People who leave the image are kept for 3 s where they probably are, for the Nav2 layer, too. Of others at
-  the sides and in the back it knows nothing.
+  the sides and in the back it knows nothing, so [not among several people with one camera](#among-several-people).
 - **No box, no person.** Keep a sensor for obstacles: a camera that finds no people says nothing about walls, glass or a dog.
 - When the camera is covered, health becomes `degraded` (`all_tracks_missed`) after 3 images if at least two people were followed, and they are held.
   With nobody in view, the engine cannot tell this from an empty room. The detector node [can](#a-camera-that-cannot-see).
