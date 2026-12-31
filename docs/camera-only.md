@@ -437,7 +437,7 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
 
 - **The reason is what no camera looks at.** All 14 people of the first row were outside the image for at least 1.8 of the 2 s before, and the robot turned or drove towards them. Neither hidden people (1 of the 34 in the table) nor wrong distances matter as much.
 - **One camera cannot be helped by settings.** In 40 runs each with 6 and 10 people: 9 people as above, 11 with a view of 120 degrees, 9 at half the speed; and without driving backwards 15 instead of 13.
-- **Two or three cameras were enough for 3 people, not for more.** People also come from behind and walk past. Four cameras all around were tried in 40 runs only (1 person).
+- **With two or three cameras it is rare among 3 people, not among more.** In 15 more runs with 3 people it was one person with each. People also come from behind and walk past. Four cameras all around were tried in 40 runs only (1 person).
 - Among 6 or more people take a LiDAR, or drive only while somebody watches.
 - The people here do not look out: they also walked into the robot while it stood, 24 to 32 times in the 60 runs of each row. Boxes are computed, not from images; things that hide people are not there.
 
