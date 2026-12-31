@@ -45,7 +45,7 @@ to trust them, and hands them to Nav2.
   Nor does a restart of the tracker node or its engine while a side is blind.
   Dirt on a part of the lens is reported after two minutes of driving.
 - Measured how a robot with one to three cameras drives among several people. With one it should not: it drives on when somebody outside the image comes close.
-- `scripts/nav2/drive.py --people N` drives through several people at once. The README of the Nav2 layer says how well that goes, and what to set in wide places.
+- `scripts/nav2/drive.py --people N` drives through several people at once. With `--yield` a part of them makes way for the robot. The README of the Nav2 layer says how well that goes.
 - `scripts/nav2/drive.py` also drives with Nav2's obstacle layer. In open places it needs points on the ground to clear people who walked by; the docs say how.
 - Nav2 layer: without recent tracks the robot's own place is an obstacle (`block_behaviors`), so that Nav2's recovery does not turn or back up while a sensor is covered.
 - ROS 2: with `stop_when_blind` the tracker node publishes no tracks while a side of the LiDAR, or all of it, is covered where people were, and the Nav2

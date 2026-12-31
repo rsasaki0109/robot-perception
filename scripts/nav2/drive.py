@@ -38,7 +38,8 @@ With --layers obstacles or both the clouds also go to Nav2's obstacle layer, as 
 Only the obstacle layer knows them.
 
 With --people N the way leads through N people at once: some walk along the corridor in both directions, some across, some stand together.
-They walk straight on, turn at the walls and do not look at the robot, so they also walk into one that stands.
+They walk straight on, along the wall for a while when they come to one, and do not look at the robot, so they also walk into one that stands. With --yield 1.0 those who walk
+make way for the robot and for each other, with 0.5 half of them. That is made up, not measured.
 
 With --tree the goal goes to Nav2's bt_navigator, with its default behaviour tree or the given one, and to its behaviour
 server, which may turn and back up when the controller fails. Without it the paths are planned and followed from here.
@@ -117,13 +118,84 @@ def crowd(count, half, rng):
 
 
 def walked(person, seconds, half):
-    """(x, y) of one of crowd() later: turns 2 m behind the robot's start, 12 m ahead of it and 0.4 m before the walls."""
-    def between(value, low, high):
-        value = (value - low) % (2 * (high - low))
-        return low + min(value, 2 * (high - low) - value)
-
+    """(x, y) of one of crowd() later. Along: turns 2 m behind the robot's start and 12 m ahead of it. Across: 0.4 m before the wall goes on
+    along it for 4 m, comes back there, and so on. Somebody who only went to and fro would close a narrow corridor like a door."""
     x, y, vx, vy = person
-    return between(x + vx * seconds, -2.0, 12.0), between(y + vy * seconds, 0.4 - half, half - 0.4)
+    if not vy:
+        way = (x + vx * seconds + 2.0) % 28.0
+        return min(way, 28.0 - way) - 2.0, y
+    side, depth = half - 0.4, 4.0 if x < 5 else -4.0
+    way = (math.copysign(1, vy) * y + side + abs(vy) * seconds) % (4 * side + 8.0)
+    for length, place in ((2 * side, lambda w: (0.0, w - side)), (4.0, lambda w: (w / 4.0, side)), (2 * side, lambda w: (1.0, side - w)),
+                          (4.0, lambda w: (1.0 - w / 4.0, -side))):
+        if way <= length:
+            break
+        way -= length
+    part, across = place(min(way, length))
+    return x + depth * part, math.copysign(1, vy) * across
+
+
+class Walkers:
+    """Moves a crowd() in its frame. A part of those who walk make way: ten times a second each takes the direction and speed closest to
+    where they want to go that keeps 0.7 to 0.9 m (between the middles) from everybody they see during the next 1.5 to 3 s."""
+
+    def __init__(self, people, share, half, rng):
+        self.people, self.half, self.seconds = people, half, 0.0
+        walk = [n for n, p in enumerate(people) if p[2] or p[3]]
+        self.polite = {n: {"at": people[n][:2], "v": people[n][2:], "goal": 0.0, "waited": 0, "ahead": rng.uniform(1.5, 3.0), "room": rng.uniform(0.7, 0.9)}
+                       for n in rng.sample(walk, round(share * len(walk)))}
+
+    def step(self, seconds, robot, choose):
+        """robot: (x, y, vx, vy). choose: whether they look now. Returns where everybody is."""
+        self.seconds += seconds
+        places = self.places()
+        if choose:
+            all_ = [(*place, *self.velocity(n)) for n, place in enumerate(places)]
+            for n, one in self.polite.items():
+                one["v"] = self.choice(one, self.people[n], [robot] + all_[:n] + all_[n + 1:])
+        for one in self.polite.values():
+            one["at"] = one["at"][0] + one["v"][0] * seconds, one["at"][1] + one["v"][1] * seconds
+        return self.places()
+
+    def places(self):
+        return [self.polite[n]["at"] if n in self.polite else walked(p, self.seconds, self.half) for n, p in enumerate(self.people)]
+
+    def velocity(self, n):
+        if n in self.polite:
+            return self.polite[n]["v"]
+        (x, y), (x1, y1) = (walked(self.people[n], s, self.half) for s in (self.seconds, self.seconds + 0.01))
+        return (x1 - x) / 0.01, (y1 - y) / 0.01
+
+    def choice(self, one, person, others):
+        x, y = one["at"]
+        side, speed = self.half - 0.4, math.hypot(*person[2:])
+        # Towards a point 2 m on along their way.
+        for _ in range(200):
+            to = walked(person, one["goal"], self.half)
+            if math.dist(to, (x, y)) >= 2.0:
+                break
+            one["goal"] += 0.05
+        wanted = math.atan2(to[1] - y, to[0] - x)
+        near = [(ox - x, oy - y, ovx, ovy) for ox, oy, ovx, ovy in others if math.hypot(ox - x, oy - y) < 6.0
+                and abs(math.remainder(math.atan2(oy - y, ox - x) - wanted, 2 * math.pi)) < math.radians(100)]
+        best = None
+        for turn in (0, 12, -12, 25, -25, 40, -40, 60, -60, 85, -85, 120, -120):
+            for part in (1.0, 0.6, 0.0) if turn else (1.0, 0.6, 0.3, 0.0):
+                vx, vy = part * speed * math.cos(wanted + math.radians(turn)), part * speed * math.sin(wanted + math.radians(turn))
+                cost = abs(turn) / 60 + (1.2 + 0.1 * one["waited"]) * (1 - part) + 0.5 * math.hypot(vx - one["v"][0], vy - one["v"][1])
+                if abs(y + 0.5 * vy) > side + 0.05:
+                    cost += 5.0
+                for ox, oy, ovx, ovy in near:
+                    rx, ry = ovx - vx, ovy - vy
+                    when = min(max(-(ox * rx + oy * ry) / max(rx * rx + ry * ry, 1e-6), 0.0), one["ahead"])
+                    gap = math.hypot(ox + when * rx, oy + when * ry)
+                    if gap < one["room"]:  # the sooner and closer, the worse
+                        cost += (one["room"] - gap) / one["room"] * 8.0 / (0.5 + when)
+                if best is None or cost < best[0]:
+                    best = cost, (vx, vy)
+        # Who has to wait goes a longer way around, or closer past, the sooner the longer it takes.
+        one["waited"] = one["waited"] + 1 if math.hypot(*best[1]) < 0.3 * speed + 1e-9 else max(one["waited"] - 2, 0)
+        return best[1]
 
 
 def hidden(person, people, robot):
@@ -327,6 +399,7 @@ def main():
     parser.add_argument("--layers", choices=("tracks", "obstacles", "both"), default="tracks", help="of the costmaps; the obstacle layer needs --cloud")
     parser.add_argument("--things", type=int, default=0, help="with --cloud: so many posts, 0.3 m thick, 0.7 to 1.5 m beside the way of every run")
     parser.add_argument("--people", type=int, default=0, metavar="N", help="so many people at once in every run, instead of --kinds")
+    parser.add_argument("--yield", type=float, default=0.0, dest="polite", metavar="PART", help="with --people: so many of those who walk make way (0 to 1)")
     parser.add_argument("--width", type=float, default=2 * WALLS, help="between the walls (m); without --cloud only the people turn there")
     parser.add_argument("--open", action="store_true", help="with --cloud: no walls, so that many rays never come back")
     parser.add_argument("--no-ground", action="store_true", help="the obstacle layer does not clear with points on the ground")
@@ -546,9 +619,12 @@ def main():
             if distance < world["closest"]:
                 world.update(closest=distance, speed=robot["v"], ahead=world["warned"] and now - world["warned"])
         if world["walk"]:
-            people, start, (x0, y0, a0) = world["walk"]
+            walkers, start, (x0, y0, a0) = world["walk"]
             c, s = math.cos(a0), math.sin(a0)
-            world["crowd"] = [(x0 + c * x - s * y, y0 + s * x + c * y) for x, y in (walked(p, now - start, half) for p in people)]
+            dx, dy, heading = robot["x"] - x0, robot["y"] - y0, robot["a"] - a0
+            places = walkers.step(now - start - walkers.seconds, (c * dx + s * dy, c * dy - s * dx, robot["v"] * math.cos(heading),
+                                                                  robot["v"] * math.sin(heading)), ticks[0] % 5 == 0)
+            world["crowd"] = [(x0 + c * x - s * y, y0 + s * x + c * y) for x, y in places]
             for number, (x, y) in enumerate(world["crowd"]):
                 distance = math.hypot(x - robot["x"], y - robot["y"])
                 if distance < world["closest"]:
@@ -741,7 +817,8 @@ def main():
                 if args.people:
                     kind, world["person"] = "crowd", None
                     world["talls"] = [noise.gauss(1.7, 0.1) for _ in range(args.people)]
-                    world["into"], world["why"], world["history"], world["walk"] = {}, {}, [], (crowd(args.people, half, rng), time.monotonic(), world["walls"])
+                    world["into"], world["why"], world["history"], world["walk"] = {}, {}, [], (
+                        Walkers(crowd(args.people, half, rng), args.polite, half, random.Random(1000 * args.seed + number)), time.monotonic(), world["walls"])
                 if args.cloud and args.cover is not None:
                     world["person"] = None
                 elif args.cover is not None and not camera:  # the person on the right

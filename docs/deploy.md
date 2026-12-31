@@ -128,9 +128,16 @@ global_costmap:
   otherwise people who walked by may stay in the costmap in open places, and the robot stands before them.
 - `max_age`: when no tracks are younger than this, the robot stops. 0.5 s is right for a LiDAR at 10 Hz. For the detector that is included, its log says how long an image takes:
   [2 x that x the number of cameras + 0.2 s](../ros2/robot_perception_nav2#with-a-slow-detector), at least 0.5 s.
-- **Many people:** the robot rather waits than drives at somebody. In simulation it came through 6 to 10 people in a place 10 m wide in 39 of 48 runs, but through 3 to 6 in a corridor 4 m wide in only 20 of 48, within 40 s.
-  In a wide place with a LiDAR [one setting](../ros2/robot_perception_nav2#among-several-people) lets it wait less. Do not count on it in narrow, busy corridors.
-  That is with a LiDAR. **With one camera do not drive among several people**: [people come close from the side and from behind](camera-only.md#among-several-people), where it does not see them, and it drives on. With two or three cameras that was rare among 3 people, but not among 6.
+- **Many people:** the robot rather waits than drives at somebody. In simulation it drove 8 m within 40 s [in most runs](../ros2/robot_perception_nav2#among-several-people):
+
+  | | nobody makes way for it | all do |
+  | --- | --- | --- |
+  | 6 to 10 people, 10 m wide | 46 of 48 | 47 of 48 |
+  | 3 people, corridor 4 m wide | 24 of 24 | 23 of 24 |
+  | 6 people, corridor 4 m wide | 21 of 24 | 16 of 24 |
+
+  In narrow, busy corridors expect it to wait. Plan for people who do not make way: some do not look.
+  That is with a LiDAR. **With one camera do not drive among several people**: [people come close from the side and from behind](camera-only.md#among-several-people), where it does not see them, and it drives on. With two or three cameras it did not happen among 3 people, but it did among 6 and 10.
 - Leave `require_tracks` at `true`. With `false` nothing on this page stops the robot.
 - When it stops for longer, Nav2 ends the action. It drives on by itself only if the goal is sent again, as Nav2's behaviour trees usually do.
 
