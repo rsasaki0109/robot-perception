@@ -263,6 +263,14 @@ def moved_blind(run):
     return round(0.02 * sum(v for v, _ in later), 2), round(math.degrees(0.02 * sum(w for _, w in later)))
 
 
+def why(history, number):
+    """What the robot knew of a person of the crowd in the last 2 s, from [(detected, tracks off by m)] per person at 10 Hz:
+    the part of the time with a detection, the part with a track closer than 0.5 m, and how far off the nearest track was 1 s ago."""
+    last = [row[number] for row in history[-20:]]
+    return {"detected": round(sum(d for d, _ in last) / max(len(last), 1), 2), "tracked": round(sum(o < 0.5 for _, o in last) / max(len(last), 1), 2),
+            "off_m": last[-min(10, len(last))][1] if last else None}
+
+
 def crowd_summary(runs):
     near, took, stood = (sorted(r[k] for r in runs) for k in ("closest_m", "seconds", "stood_s"))
     middle = len(runs) // 2
@@ -315,8 +323,8 @@ def main():
     parser.add_argument("--cloud", action="store_true", help="with --sensor lidar: point clouds, and lidar_check_node")
     parser.add_argument("--layers", choices=("tracks", "obstacles", "both"), default="tracks", help="of the costmaps; the obstacle layer needs --cloud")
     parser.add_argument("--things", type=int, default=0, help="with --cloud: so many posts, 0.3 m thick, 0.7 to 1.5 m beside the way of every run")
-    parser.add_argument("--people", type=int, default=0, metavar="N", help="with --cloud: so many people at once in every run, instead of --kinds")
-    parser.add_argument("--width", type=float, default=2 * WALLS, help="with --cloud: between the walls (m)")
+    parser.add_argument("--people", type=int, default=0, metavar="N", help="so many people at once in every run, instead of --kinds")
+    parser.add_argument("--width", type=float, default=2 * WALLS, help="between the walls (m); without --cloud only the people turn there")
     parser.add_argument("--open", action="store_true", help="with --cloud: no walls, so that many rays never come back")
     parser.add_argument("--no-ground", action="store_true", help="the obstacle layer does not clear with points on the ground")
     parser.add_argument("--tree", nargs="?", const="", metavar="XML", help="drive with bt_navigator and behavior_server: Nav2's default behaviour tree, or this one")
@@ -327,8 +335,8 @@ def main():
         parser.error("--cloud needs --sensor lidar")
     if (args.layers != "tracks" or args.things or args.open) and not args.cloud:
         parser.error("--layers, --things and --open need --cloud")
-    if args.people and (not args.cloud or args.cover is not None):
-        parser.error("--people needs --cloud and goes without --cover")
+    if args.people and (args.network or args.cover is not None):
+        parser.error("--people goes without --cover and --network")
     half = args.width / 2
     if args.cover is not None and args.sensor != "lidar" and not (args.network and 0 <= args.cover < len(args.yaws)):
         parser.error("--cover needs --network and the number of a camera, or --sensor lidar")
@@ -370,7 +378,7 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "crowd": [], "walk": None, "into": {}, "failed": [], "things": [], "thing": math.inf, "walls": (0.0, 0.0, 0.0)}
+             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "crowd": [], "walk": None, "into": {}, "why": {}, "history": [], "seen": set(), "failed": [], "things": [], "thing": math.inf, "walls": (0.0, 0.0, 0.0)}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -436,7 +444,15 @@ def main():
     def sense(stamp, person, name, yaw):
         array = (Detection2DArray if camera else Detection3DArray)()
         array.header.stamp, array.header.frame_id = stamp, optical(name) if camera else "odom"
-        if person and (detector or noise.random() >= MISSED):
+        in_view = [(None, person, world["tall"])] if person else []
+        if camera and world["crowd"]:
+            lens = {"x": robot["x"] + CAMERA_X * math.cos(robot["a"]), "y": robot["y"] + CAMERA_X * math.sin(robot["a"])}
+            in_view = [(number, p, tall) for number, (p, tall) in enumerate(zip(world["crowd"], world["talls"])) if not hidden(p, world["crowd"], lens)]
+        # The camera shakes as a whole.
+        shake = noise.gauss(0, 0.005) if len(in_view) > 1 else None
+        for number, person, tall in in_view:
+            if not detector and noise.random() < MISSED:
+                continue
             hypothesis = ObjectHypothesisWithPose()
             hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
             if camera:
@@ -444,12 +460,12 @@ def main():
                 c, s = math.cos(robot["a"]), math.sin(robot["a"])
                 ahead, left = c * dx + s * dy - CAMERA_X, c * dy - s * dx
                 c, s = math.cos(yaw), math.sin(yaw)
-                box = image_box(c * ahead + s * left, c * left - s * ahead, world["tall"],
-                                world["pitch"] + noise.gauss(0, 0.005), noise, focal,
+                box = image_box(c * ahead + s * left, c * left - s * ahead, tall,
+                                world["pitch"] + (noise.gauss(0, 0.005) if shake is None else shake), noise, focal,
                                 0.04 if detector else 0.02)
                 if detector and box:
                     pixels = (box[3] - box[1]) * DETECTORS[args.detector][1] / WIDTH
-                    if not misses.setdefault(name, Misses()).found(pixels, noise):
+                    if not misses.setdefault((name, number), Misses()).found(pixels, noise):
                         box = None
                 if box:
                     detection = Detection2D(results=[hypothesis])
@@ -457,15 +473,18 @@ def main():
                     middle.x, middle.y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
                     detection.bbox.size_x, detection.bbox.size_y = box[2] - box[0], box[3] - box[1]
                     array.detections.append(detection)
+                    world["seen"].add(number)
             else:
                 add(array, hypothesis, person)
-        for other in world["group"] + [p for p in world["crowd"] if not hidden(p, world["crowd"], robot)]:
+        for number, other in [(None, p) for p in world["group"]] + ([] if camera else [
+                (number, p) for number, p in enumerate(world["crowd"]) if not hidden(p, world["crowd"], robot)]):
             hypothesis = ObjectHypothesisWithPose()
             hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
             left = math.sin(math.atan2(other[1] - robot["y"], other[0] - robot["x"]) - robot["a"]) > 0
             covered = world["covered"][0] <= time.monotonic() < world["covered"][1]
             if noise.random() >= MISSED and not (left and covered):
                 add(array, hypothesis, other)
+                world["seen"].add(number)
         return array
 
     def add(array, hypothesis, person):
@@ -521,7 +540,14 @@ def main():
                     world.update(closest=distance, speed=robot["v"])
                 if distance < CONTACT:
                     towards = robot["v"] * math.cos(math.atan2(y - robot["y"], x - robot["x"]) - robot["a"])
+                    if towards > 0.1 and number not in world["why"]:
+                        world["why"][number] = why(world["history"], number)
                     world["into"][number] = max(world["into"].get(number, 0.0), towards)
+            if ticks[0] % 5 == 0:
+                offs = [tracked(p) for p in world["crowd"]]
+                world["history"].append([(number in world["seen"], round(math.dist(p, off[:2]), 2) if off else 99.0)
+                                         for number, (p, off) in enumerate(zip(world["crowd"], offs))])
+                world["seen"] = set()
             if ticks[0] % 25 == 0:
                 world["trace"].append([round(v, 2) for v in (now - start, robot["x"], robot["y"], robot["a"], robot["v"], *(v for p in world["crowd"] for v in p))])
         for thing in world["things"]:
@@ -694,7 +720,8 @@ def main():
                 world["thing"] = math.inf
                 if args.people:
                     kind, world["person"] = "crowd", None
-                    world["into"], world["walk"] = {}, (crowd(args.people, half, rng), time.monotonic(), world["walls"])
+                    world["talls"] = [noise.gauss(1.7, 0.1) for _ in range(args.people)]
+                    world["into"], world["why"], world["history"], world["walk"] = {}, {}, [], (crowd(args.people, half, rng), time.monotonic(), world["walls"])
                 if args.cloud and args.cover is not None:
                     world["person"] = None
                 elif args.cover is not None and not camera:  # the person on the right
@@ -714,6 +741,7 @@ def main():
                 if args.people:
                     into = [towards > 0.1 for towards in world["into"].values()]
                     runs[-1].update(people=args.people, drove_into=sum(into), walked_into=len(into) - sum(into),
+                                    why=list(world["why"].values()),
                                     stood_s=round(period * sum(abs(v) < 0.05 for _, _, v, _ in list(world["motion"])), 1))
                     world["walk"], world["crowd"] = None, []
                 if args.things:
