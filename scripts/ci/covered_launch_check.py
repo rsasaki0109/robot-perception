@@ -180,7 +180,9 @@ def run(robot, title, sensor, stop, *arguments, launch_file="tracker.launch.py",
                 begin = time.monotonic()
                 robot.until("tracks that go on without stop_when_blind", lambda: robot.last > begin + 1.0)
                 return
-            robot.until("no tracks", robot.silent)
+            # Tracks may have been missing just before the report, with the last detections still on their way.
+            reported = time.monotonic()
+            robot.until("no tracks", lambda: robot.silent() and time.monotonic() - reported > 0.5)
             held = robot.last
             robot.until("time", lambda: time.monotonic() - held > 2.0)
             assert robot.last == held, f"tracks {robot.last - held:.2f} s later, {robot.age:.2f} s old, though the cover is there"

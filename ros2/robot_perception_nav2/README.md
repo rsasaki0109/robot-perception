@@ -72,6 +72,23 @@ In an open place (`--open`), with somebody crossing, the robot arrived within 40
 - The layer is flat: a ray that passes above a low thing clears it, if no point hits it any more, as when it is close to the robot and below the LiDAR's view. That is so with every clearing source, but there is one more now. Use another sensor for low things.
 - The clouds are computed: flat ground, no noise. On a slope or grass points on the ground may count as obstacles; then `min_obstacle_height` of `points` has to be higher. A 2D scanner was not tried.
 
+### Among several people
+
+The same drive of 8 m through several people at once (`--cloud --tree --stop-when-blind --people 6 --width 4 --layers both`): some walk along the corridor in both directions, some across, some stand in pairs. 24 runs each, with other
+movements than those the settings were compared on:
+
+| corridor, people within 14 m | obstacle layer: arrived within 40 s / drove towards people closer than 0.5 m | both layers | both, `max_uncertainty: 0.0` |
+| --- | --- | --- | --- |
+| 10 m wide, 6 | 24 / 7 | 19 / 0 | 23 / 1 |
+| 10 m wide, 10 | 24 / 5 | 20 / 0 | 23 / 0 |
+| 4 m wide, 3 | 17 / 13 | 10 / 2 | 13 / 7 |
+| 4 m wide, 6 | 16 / 23 | 10 / 0 | 8 / 1 |
+
+- **With this layer the robot hardly ever drives at people: 2 times in 96 runs, with the obstacle layer alone 48 times.** The price: it stands more, and in a narrow corridor it often does not get through. Nav2 finds no way that keeps clear of everybody and waits.
+- **In a wide place with many people and a LiDAR, `max_uncertainty: 0.0` lets it stand less**, for one person approached in 48 runs. In a narrow corridor it does not help, and the robot approached 8 people instead of 2. So the default stays. With a camera leave it: the positions are less certain, and it was not tried.
+- A smaller `radius` lets the robot through more often, but it drives closer to people. A shorter `prediction_time` changes little.
+- **People here are harder than real ones:** they walk straight on and also into a robot that stands. That happened in all settings, 82 times in the 96 runs with both layers. Real people step aside, so expect fewer waits, but it was not measured.
+
 | parameter | default | meaning |
 | --- | --- | --- |
 | `topic` | `/tracks` | the tracks. A name without `/` is looked for below the costmap's namespace |
@@ -81,7 +98,7 @@ In an open place (`--open`), with somebody crossing, the robot arrived within 40
 | `prediction_cost` | `200` | cost of the way ahead, falling to a quarter; below 253, so that the robot may still cross it |
 | `min_speed` | `0.2` | slower objects (m/s) are taken to stand |
 | `min_speed_deviations` | `1.0` | so are those whose speed is less than this many of its standard deviations (`0`: only `min_speed` counts) |
-| `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position |
+| `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position. [`0.0` in wide places with many people](#among-several-people) |
 | `max_age` | `0.5` | tracks older than this (s, from the time stamp of the detections) are not used. With a slow camera detector [more is needed](#with-a-slow-detector) |
 | `require_tracks` | `true` | not "current" without recent tracks. `false`: the robot drives on as if nobody were there |
 | `block_behaviors` | `true` | without recent tracks the robot itself is an obstacle, so that Nav2 [does not turn or back up](#when-nav2-recovers) either. Only with `require_tracks` |
