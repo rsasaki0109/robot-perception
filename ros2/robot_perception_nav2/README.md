@@ -48,6 +48,30 @@ straight at people, and it only stops in front of them. Simulated with the LiDAR
 
 The price: the planner changes the way for somebody who only passes.
 
+### Together with the obstacle layer
+
+The same drive between two walls, with two posts beside the way of every run, and the LiDAR's points in Nav2's obstacle layer (`--cloud --things 2 --layers ...`). 12 runs for each kind of person, the layers in both costmaps:
+
+| layers | closer than 0.5 m: crosses / stands / comes | did not arrive within 40 s | hit a post |
+| --- | --- | --- | --- |
+| obstacle layer | 2 / 0 / 4 | 2 of 36 | 0 of 36 |
+| tracks layer | 0 / 0 / 0 | 0 of 36 | 10 of 36: it knows only people |
+| both | 0 / 0 / 2, the robot stood | 0 of 36 | 0 of 36 |
+
+**Let points on the ground clear the obstacle layer, too.** Nav2's usual `min_obstacle_height` leaves them out. Where no wall is behind, nothing then shows that the way is free again, and somebody who walked by stays in the costmap like a wall.
+In an open place (`--open`), with somebody crossing, the robot arrived within 40 s in 19 of 32 runs (obstacle layer alone 9 of 16, both 10 of 16). With a second source that only clears, in 32 of 32:
+
+```yaml
+      obstacle_layer:  # in both costmaps
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        observation_sources: points ground
+        points: {topic: /lidar/points, data_type: PointCloud2, marking: true, clearing: true, min_obstacle_height: 0.1, max_obstacle_height: 1.8, obstacle_max_range: 6.0, raytrace_max_range: 8.0}
+        ground: {topic: /lidar/points, data_type: PointCloud2, marking: false, clearing: true, min_obstacle_height: -1.0, max_obstacle_height: 1.8, raytrace_max_range: 8.0}
+```
+
+- The layer is flat: a ray that passes above a low thing clears it, if no point hits it any more, as when it is close to the robot and below the LiDAR's view. That is so with every clearing source, but there is one more now. Use another sensor for low things.
+- The clouds are computed: flat ground, no noise. On a slope or grass points on the ground may count as obstacles; then `min_obstacle_height` of `points` has to be higher. A 2D scanner was not tried.
+
 | parameter | default | meaning |
 | --- | --- | --- |
 | `topic` | `/tracks` | the tracks. A name without `/` is looked for below the costmap's namespace |
