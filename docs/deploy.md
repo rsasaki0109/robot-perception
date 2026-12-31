@@ -105,13 +105,20 @@ It [measures height, angle and delays from the people](../ros2/robot_perception_
 
 ## 5 Nav2
 
-Add the layer to the **local** costmap, before the inflation layer, and keep the obstacle layer:
+Add the layer to **both** costmaps, before the inflation layer, and keep the other layers. With the local one alone the robot [does not step aside](../ros2/robot_perception_nav2#use) for people who come towards it:
 
 ```yaml
 local_costmap:
   local_costmap:
     ros__parameters:
       plugins: ["obstacle_layer", "tracks_layer", "inflation_layer"]
+      tracks_layer:
+        plugin: "robot_perception_nav2::TracksLayer"
+        max_age: 0.5
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      plugins: ["static_layer", "obstacle_layer", "tracks_layer", "inflation_layer"]
       tracks_layer:
         plugin: "robot_perception_nav2::TracksLayer"
         max_age: 0.5
@@ -157,8 +164,8 @@ ros2 topic echo /cmd_vel
 | Stop your detector, then the sensor's driver | the same as with the cover |
 | `pkill -f tracker_node` | it stops, and drives on after a few seconds |
 
-**Watch for turning and backing up while the sensor is covered.** When a controller fails, Nav2's default behaviour trees may try to recover by a spin or by backing up, and those behaviours have their own check of the costmap, not this one.
-We have not tested them: our simulation has only the planner and the controller. If your robot moves then, take `Spin` and `BackUp` out of the behaviour tree.
+**Watch for turning and backing up while the sensor is covered.** Nav2's default behaviour trees recover that way when the controller fails. The layer [keeps them from it](../ros2/robot_perception_nav2#when-nav2-recovers), but for a twitch of a few degrees at each try.
+That was tried in simulation on Jazzy only. If your robot moves more than that, take `Spin` and `BackUp` out of the behaviour tree.
 
 Do it again after every change of the sensor's place, the detector or Nav2's parameters.
 

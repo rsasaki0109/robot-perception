@@ -71,3 +71,28 @@ global_costmap:
       plugins: [tracks_layer, inflation_layer]
       tracks_layer: {plugin: "robot_perception_nav2::TracksLayer"}
       inflation_layer: {plugin: "nav2_costmap_2d::InflationLayer", cost_scaling_factor: 3.0, inflation_radius: 0.7}
+# With --tree only, as in Nav2's own parameters.
+behavior_server:
+  ros__parameters:
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    behavior_plugins: [spin, backup, drive_on_heading, wait]
+    spin: {plugin: "nav2_behaviors::Spin"}
+    backup: {plugin: "nav2_behaviors::BackUp"}
+    drive_on_heading: {plugin: "nav2_behaviors::DriveOnHeading"}
+    wait: {plugin: "nav2_behaviors::Wait"}
+    local_frame: odom
+    global_frame: odom
+    robot_base_frame: base_link
+    max_rotational_vel: 1.0
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 3.2
+bt_navigator:
+  ros__parameters:
+    global_frame: odom
+    robot_base_frame: base_link
+    odom_topic: odom
+    navigators: [navigate_to_pose]
+    navigate_to_pose: {plugin: "nav2_bt_navigator::NavigateToPoseNavigator"}

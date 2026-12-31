@@ -34,6 +34,9 @@ With --sensor lidar --cover 0, everything on the left of the LiDAR is covered in
 With --cloud the LiDAR also gives point clouds (the ground, two walls and the people), and the detections go through
 lidar_check_node, which then has --stop-when-blind instead. With --cover 0 nobody is around at all.
 
+With --tree the goal goes to Nav2's bt_navigator, with its default behaviour tree or the given one, and to its behaviour
+server, which may turn and back up when the controller fails. Without it the paths are planned and followed from here.
+
 Every run goes to a point 8 m straight ahead of the robot, with one person who
 crosses, stands in the way or comes towards the robot. As Nav2's behaviour tree
 does by default, the path is planned again every second.
@@ -195,14 +198,22 @@ def stop(run):
     """From the lens being covered until the robot stood (s, m), how long it stood while the lens was covered (s), and
     from the end of the cover until it drove (s). None: did not happen."""
     covered, free = run["covered"]
-    x0 = next((x for t, x, _ in run["motion"] if t >= covered), 0.0)
-    stood = next(((t, x) for t, x, v in run["motion"] if t >= covered and abs(v) < 0.02), None)
-    still = [v for t, _, v in run["motion"] if stood and stood[0] <= t < free]
+    x0 = next((x for t, x, *_ in run["motion"] if t >= covered), 0.0)
+    stood = next(((t, x) for t, x, v, _ in run["motion"] if t >= covered and abs(v) < 0.02), None)
+    still = [v for t, _, v, _ in run["motion"] if stood and stood[0] <= t < free]
     if not still:
         return None, None, 0.0, None
-    drove = next((t for t, _, v in run["motion"] if t >= free and abs(v) > 0.1), None)
+    drove = next((t for t, _, v, _ in run["motion"] if t >= free and abs(v) > 0.1), None)
     return (round(stood[0] - covered, 1), round(stood[1] - x0, 1), round(0.02 * sum(abs(v) < 0.02 for v in still), 1),
             drove and round(drove - free, 1))
+
+
+def moved_blind(run):
+    """How far the robot drove (m) and turned (degrees) while the sensor was covered, after it had stood for the first time."""
+    covered, free = run["covered"]
+    stood = next((t for t, _, v, w in run["motion"] if t >= covered and abs(v) < 0.02 and abs(w) < 0.02), free)
+    later = [(abs(v), abs(w)) for t, _, v, w in run["motion"] if stood <= t < free]
+    return round(0.02 * sum(v for v, _ in later), 2), round(math.degrees(0.02 * sum(w for _, w in later)))
 
 
 def summary(runs):
@@ -244,6 +255,9 @@ def main():
     parser.add_argument("--stop-when-blind", action="store_true", help="with --cover: parameter of the detector or the tracker node")
     parser.add_argument("--own-detector", action="store_true", help="with --network: like a detector without that parameter")
     parser.add_argument("--cloud", action="store_true", help="with --sensor lidar: point clouds, and lidar_check_node")
+    parser.add_argument("--tree", nargs="?", const="", metavar="XML", help="drive with bt_navigator and behavior_server: Nav2's default behaviour tree, or this one")
+    parser.add_argument("--local-only", action="store_true", help="the layer in the local costmap only, as its README advises")
+    parser.add_argument("--covered", type=float, default=COVERED[1] - COVERED[0], help="with --cover: for how long (s)")
     args = parser.parse_args()
     if args.cloud and args.sensor != "lidar":
         parser.error("--cloud needs --sensor lidar")
@@ -262,7 +276,7 @@ def main():
     import rclpy
     from derived_object_msgs.msg import ObjectWithCovarianceArray
     from geometry_msgs.msg import PoseStamped, TransformStamped, Twist, TwistStamped
-    from nav2_msgs.action import ComputePathToPose, FollowPath
+    from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
     from nav_msgs.msg import Odometry
     from rclpy.action import ActionClient
     from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
@@ -287,7 +301,7 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "walls": (0.0, 0.0, 0.0)}
+             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "failed": [], "walls": (0.0, 0.0, 0.0)}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -425,7 +439,7 @@ def main():
             distance = math.hypot(person[0] - robot["x"], person[1] - robot["y"])
             if distance < world["closest"]:
                 world.update(closest=distance, speed=robot["v"], ahead=world["warned"] and now - world["warned"])
-        world["motion"].append((round(now, 2), round(robot["x"], 3), round(robot["v"], 3)))
+        world["motion"].append((round(now, 2), round(robot["x"], 3), round(robot["v"], 3), round(robot["w"], 3)))
         if ticks[0] % 5 == 0:
             for number, (name, yaw) in enumerate(sensors):
                 covered = number == args.cover and world["covered"][0] <= now < world["covered"][1]
@@ -477,6 +491,9 @@ def main():
     settings = settings.replace('::TracksLayer"}', f'::TracksLayer", max_age: {args.max_age}{args.layer and ', ' + args.layer}}}')
     if args.sensor == "none":
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
+    if args.local_only:
+        local, planner = settings.split("planner_server:")
+        settings = local + "planner_server:" + planner.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
     share = Path(f"/opt/ros/{distro}/lib")
     processes, runs = [], []
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as parameters, open(args.log, "w") as log:
@@ -511,12 +528,18 @@ def main():
             start(sys.executable, "-m", "robot_perception_ros.approach_node", "--ros-args", "-p", f"max_age:={args.max_age + 0.3}")
             for server in ("controller", "planner"):
                 start(str(share / f"nav2_{server}/{server}_server"), "--ros-args", "--params-file", parameters.name)
+            servers = ["controller_server", "planner_server"]
+            if args.tree is not None:
+                servers += ["behavior_server", "bt_navigator"]
+                start(str(share / "nav2_behaviors/behavior_server"), "--ros-args", "--params-file", parameters.name)
+                start(str(share / "nav2_bt_navigator/bt_navigator"), "--ros-args", "--params-file", parameters.name)
             time.sleep(2)
             start(str(share / "nav2_lifecycle_manager/lifecycle_manager"), "--ros-args", "-p", "autostart:=true",
-                  "-p", "node_names:=[controller_server, planner_server]")
+                  "-p", f"node_names:=[{', '.join(servers)}]")
             follow = ActionClient(node, FollowPath, "follow_path")
             plan = ActionClient(node, ComputePathToPose, "compute_path_to_pose")
-            if not (follow.wait_for_server(20) and plan.wait_for_server(20)):
+            navigate = ActionClient(node, NavigateToPose, "navigate_to_pose")
+            if not all(client.wait_for_server(20) for client in (follow, plan, *([navigate] if args.tree is not None else []))):
                 sys.exit("Nav2 did not start; see --log")
 
             def call(client, goal, seconds):
@@ -527,6 +550,15 @@ def main():
             def drive(goal, seconds):
                 """Goes to `goal` with a new path every second; whether it arrived."""
                 end, driving, result = time.monotonic() + seconds, None, None
+                while args.tree is not None and time.monotonic() < end:
+                    # As a program that gives the robot its tasks would: once more when it failed.
+                    driving = call(navigate, NavigateToPose.Goal(pose=goal, behavior_tree=args.tree and str(Path(args.tree).resolve())), 5)
+                    result = driving and driving.get_result_async()
+                    if result and wait(result.done, end - time.monotonic()):
+                        if result.result().status == 4:
+                            return True
+                        world["failed"].append(round(time.monotonic(), 2))
+                    wait(lambda: False, 1)
                 while time.monotonic() < end:
                     again = time.monotonic() + 1.0
                     planning = call(plan, ComputePathToPose.Goal(goal=goal, planner_id="GridBased"), 2)
@@ -573,10 +605,10 @@ def main():
                     world["group"] = world["group"][-4:] + [(x0 + c * a - s * b, y0 + s * a + c * b) for a, b in ((2, 3), (4, 4), (6, 3), (8, 4))]
                 time.sleep(0.8)
                 began = time.monotonic()
-                world["motion"] = []
+                world["motion"], world["failed"] = [], []
                 if args.cover is not None:
-                    world["covered"] = tuple(began + t for t in COVERED)
-                arrived = drive(goal, 40)
+                    world["covered"] = (began + COVERED[0], began + COVERED[0] + args.covered)
+                arrived = drive(goal, 40 + (args.covered if args.cover is not None else 0))
                 runs.append({"kind": kind, "closest_m": round(min(world["closest"], 99.0), 3), "speed": round(world["speed"], 2),
                              "arrived": arrived, "warned_s": world["ahead"] and round(world["ahead"], 1),
                              "seconds": round(time.monotonic() - began, 1), "tall": round(world["tall"], 2),
@@ -584,6 +616,9 @@ def main():
                 if args.cover is not None:
                     runs[-1].update(covered=world["covered"], motion=list(world["motion"]))
                     runs[-1]["stood_after_s_m_for_s_drove_after_s"] = stop(runs[-1])
+                    runs[-1]["blind_m_deg"] = moved_blind(runs[-1])
+                    if args.tree is not None:
+                        runs[-1]["failed_after_s"] = [round(t - began - COVERED[0], 1) for t in world["failed"]]
                 print({k: v for k, v in runs[-1].items() if k not in ("trace", "motion", "covered")}, flush=True)
                 world["person"] = None
                 time.sleep(2.5)  # until the tracks of this person are gone

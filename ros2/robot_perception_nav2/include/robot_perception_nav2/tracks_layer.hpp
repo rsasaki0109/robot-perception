@@ -16,7 +16,8 @@ namespace robot_perception_nav2
 /// they keep their velocity. The circles grow with the uncertainty of the track.
 ///
 /// Without recent tracks the layer is not "current", so that Nav2 stops rather
-/// than drive as if nobody were there.
+/// than drive as if nobody were there. The robot itself is lethal then: the
+/// behaviors with which Nav2 recovers check only that before they move it.
 class TracksLayer : public nav2_costmap_2d::Layer
 {
 public:
@@ -49,7 +50,7 @@ private:
 
   double radius_, vehicle_radius_, prediction_time_, min_speed_, min_speed_deviations_, max_uncertainty_, max_age_;
   int prediction_cost_;
-  bool require_tracks_;
+  bool require_tracks_, block_behaviors_;
 };
 
 }  // namespace robot_perception_nav2
