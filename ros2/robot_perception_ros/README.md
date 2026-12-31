@@ -112,7 +112,7 @@ ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only image:=/cam
 ```
 
 To [stop the robot](../../docs/camera-only.md#stop-while-a-camera-cannot-see) then, add `stop_when_blind:=true`. The boxes then go through this node, which passes them on to the tracker, unchanged, as `image_check/detections`, but only while every camera sees.
-Without `image` the launch file refuses to start then. If the node ends, it is started again; tracks came back 1.5 to 3.5 s after it was killed.
+Without `image` the launch file refuses to start then. If the node ends, it is started again; tracks came back 1.5 to 3.6 s after it was killed.
 
 With [several cameras](#several-cameras) the launch file takes their names from `params_file`, and `<name>/image` for each; `image:=image` or `stop_when_blind:=true` starts the node.
 
