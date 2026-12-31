@@ -127,13 +127,19 @@ With a camera, let some people walk in front of it and run `ros2 run robot_perce
 With `approach:=true` it also says on `/approach/warning` when somebody walks towards the robot.
 [Several cameras](ros2/robot_perception_ros#several-cameras) go into a parameter file.
 
-To let Nav2 drive around the people, add the layer to its parameters:
+To let Nav2 drive around the people, add the layer to its parameters, in [both costmaps](ros2/robot_perception_nav2#use):
 
 ```yaml
 local_costmap:
   local_costmap:
     ros__parameters:
       plugins: ["obstacle_layer", "tracks_layer", "inflation_layer"]
+      tracks_layer:
+        plugin: "robot_perception_nav2::TracksLayer"
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      plugins: ["static_layer", "obstacle_layer", "tracks_layer", "inflation_layer"]
       tracks_layer:
         plugin: "robot_perception_nav2::TracksLayer"
 ```

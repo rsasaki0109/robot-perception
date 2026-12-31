@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "nav2_costmap_2d/cost_values.hpp"
+#include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/layered_costmap.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 #include "pluginlib/class_loader.hpp"
@@ -165,11 +166,42 @@ TEST_F(Costmap, WithoutRecentTracksTheCostmapIsNotCurrent)
   EXPECT_FALSE(map_.isCurrent());
 }
 
+TEST_F(Costmap, WithoutRecentTracksTheRobotIsBlocked)
+{
+  start();
+  map_.setFootprint(nav2_costmap_2d::makeFootprintFromRadius(0.5));
+  see(3.05, 5.05);
+  EXPECT_EQ(cost(5.05, 5.05), 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  map_.updateMap(5.0, 5.0, 0.0);
+  // The whole footprint, wherever it turns.
+  for (int k = 0; k < 24; ++k) {
+    EXPECT_EQ(cost(5.0 + 0.5 * std::cos(k * M_PI / 12), 5.0 + 0.5 * std::sin(k * M_PI / 12)), kLethal);
+  }
+  EXPECT_EQ(cost(6.05, 5.05), 0);
+  // The robot is somewhere else now.
+  map_.updateMap(8.0, 5.0, 0.0);
+  EXPECT_EQ(cost(5.05, 5.05), 0);
+  EXPECT_EQ(cost(8.05, 5.05), kLethal);
+  see(3.05, 5.05);
+  EXPECT_EQ(cost(5.05, 5.05), 0);
+  EXPECT_EQ(cost(8.05, 5.05), 0);
+}
+
+TEST_F(Costmap, TheRobotNeedNotBeBlocked)
+{
+  start({rclcpp::Parameter("tracks_layer.block_behaviors", false)});
+  map_.updateMap(5.0, 5.0, 0.0);
+  EXPECT_FALSE(map_.isCurrent());
+  EXPECT_EQ(cost(5.05, 5.05), 0);
+}
+
 TEST_F(Costmap, TracksCanBeOptional)
 {
   start({rclcpp::Parameter("tracks_layer.require_tracks", false)});
   map_.updateMap(5.0, 5.0, 0.0);
   EXPECT_TRUE(map_.isCurrent());
+  EXPECT_EQ(cost(5.05, 5.05), 0);
 }
 
 TEST_F(Costmap, TracksAreTransformedIntoTheFrameOfTheCostmap)

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, image_box, scenario, stop, summary  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, image_box, moved_blind, scenario, stop, summary  # noqa: E402
 
 
 class Still:
@@ -31,10 +31,14 @@ class SimulationTest(unittest.TestCase):
 
     def test_when_the_robot_stood_and_drove_on(self):
         speed = lambda t: 0.8 if t < 5 or t > 11 else 0.0  # noqa: E731
-        motion = [(k / 50, 0.8 * min(k / 50, 5.0), speed(k / 50)) for k in range(700)]
+        motion = [(k / 50, 0.8 * min(k / 50, 5.0), speed(k / 50), 0.0) for k in range(700)]
         self.assertEqual(stop({"covered": (2.0, 10.0), "motion": motion}), (3.0, 2.4, 5.0, 1.0))
-        motion = [(k / 50, 0.8 * k / 50, 0.8) for k in range(700)]
+        motion = [(k / 50, 0.8 * k / 50, 0.8, 0.0) for k in range(700)]
         self.assertEqual(stop({"covered": (2.0, 10.0), "motion": motion}), (None, None, 0.0, None))
+        self.assertEqual(moved_blind({"covered": (2.0, 10.0), "motion": motion}), (0.0, 0))
+        # Stands from 4 s on, backs up from 5 to 6 s and turns from 7 to 8 s; what comes after the cover does not count.
+        motion = [(k / 50, 0.0, 0.8 if k < 200 else -0.15 if 250 <= k < 300 else 0.0, 1.0 if 350 <= k < 400 or k >= 500 else 0.0) for k in range(700)]
+        self.assertEqual(moved_blind({"covered": (2.0, 10.0), "motion": motion}), (0.15, 57))
 
     def test_who_crosses_meets_the_path_of_the_robot(self):
         rng = random.Random(1)

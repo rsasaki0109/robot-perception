@@ -40,6 +40,7 @@ void TracksLayer::onInitialize()
   max_uncertainty_ = parameter("max_uncertainty", 0.5);
   max_age_ = parameter("max_age", 0.5);
   require_tracks_ = parameter("require_tracks", true);
+  block_behaviors_ = parameter("block_behaviors", true);
   current_ = !require_tracks_;
 
   rclcpp::SubscriptionOptions options;
@@ -125,7 +126,7 @@ bool TracksLayer::circles(std::vector<Circle> & out)
 }
 
 void TracksLayer::updateBounds(
-  double, double, double, double * min_x, double * min_y, double * max_x, double * max_y)
+  double robot_x, double robot_y, double, double * min_x, double * min_y, double * max_x, double * max_y)
 {
   if (!enabled_) {
     return;
@@ -141,6 +142,12 @@ void TracksLayer::updateBounds(
   touch();  // Where they were: the costmap draws that anew, without them.
   circles_.clear();
   current_ = circles(circles_) || !require_tracks_;
+  if (!current_ && block_behaviors_) {
+    // The behaviors that turn or back up do not ask whether the costmap is current, only whether the footprint is free.
+    const double around = std::max(layered_costmap_->getCircumscribedRadius(), 0.1);
+    circles_.push_back(
+      {robot_x, robot_y, around + 2.0 * layered_costmap_->getCostmap()->getResolution(), nav2_costmap_2d::LETHAL_OBSTACLE});
+  }
   touch();
 }
 

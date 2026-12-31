@@ -30,10 +30,23 @@ local_costmap:
       plugins: ["obstacle_layer", "tracks_layer", "inflation_layer"]
       tracks_layer:
         plugin: "robot_perception_nav2::TracksLayer"
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      plugins: ["static_layer", "obstacle_layer", "tracks_layer", "inflation_layer"]
+      tracks_layer:
+        plugin: "robot_perception_nav2::TracksLayer"
 ```
 
-Keep the obstacle layer: it sees what the detector does not. Use this layer in the local costmap; in
-the global one a person who passes makes the planner change the way.
+Keep the obstacle layer: it sees what the detector does not. **Use this layer in both costmaps.** With the local one alone the planner leads the robot
+straight at people, and it only stops in front of them. Simulated with the LiDAR and Nav2's default behaviour tree, 9 runs each (`scripts/nav2/drive.py --tree`, with `--local-only` for the first):
+
+| the layer in | somebody comes towards the robot: closer than 0.5 m | stands in the way: closest, median | crosses: closest, median |
+| --- | --- | --- | --- |
+| the local costmap | 9 of 9, the robot stood | 0.8 to 0.9 m | 1.2 to 1.4 m |
+| both | 1 of 9, the robot stood | 1.2 m | 1.0 to 1.4 m |
+
+The price: the planner changes the way for somebody who only passes.
 
 | parameter | default | meaning |
 | --- | --- | --- |
@@ -47,6 +60,7 @@ the global one a person who passes makes the planner change the way.
 | `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position |
 | `max_age` | `0.5` | tracks older than this (s, from the time stamp of the detections) are not used. With a slow camera detector [more is needed](#with-a-slow-detector) |
 | `require_tracks` | `true` | not "current" without recent tracks. `false`: the robot drives on as if nobody were there |
+| `block_behaviors` | `true` | without recent tracks the robot itself is an obstacle, so that Nav2 [does not turn or back up](#when-nav2-recovers) either. Only with `require_tracks` |
 | `enabled` | `true` | |
 
 If the robot does not move, look for "no tracks yet" or "the newest tracks are X s old" in Nav2's log. An
@@ -62,6 +76,24 @@ nothing is broken: Nav2 waits for the costmap, "Control loop missed its desired 
 
 for example 0.8 for two cameras and 110 to 150 ms. [Measured](../../docs/camera-only.md#driving-with-nav2). The price: when the tracks really stop, the robot stops
 that much later, at 0.8 m/s about 0.25 m for 0.3 s.
+
+### When Nav2 recovers
+
+When the controller or the planner fails, Nav2's default behaviour trees clear the costmaps, spin, wait and back up. These behaviors do not ask whether the costmap is current, only whether the robot's footprint is free.
+So a robot that stood, as its sensor was covered, turned and backed up without seeing anything. Now the layer marks the place of the robot as an obstacle while there are no recent tracks, and they end with "Collision Ahead".
+Simulated on Jazzy, a cover of 25 s (`drive.py --tree --cover 0 --stop-when-blind --covered 25`), moved after the robot had stood:
+
+| the sensor, behaviour tree | runs each | before | now |
+| --- | --- | --- | --- |
+| LiDAR, Nav2's default | 3 | 0.3 m back, 245 to 252 degrees | 0 m, 17 degrees |
+| LiDAR, one that always recovers | 3 | 0.3 m back, 274 to 277 degrees | 0 m, 23 degrees |
+| camera, one that always recovers | 2 | 0.3 m back, 277 degrees | 0 m, 23 degrees |
+| LiDAR with the tracker's own [`stop_when_blind`](../../docs/operations.md#stop-while-a-side-is-blind), one that always recovers | 2 | drove on under the cover, 6 m: it had turned until it saw people on the side that was blind | 0 m, 23 degrees |
+
+- **It still twitches:** Nav2's spin gives its first command, 0.1 s long, before it looks at the costmap: about 6 degrees each time. To avoid that, take `Spin` out of the behaviour tree.
+- It drives on up to 5 s after the view is free, as the tree may be in its `Wait`.
+- `assisted_teleop` looks at the same costmap, so it should not move the robot then, either (not tried). Your own remote control does, if it does not go through Nav2.
+- Trees and behaviors of your own that do not check for collisions are not stopped. Neither is anything on Humble tried: check there that the robot stays.
 
 ## Measured
 
