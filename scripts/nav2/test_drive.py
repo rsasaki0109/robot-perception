@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, cloud, crowd, hidden, image_box, moved_blind, scenario, stop, summary, walked, why  # noqa: E402
+from drive import HEIGHT, KINDS, WIDTH, Detector, Misses, Walkers, cloud, crowd, hidden, image_box, moved_blind, scenario, stop, summary, walked, why  # noqa: E402
 
 
 class Still:
@@ -111,6 +111,36 @@ class SimulationTest(unittest.TestCase):
         self.assertFalse(hidden((4.0, 2.0), [near], robot))
         run = {"kind": "crowd", "people": 3, "closest_m": 0.4, "seconds": 12.2, "arrived": True, "stood_s": 1.0, "drove_into": 1, "walked_into": 2}
         self.assertIn("| 3 | 2 | 2 | 12 / 12 s | 1.0 / 1.0 s | 0.40 / 0.40 m | 2 | 4 |", summary([run, run]))
+
+    def test_people_who_make_way(self):
+        rng = random.Random(3)
+        people = crowd(6, 5.0, rng)
+        away = (100.0, 0.0, 0.0, 0.0)
+        # Nobody does: as walked() says.
+        walkers = Walkers(people, 0.0, 5.0, rng)
+        for k in range(500):
+            places = walkers.step(0.02, away, k % 5 == 0)
+        for person, place in zip(people, places):
+            self.assertLess(math.dist(walked(person, 10.0, 5.0), place), 1e-6)
+
+        def nearest(share, robot):
+            """Somebody walks 1 m/s straight at a robot that stands."""
+            walkers = Walkers([(6.0, 0.1, -1.0, 0.0)], share, 5.0, random.Random(1))
+            return [walkers.step(0.02, robot, k % 5 == 0)[0] for k in range(400)]
+        robot = (2.0, 0.0, 0.0, 0.0)
+        self.assertLess(min(math.dist(p, robot[:2]) for p in nearest(0.0, robot)), 0.2)
+        path = nearest(1.0, robot)
+        self.assertGreater(min(math.dist(p, robot[:2]) for p in path), 0.6)
+        self.assertLess(path[-1][0], -0.5)  # went on
+        self.assertLess(abs(path[-1][1] - 0.1), 0.3)  # and came back to their way
+        for a, b in zip(path, path[1:]):
+            self.assertLess(math.dist(a, b), 0.0201)
+
+        # Across, there and back.
+        walkers = Walkers([(4.0, 0.0, 0.0, 1.0)], 1.0, 2.0, rng)
+        ways = [walkers.step(0.02, away, k % 5 == 0)[0][1] for k in range(1500)]
+        self.assertGreater(sum((a > 0) != (b > 0) for a, b in zip(ways, ways[1:])), 8)
+        self.assertLess(max(map(abs, ways)), 1.7)
 
     def test_what_the_robot_knew(self):
         history = [[(False, 0.1, True, False), (k >= 15, 3.0 if k < 20 else 0.2, False, k < 10)] for k in range(25)]
