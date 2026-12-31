@@ -38,6 +38,7 @@ void TracksLayer::onInitialize()
   min_speed_ = parameter("min_speed", 0.2);
   min_speed_deviations_ = parameter("min_speed_deviations", 1.0);
   max_uncertainty_ = parameter("max_uncertainty", 0.5);
+  uncertainty_cost_ = std::clamp(parameter("uncertainty_cost", 254), 0, 254);
   max_age_ = parameter("max_age", 0.5);
   require_tracks_ = parameter("require_tracks", true);
   block_behaviors_ = parameter("block_behaviors", true);
@@ -106,7 +107,11 @@ bool TracksLayer::circles(std::vector<Circle> & out)
           {position.x() + t * velocity.x(), position.y() + t * velocity.y(),
             radius + std::min(deviation, max_uncertainty_), cost});
       };
-    add(0.0, nav2_costmap_2d::LETHAL_OBSTACLE);
+    add(0.0, static_cast<unsigned char>(uncertainty_cost_));
+    if (uncertainty_cost_ < nav2_costmap_2d::LETHAL_OBSTACLE) {
+      // Only the person is in the way, the uncertainty around them is better avoided.
+      out.push_back({out.back().x, out.back().y, radius, nav2_costmap_2d::LETHAL_OBSTACLE});
+    }
     const double speed = std::hypot(v.x, v.y);
     // The standard deviation of the speed. Somebody who stands seems to move, too, but slower than this most of the time.
     const auto & c = object.twist.covariance;
