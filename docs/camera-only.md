@@ -435,19 +435,23 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
 | three, 90 degrees, ahead and 80 degrees to each side | 0 / 2 / 2 | 20 / 20 / 17 |
 | LiDAR | **0 / 0 / 0** | 20 / 19 / 18 |
 
-- **The reason is what no camera looks at.** All 9 people of the first row were outside the image for at least 1.8 of the 2 s before. None of the 20 in the table was hidden behind somebody else.
-- **When all people make way for the robot, it nearly never happens** (`--yield 1.0`, 6 and 10 people): nobody with one camera and with two (90 degrees), 1 person with three, in 40 runs each. But among 10 people it then arrived in only 12 to 14 of 20 runs.
-  How they make way is made up, and some real people do not look. So the advice stays.
+- **The reason is what no camera looks at.** All 9 people of the first row were outside the image for at least 1.8 of the 2 s before, and 10 of 12 in 40 more runs. None of the 20 in the table was hidden behind somebody else.
+- **They come to the robot from the side and from behind, while it drives on.** In 100 runs with one camera somebody got within 0.75 m of the driving robot 29 times. 2 s before, they were behind the robot in 17, beside the image in 10 and in it in 2.
+  With two cameras, 90 degrees each, they were behind it in 10 of 14. In 10 of these 43 the robot had turned towards them (by more than 15 degrees in 1 s), in 5 it drove backwards.
+- **So keeping the robot out of places it has not looked at would hardly help.** It nearly always drove where it had looked less than 1 s before: at most 3 of the 29 and 2 of the 14 could have been prevented.
+- **No setting that was tried makes one camera enough, a second camera halves it.** 80 runs each, half with 6 and half with 10 people:
 
-The next three points were measured earlier, with people who crossed to and fro in one place, which real people hardly do. That probably made close encounters more frequent.
+  | | people it drove towards, closer than 0.5 m | arrived within 40 s |
+  | --- | --- | --- |
+  | one camera, 90 degrees | 20 | 67 |
+  | a view of 120 degrees | 18 | 65 |
+  | half the speed (0.4 m/s) | 26 | 57 |
+  | without driving backwards | 21 | 65 |
+  | two cameras, 90 degrees each | 10 | 66 |
 
-- **They come to the robot from the side and from behind, while it drives on.** Of 39 times that somebody got within 0.75 m of a driving robot with one camera (in the runs with 3 to 10 people in which that happened), they were beside its image 2 s before in 25 and behind it in 13.
-  With two cameras, 90 degrees each, they were behind it in 12 of 17. In 6 of these 56 the robot had turned towards them (by more than 15 degrees in 1 s), in 6 it drove backwards.
-- **So keeping the robot out of places it has not looked at would not help.** It was about to be built, but the robot nearly always drove where it had looked less than 1 s before: at most 3 of the 39 times and 3 of the 17 could have been prevented.
-- **One camera cannot be helped by settings.** In 40 runs each with 6 and 10 people: 9 people as above, 11 with a view of 120 degrees, 9 at half the speed; and without driving backwards 15 instead of 13.
-
-What follows:
-
+  The same setup gave 8 and 12 in two sets of 40 runs, so the first four rows do not differ clearly. Slower does not mean safer here: the robot is among the people for longer.
+- **People who make way help only if all do.** 40 runs each with 6 and 10 people (`--yield`), people it drove towards when nobody / half of them / all make way: one camera 8 / 3 / 0, two (90 degrees) 3 / 5 / 0, three 4 / 1 / 1.
+  When all do, it arrived among 10 people in only 12 to 14 of 20 runs. How they make way is made up, and some real people do not look. So the advice stays.
 - **With two or three cameras it did not happen among 3 people in these runs, but it did among more.** People also come from behind and walk past.
 - Among 6 or more people take a LiDAR, or drive only while somebody watches.
 - People who do not look also walked closer than 0.5 m to the robot by themselves, 14 to 20 times in the 60 runs of each row. Boxes are computed, not from images; things that hide people are not there.
