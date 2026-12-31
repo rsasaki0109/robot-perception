@@ -50,6 +50,10 @@ local_costmap:
       robot_radius: 0.25
       plugins: [tracks_layer, inflation_layer]
       tracks_layer: {plugin: "robot_perception_nav2::TracksLayer"}
+      obstacle_layer:  # with --layers obstacles or both
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        observation_sources: points
+        points: {topic: /points, data_type: PointCloud2, marking: true, clearing: true, min_obstacle_height: 0.1, max_obstacle_height: 1.8, obstacle_max_range: 6.0, raytrace_max_range: 8.0}
       inflation_layer: {plugin: "nav2_costmap_2d::InflationLayer", cost_scaling_factor: 3.0, inflation_radius: 0.7}
 planner_server:
   ros__parameters:
@@ -70,6 +74,10 @@ global_costmap:
       robot_radius: 0.25
       plugins: [tracks_layer, inflation_layer]
       tracks_layer: {plugin: "robot_perception_nav2::TracksLayer"}
+      obstacle_layer:  # with --layers obstacles or both
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        observation_sources: points
+        points: {topic: /points, data_type: PointCloud2, marking: true, clearing: true, min_obstacle_height: 0.1, max_obstacle_height: 1.8, obstacle_max_range: 6.0, raytrace_max_range: 8.0}
       inflation_layer: {plugin: "nav2_costmap_2d::InflationLayer", cost_scaling_factor: 3.0, inflation_radius: 0.7}
 # With --tree only, as in Nav2's own parameters.
 behavior_server:

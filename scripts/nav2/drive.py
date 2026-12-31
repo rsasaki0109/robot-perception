@@ -34,6 +34,9 @@ With --sensor lidar --cover 0, everything on the left of the LiDAR is covered in
 With --cloud the LiDAR also gives point clouds (the ground, two walls and the people), and the detections go through
 lidar_check_node, which then has --stop-when-blind instead. With --cover 0 nobody is around at all.
 
+With --layers obstacles or both the clouds also go to Nav2's obstacle layer, as on most robots, and --things puts posts beside the way.
+Only the obstacle layer knows them.
+
 With --tree the goal goes to Nav2's bt_navigator, with its default behaviour tree or the given one, and to its behaviour
 server, which may turn and back up when the controller fails. Without it the paths are planned and followed from here.
 
@@ -66,7 +69,7 @@ WIDTH, HEIGHT = 1280, 720
 CAMERA_X, CAMERA_Z = 0.2, 0.5
 MISSED, DELAY, CONTACT = 0.05, 0.08, 0.5
 WARNED = 0.6  # `distance` of approach_node
-BODY = 0.5
+BODY, THING = 0.5, 0.3
 LIDAR_Z, WALLS = 0.6, 5.0
 # Seconds per image with 2 threads of a 2.1 GHz Xeon, and width of the network's input.
 DETECTORS = {"yolox_tiny": (0.037, 416), "yolox_s": (0.109, 640)}
@@ -111,9 +114,9 @@ def image_box(ahead, left, tall, pitch, noise, focal, rough=0.02):
     return x0, y0, x1, y1
 
 
-def cloud(robot, walls, people, covered, rings=16, columns=1024):
+def cloud(robot, walls, people, covered, rings=16, columns=1024, things=()):
     """Points (n, 3) as float32 in the frame of a LiDAR in the middle of the robot, LIDAR_Z above the ground, nan where it
-    gets none. walls: (x, y, heading) of the middle between two endless ones; people: [(x, y)]; covered: its left."""
+    gets none. walls: (x, y, heading) of the middle between two endless ones; people: [(x, y)], and things, which are thinner; covered: its left."""
     import numpy as np
 
     turn = np.arange(columns) * 2 * math.pi / columns
@@ -123,10 +126,10 @@ def cloud(robot, walls, people, covered, rings=16, columns=1024):
     sideways = np.sin(turn + robot["a"] - heading)
     with np.errstate(divide="ignore", invalid="ignore"):
         flat = np.maximum((WALLS - across) / sideways, (-WALLS - across) / sideways)
-        for other in people:
+        for other, radius in [(p, BODY / 2) for p in people] + [(t, THING / 2) for t in things]:
             dx, dy = other[0] - robot["x"], other[1] - robot["y"]
             along = dx * np.cos(turn + robot["a"]) + dy * np.sin(turn + robot["a"])
-            half = np.sqrt((BODY / 2) ** 2 - (dx * dx + dy * dy - along * along))  # nan: beside them
+            half = np.sqrt(radius ** 2 - (dx * dx + dy * dy - along * along))  # nan: beside them
             flat = np.where((half >= 0) & (along > half), np.minimum(flat, along - half), flat)
         up = np.radians(np.linspace(-20, 10, rings))[:, None]
         flat = np.where(up < 0, np.minimum(flat, LIDAR_Z / np.tan(-up)), flat)
@@ -255,12 +258,16 @@ def main():
     parser.add_argument("--stop-when-blind", action="store_true", help="with --cover: parameter of the detector or the tracker node")
     parser.add_argument("--own-detector", action="store_true", help="with --network: like a detector without that parameter")
     parser.add_argument("--cloud", action="store_true", help="with --sensor lidar: point clouds, and lidar_check_node")
+    parser.add_argument("--layers", choices=("tracks", "obstacles", "both"), default="tracks", help="of the costmaps; the obstacle layer needs --cloud")
+    parser.add_argument("--things", type=int, default=0, help="with --cloud: so many posts, 0.3 m thick, 0.7 to 1.5 m beside the way of every run")
     parser.add_argument("--tree", nargs="?", const="", metavar="XML", help="drive with bt_navigator and behavior_server: Nav2's default behaviour tree, or this one")
     parser.add_argument("--local-only", action="store_true", help="the layer in the local costmap only, as its README advises")
     parser.add_argument("--covered", type=float, default=COVERED[1] - COVERED[0], help="with --cover: for how long (s)")
     args = parser.parse_args()
     if args.cloud and args.sensor != "lidar":
         parser.error("--cloud needs --sensor lidar")
+    if (args.layers != "tracks" or args.things) and not args.cloud:
+        parser.error("--layers and --things need --cloud")
     if args.cover is not None and args.sensor != "lidar" and not (args.network and 0 <= args.cover < len(args.yaws)):
         parser.error("--cover needs --network and the number of a camera, or --sensor lidar")
     if args.network and not (args.detector and args.images):
@@ -301,7 +308,7 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "failed": [], "walls": (0.0, 0.0, 0.0)}
+             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "failed": [], "things": [], "thing": math.inf, "walls": (0.0, 0.0, 0.0)}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -426,7 +433,10 @@ def main():
             c, s = math.cos(yaw / 2) / 2, math.sin(yaw / 2) / 2
             q = lens.transform.rotation
             q.x, q.y, q.z, q.w = -c - s, c - s, s - c, c + s
-        tf.sendTransform([body, *lenses])
+        lidar = TransformStamped(child_frame_id="lidar")
+        lidar.header.stamp, lidar.header.frame_id = stamp, "base_link"
+        lidar.transform.translation.z, lidar.transform.rotation.w = LIDAR_Z, 1.0
+        tf.sendTransform([body, *lenses, lidar])
         odom = Odometry(header=body.header, child_frame_id="base_link")
         odom.pose.pose.position.x, odom.pose.pose.position.y = robot["x"], robot["y"]
         odom.pose.pose.orientation = body.transform.rotation
@@ -439,6 +449,8 @@ def main():
             distance = math.hypot(person[0] - robot["x"], person[1] - robot["y"])
             if distance < world["closest"]:
                 world.update(closest=distance, speed=robot["v"], ahead=world["warned"] and now - world["warned"])
+        for thing in world["things"]:
+            world["thing"] = min(world["thing"], math.hypot(thing[0] - robot["x"], thing[1] - robot["y"]) - THING / 2)
         world["motion"].append((round(now, 2), round(robot["x"], 3), round(robot["v"], 3), round(robot["w"], 3)))
         if ticks[0] % 5 == 0:
             for number, (name, yaw) in enumerate(sensors):
@@ -457,9 +469,10 @@ def main():
                 else:
                     waiting.append((now + DELAY, name, array))
             if clouds:
-                points = cloud(robot, world["walls"], [person] if person else [], world["covered"][0] <= now < world["covered"][1])
+                points = cloud(robot, world["walls"], [person] if person else [], world["covered"][0] <= now < world["covered"][1],
+                               things=world["things"])
                 message = PointCloud2(height=1, width=len(points), point_step=12, row_step=12 * len(points), data=points.tobytes())
-                message.header.stamp, message.header.frame_id = stamp, "base_link"
+                message.header.stamp, message.header.frame_id = stamp, "lidar"
                 message.fields = [PointField(name=n, offset=4 * k, datatype=PointField.FLOAT32, count=1) for k, n in enumerate("xyz")]
                 clouds.publish(message)
             if person:
@@ -491,9 +504,11 @@ def main():
     settings = settings.replace('::TracksLayer"}', f'::TracksLayer", max_age: {args.max_age}{args.layer and ', ' + args.layer}}}')
     if args.sensor == "none":
         settings = settings.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
+    if args.layers != "tracks":
+        settings = settings.replace("[tracks_layer, inflation_layer]", f"[obstacle_layer, {'tracks_layer, ' * (args.layers == 'both')}inflation_layer]")
     if args.local_only:
         local, planner = settings.split("planner_server:")
-        settings = local + "planner_server:" + planner.replace("[tracks_layer, inflation_layer]", "[inflation_layer]")
+        settings = local + "planner_server:" + planner.replace("tracks_layer, inflation_layer]", "inflation_layer]")
     share = Path(f"/opt/ros/{distro}/lib")
     processes, runs = [], []
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as parameters, open(args.log, "w") as log:
@@ -597,6 +612,9 @@ def main():
                 world["person"] = (x0 + c * x - s * y, y0 + s * x + c * y, c * vx - s * vy, s * vx + c * vy,
                                    time.monotonic())
                 world["walls"] = x0, y0, robot["a"]
+                world["things"] = [(x0 + c * a - s * b, y0 + s * a + c * b) for a, b in (
+                    (rng.uniform(2, 7), rng.choice((-1, 1)) * rng.uniform(0.7, 1.5)) for _ in range(args.things))]
+                world["thing"] = math.inf
                 if args.cloud and args.cover is not None:
                     world["person"] = None
                 elif args.cover is not None and not camera:  # the person on the right
@@ -613,6 +631,8 @@ def main():
                              "arrived": arrived, "warned_s": world["ahead"] and round(world["ahead"], 1),
                              "seconds": round(time.monotonic() - began, 1), "tall": round(world["tall"], 2),
                              "pitch": round(world["pitch"], 4), "trace": world["trace"]})
+                if args.things:
+                    runs[-1]["thing_m"] = round(world["thing"], 2)
                 if args.cover is not None:
                     runs[-1].update(covered=world["covered"], motion=list(world["motion"]))
                     runs[-1]["stood_after_s_m_for_s_drove_after_s"] = stop(runs[-1])
