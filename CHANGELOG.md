@@ -44,6 +44,7 @@ to trust them, and hands them to Nav2.
   With `stop_when_blind`, a cover together with gaps, unreadable data, pauses or restarts of the check node, or false detections no longer lets the robot drive on in most cases.
   Nor does a restart of the tracker node or its engine while a side is blind.
   Dirt on a part of the lens is reported after two minutes of driving.
+- `scripts/nav2/drive.py --people N` drives through several people at once. The README of the Nav2 layer says how well that goes, and what to set in wide places.
 - `scripts/nav2/drive.py` also drives with Nav2's obstacle layer. In open places it needs points on the ground to clear people who walked by; the docs say how.
 - Nav2 layer: without recent tracks the robot's own place is an obstacle (`block_behaviors`), so that Nav2's recovery does not turn or back up while a sensor is covered.
 - ROS 2: with `stop_when_blind` the tracker node publishes no tracks while a side of the LiDAR, or all of it, is covered where people were, and the Nav2

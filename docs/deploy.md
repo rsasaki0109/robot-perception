@@ -128,6 +128,8 @@ global_costmap:
   otherwise people who walked by may stay in the costmap in open places, and the robot stands before them.
 - `max_age`: when no tracks are younger than this, the robot stops. 0.5 s is right for a LiDAR at 10 Hz. For the detector that is included, its log says how long an image takes:
   [2 x that x the number of cameras + 0.2 s](../ros2/robot_perception_nav2#with-a-slow-detector), at least 0.5 s.
+- **Many people:** the robot rather waits than drives at somebody. In simulation it came through 6 to 10 people in a place 10 m wide in 39 of 48 runs, but through 3 to 6 in a corridor 4 m wide in only 20 of 48, within 40 s.
+  In a wide place with a LiDAR [one setting](../ros2/robot_perception_nav2#among-several-people) lets it wait less. Do not count on it in narrow, busy corridors.
 - Leave `require_tracks` at `true`. With `false` nothing on this page stops the robot.
 - When it stops for longer, Nav2 ends the action. It drives on by itself only if the goal is sent again, as Nav2's behaviour trees usually do.
 
