@@ -466,6 +466,7 @@ def test_no_tracks_while_a_side_of_the_lidar_is_covered(stop):
     gap = max(b - a for a, b in zip(times, times[1:]))
     said = any("no tracks are published" in text for _, text in scene.messages())
     if stop:
-        assert 1.7 < gap < 2.4 and said, "after half a second, until they are seen again"
+        # 2.5 s of cover, found after half a second; and 0.3 s more, as a single detection may be false.
+        assert 1.9 < gap < 2.8 and said, "after half a second, until they are seen again"
     else:
         assert gap < 1.0 and not said

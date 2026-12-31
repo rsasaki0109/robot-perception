@@ -80,7 +80,8 @@ class DetectorNode(ImageNode):
         self.start(self.check_images)
 
     def look(self, message, view, publisher, colors_publisher=None):
-        started = view.last = time.monotonic()
+        started = time.monotonic()
+        view.touch(started)
         pixels = self.pixels(message, view)
         if pixels is None:
             return  # Nothing is published: "nobody there" would be wrong.
@@ -93,7 +94,7 @@ class DetectorNode(ImageNode):
             # First, so that they are there when the detections are.
             colors_publisher.publish(colors_of(message.header, pixels, found))
         publisher.publish(message_of(message.header, found))
-        view.last = time.monotonic()
+        view.touch(time.monotonic())
         if self.times is not None:
             self.times.append(time.monotonic() - started)
             if len(self.times) == TIMED:

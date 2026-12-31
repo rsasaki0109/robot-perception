@@ -69,18 +69,22 @@ class Watch:
         self.usual = deque()  # (time, points in the middle one of the checked parts) of scans without a blind part
         self.empty_since = [None] * PARTS  # (time, scans)
         self.blind = np.zeros(PARTS, bool)
+        self.empty = False  # whether the last scan alone looks covered
         self.share = 1.0  # of the usual points, in the worst checked direction
 
     def add(self, counts, now):
         """counts: from `directions`."""
         middle = float(np.median(counts[self.checked]))
-        usual = max([middle, float(FEW), *(value for _, value in self.usual)])
+        # At the start more than half may be covered already: then the best parts show what is usual.
+        best = float(np.percentile(counts[self.checked], 90)) / 2
+        usual = max([middle, best, float(FEW), *(value for _, value in self.usual)])
         empty = (counts < MIN_SHARE * usual) & self.checked
         # Only where enough of them are next to each other. Ignored ones count as neighbours: the
         # robot's own mast may be in the middle of a cover.
         alike = empty | ~self.checked
         starts = np.logical_and.reduce([np.roll(alike, -k) for k in range(WIDE)])
         wide = np.logical_or.reduce([np.roll(starts, k) for k in range(WIDE)]) & empty
+        self.empty = bool(wide.any())
         for k in range(PARTS):
             if not wide[k]:
                 self.empty_since[k] = None

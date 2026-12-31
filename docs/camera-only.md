@@ -514,7 +514,7 @@ Spots with a soft edge were put into the images of KITTI, CODa and Argoverse 2 w
 
 ### Stop while a camera cannot see
 
-With `camera.launch.py stop_when_blind:=true` (or the parameter of that name), `detector_node` publishes no detections while a camera cannot see, sends no images or has not started yet. Then there are no tracks, and the
+With `camera.launch.py stop_when_blind:=true` (or the parameter of that name), `detector_node` publishes no detections while a camera cannot see, sends no images for 1 s or has not started yet, and until it [has seen well](operations.md#a-cover-with-another-fault) for 0.5 s. Then there are no tracks, and the
 [Nav2 layer](../ros2/robot_perception_nav2) stops the robot until the images are good again. **One blind camera stops the detections of all**: with those of the others alone it would look as if nobody were on its side.
 
 Simulated drive at up to 0.8 m/s with the real detector (`yolox_tiny`), tracker and Nav2 on Jazzy, nobody in the way, the lens black for 8 s (`scripts/nav2/drive.py --cover 0 --stop-when-blind`):

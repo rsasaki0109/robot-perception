@@ -40,6 +40,7 @@ to trust them, and hands them to Nav2.
   With `stop_when_blind` it publishes no detections then, and the Nav2 layer stops the robot. An image that shows nothing at all is enough for 1 s, the others take 3 s.
   For your own detector, `image_check_node` does both.
   A covered camera stays covered when its images stop for a moment.
+  With `stop_when_blind`, a cover together with gaps, unreadable data, pauses or restarts of the check node, or false detections no longer lets the robot drive on in most cases.
   Dirt on a part of the lens is reported after two minutes of driving.
 - ROS 2: with `stop_when_blind` the tracker node publishes no tracks while a side of the LiDAR, or all of it, is covered where people were, and the Nav2
   layer stops the robot (`--health-blind-sector-hold-ms 0`).

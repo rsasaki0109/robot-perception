@@ -1120,7 +1120,8 @@ view blind:
 By default a robot goes on as if nobody were on the covered side, except for the 3 s in which the people there are remembered. With the parameter `stop_when_blind: true`
 the ROS 2 node publishes no tracks while a direction is blind, and the [Nav2 layer](../ros2/robot_perception_nav2) stops the robot. It also differs from `blind_sector` as described above in that
 
-- it does not end after 5 s, but when somebody is seen again within 30 degrees of the middle of the blind part or of one of its directions (`--health-blind-sector-hold-ms 0`);
+- it does not end after 5 s, but when somebody is seen again within 30 degrees of the middle of the blind part or of one of its directions (`--health-blind-sector-hold-ms 0`), in at least 3 scans and for 0.3 s, as a single detection may be false;
+- a side that is covered while no scans arrive is found, too, unless the gap is so long that the tracks have ended;
 - it counts when nobody is detected all around, too: then the whole LiDAR may be covered.
 
 Detections were removed for 10 s from the 95 CrowdBot recordings of 30 s or more, at a random time in each:
@@ -1133,12 +1134,15 @@ Detections were removed for 10 s from the 95 CrowdBot recordings of 30 s or more
 | a quarter | less than 3 | 5 of 15 | |
 
 After it was found, the direction stayed blind to the end of the cover (98 to 100 % of the time). In a simulated drive with Nav2 at up to 0.8 m/s (Jazzy, four people
-along the left, which was covered for 8 s: `scripts/nav2/drive.py --sensor lidar --cover 0 --stop-when-blind`), the robot stood after 1.1 to 1.2 s and 0.7 to 0.8 m in 6 of 6 runs, and drove on 0.3 to 0.5 s after
+along the left, which was covered for 8 s: `scripts/nav2/drive.py --sensor lidar --cover 0 --stop-when-blind`), the robot stood after 1.2 s and 0.6 to 0.9 m in 6 of 6 runs, and drove on 0.7 to 1.2 s after
 the cover was gone. Without the parameter it drove on in 3 of 3.
 
 - **It needs at least three people on that side**, tracked until then. With one or two, or in an empty hall, the robot drives on. [`lidar_check_node`](#a-lidar-that-cannot-see) needs nobody.
-- Without a cover the 98 recordings (216 min) would have stopped the robot twice, for 0.8 and 0.3 s. That is in crowds, where somebody is seen again soon. **When three people leave together behind
+- Without a cover the 98 recordings (216 min) would have stopped the robot twice, for 4.1 and 0.9 s. That is in crowds, where somebody is seen again soon. **When three people leave together behind
   a wall and nobody comes, the robot waits until somebody does.** So it is off by default, and somebody has to be able to help it.
+- **With another fault at the same time** (gaps of 0.6 to 4 s, scans lost, swapped or with wrong time stamps, no detections at all for 1 s, false detections; 772 runs on CrowdBot with at least 6 people under a cover of 10 s) tracks were
+  sent later than 1.5 s after the cover came in 48 runs; before these rules in 276. Most of those left are false detections and a second without any detection. In return 6 of 264 covers were not over 8 s after they had gone, before 1.
+- A tracker node or engine that is restarted under the cover does not know who was there, and the robot drives on. `lidar_check_node` holds then.
 - It is no safety function: that needs a certified sensor.
 - Without the Nav2 layer, or with its `require_tracks: false`, nothing stops the robot. Everything else that uses the tracks gets none, either.
 
@@ -1159,9 +1163,9 @@ Measured on 71 pieces of CODa with 6299 scans (10.5 min at 10 Hz, a 128-ring LiD
 | 10 % left | 40, 90, 180, 360 degrees | 64 of 64 |
 | half left | 40, 90, 180, 360 degrees | 0 of 64 |
 
-- All were found after 1.0 s, and were over with the first free scan.
+- All were found after 1.0 s, and were over with the first free scan. With `stop_when_blind` the detections pass again [after 0.5 s more](#a-cover-with-another-fault).
 - In a simulated drive with Nav2 at up to 0.8 m/s (Jazzy, a corridor 10 m wide, nobody around, the left half covered for 8 s: `scripts/nav2/drive.py --sensor lidar --cloud --cover 0 --stop-when-blind`), the robot
-  stood after 1.8 to 1.9 s and 1.1 to 1.3 m in 6 of 6 runs, and drove on 0.3 to 0.5 s after the cover was gone. Without `stop_when_blind` it drove on in 3 of 3. In 18 runs past one person without
+  stood after 1.8 to 1.9 s and 1.1 to 1.4 m in 6 of 6 runs, and drove on 1.2 to 1.3 s after the cover was gone. Without `stop_when_blind` it drove on in 3 of 3. In 18 runs past one person without
   a cover the node held nothing back, and the robot took as long as without it. The clouds there are computed: the ground, two walls and a cylinder for the person.
 - **Without a cover it was never blind**, also with only 16 of the rings, and without the points beyond 30, 20, 10 or 5 m. But the limits were chosen on these recordings, and 10 min are not much. In four places something
   passed the LiDAR at about 0.4 m and hid a part of 30 degrees, for up to 3 scans in a row. So the wait is 1 s. Somebody who stands that close for longer stops the robot.
@@ -1169,6 +1173,23 @@ Measured on 71 pieces of CODa with 6299 scans (10.5 min at 10 Hz, a 128-ring LiD
 - **Not found:** a cover narrower than 40 degrees, a film or dirt that lets half of the points through, and a plate further away than 0.5 m.
 - Real covers, indoor recordings and other LiDARs were not tested. Glass, black walls or an open place without ground in view may give so few points that it looks like a cover. So look at `/diagnostics` for a while before you set `stop_when_blind`.
 - On the way through the node the detections lose 1.4 to 1.5 ms (median; 5 ms at most), and it takes 4 % of a core for 28800 points at 10 Hz and 10 % for 131072 at 20 Hz.
+
+### A cover with another fault
+
+A cover may come while the data stop, cannot be read, or the node starts again. When the data come back, only the cover's end may let the robot drive on, not the fault's. So with `stop_when_blind`, `lidar_check_node`, `image_check_node` and `detector_node` pass detections
+
+- only after at least 3 clouds or images, over 0.5 s, of which 80 % were good: at the start, and after every stop;
+- not while nothing has come for 1 s (`/diagnostics` tells after 2 s). **So a sensor that gives less than one cloud or image a second never lets the robot drive.**
+
+The real check nodes were run on a simulated clock with a cover of 8 s and gaps, lost, unreadable, empty or old data, pauses and restarts of the node, and slow sensors. It counts when detections passed later than the cover alone takes to be found plus 0.35 s:
+
+| Node | Kinds of cover | Runs | Before | Now |
+| --- | --- | --- | --- | --- |
+| `image_check_node` | 2 | 402 | 109 | 6 |
+| `lidar_check_node` | 4 | 912 | 313 | 76 |
+
+- In what is left, data stop just before the cover would have been found, so that the robot stops up to 1.8 s after the cover came; and old clouds without the cover come in between (28 of the 76), up to 3.5 s in total.
+- Without a cover the robot stands longer after such a fault: 0.5 s after a pause or restart, and up to 3.2 s for a gap of 3.5 s, where it was 1.7 s.
 
 ### Ego-pose jumps
 

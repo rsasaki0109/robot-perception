@@ -259,7 +259,7 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
     try:
         with mock.patch("robot_perception_ros.views.time.monotonic", lambda: clock[0]):
             assert show(None, 1) == [0, 0], "the other camera has not started"
-            assert min(show(scene, 4)) >= 39
+            assert 33 <= min(show(scene, 4)) <= 36, "once they have seen well for 0.5 s"
             covered = show(taped, 10)
             assert 25 <= covered[0] <= 32 and 25 <= covered[1] <= 32, "goes on for 3 s"
             assert min(show(scene, 4)) >= 32
@@ -269,7 +269,7 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
             assert min(show(scene, 2)) >= 12, "goes on by itself"
             node.views[0].spots.found = 0.1, 0.1, 0.05
             assert min(show(scene, 4)) >= 30, "a spot does not stop them"
-            assert show(None, 5)[0] <= 21, "no images for 2 s"
+            assert show(None, 5)[0] <= 11, "no images for 1 s"
     finally:
         node.destroy_node()
 

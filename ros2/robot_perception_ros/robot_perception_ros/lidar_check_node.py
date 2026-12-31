@@ -18,9 +18,10 @@ from sensor_msgs.msg import PointCloud2
 from vision_msgs.msg import Detection3DArray
 
 from robot_perception_ros import cloud
-from robot_perception_ros.views import MAX_SILENT_S, InputNode
+from robot_perception_ros.views import MAX_SILENT_S, Gate, InputNode
 
 EVERY_S = 0.08  # more scans than about 10 a second tell nothing new
+UNSURE = "not used until the LiDAR has seen well for a while"
 
 
 class LidarCheckNode(InputNode):
@@ -33,6 +34,7 @@ class LidarCheckNode(InputNode):
             description='where the robot itself is in the way, in degrees of the cloud\'s frame: ["150:-150"]')).value
         self.state = cloud.Watch([text for text in ignore if text])
         self.problem, self.last, self.looked, self.frame = None, None, None, ""
+        self.gate = Gate()
         if self.stop_when_blind:
             publisher = self.create_publisher(Detection3DArray, "detections", 10)
             # Bytes in, bytes out: nobody has to read them here.
@@ -46,6 +48,7 @@ class LidarCheckNode(InputNode):
 
     def look(self, message):
         self.last = now = time.monotonic()
+        self.gate.touch(now)
         if self.looked is not None and now - self.looked < EVERY_S:
             return
         self.looked, self.frame = now, message.header.frame_id
@@ -55,9 +58,11 @@ class LidarCheckNode(InputNode):
             if str(error) != self.problem:
                 self.get_logger().error(f"cloud not used: {error}")
             self.problem = str(error)
+            self.gate.add(False, now)
             return
         self.problem = None
         self.state.add(cloud.directions(points, self.min_range), now)
+        self.gate.add(not self.state.empty, now)
 
     def report(self, now):
         """What is wrong, or ""."""
@@ -68,11 +73,13 @@ class LidarCheckNode(InputNode):
         return f"cloud not used: {self.problem}" if self.problem else self.state.says()
 
     def is_blind(self):
-        wrong = self.report(time.monotonic())
-        if bool(wrong) != self.blind:
-            self.blind = bool(wrong)
-            if wrong:
-                self.get_logger().error(f"no detections are published: {wrong}")
+        now = time.monotonic()
+        wrong = self.report(now)
+        blind = not self.gate.passes(wrong, now)
+        if blind != self.blind:
+            self.blind = blind
+            if blind:
+                self.get_logger().error(f"no detections are published: {wrong or UNSURE}")
             else:
                 self.get_logger().info("the LiDAR sees: detections are published")
         return self.blind
@@ -80,7 +87,7 @@ class LidarCheckNode(InputNode):
     def publish_diagnostics(self):
         if self.stop_when_blind:
             self.is_blind()
-        wrong = self.report(time.monotonic())
+        wrong = self.report(time.monotonic()) or (UNSURE if self.stop_when_blind and self.blind else "")
         array = DiagnosticArray()
         array.header.stamp = self.get_clock().now().to_msg()
         values = {"frame": self.frame, "share of the usual points in the worst direction": f"{self.state.share:.2f}"}

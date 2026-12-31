@@ -2,6 +2,7 @@
 on whether they can show people at all (lens.py)."""
 
 import time
+from collections import deque
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rclpy.node import Node
@@ -11,6 +12,36 @@ from sensor_msgs.msg import CompressedImage, Image
 from robot_perception_ros import images, lens
 
 MAX_SILENT_S = 2.0
+HOLD_SILENT_S = 1.0  # without data nobody knows whether the sensor still sees
+SURE_S, SURE, MOSTLY = 0.5, 3, 0.8
+
+
+class Gate:
+    """Whether detections may pass, for `stop_when_blind`. Closed at the start and after every fault, until most of the data of
+    SURE_S have been good. The end of a fault alone does not show that: the sensor may have been covered during it."""
+
+    def __init__(self):
+        self.last, self.data, self.open = None, deque(), False  # data: (time, good)
+
+    def touch(self, now):
+        """Something has come."""
+        if self.last is not None and now - self.last > HOLD_SILENT_S:
+            self.data.clear()
+            self.open = False
+        self.last = now
+
+    def add(self, good, now):
+        self.data.append((now, good))
+        while len(self.data) > SURE and now - self.data[1][0] >= SURE_S:
+            self.data.popleft()
+
+    def passes(self, wrong, now):
+        """wrong: what is known to be wrong now, if anything."""
+        if wrong or self.last is None or now - self.last > HOLD_SILENT_S:
+            self.open = False
+        elif len(self.data) >= SURE and self.data[-1][0] - self.data[0][0] >= SURE_S:
+            self.open = self.open or sum(good for _, good in self.data) >= MOSTLY * len(self.data)
+        return self.open
 
 
 class View:
@@ -19,9 +50,16 @@ class View:
     def __init__(self, name, detections):
         self.name, self.detections = name, detections  # topic
         self.watch, self.spots, self.problem, self.last = lens.Watch(), lens.Spots(), None, None
+        self.gate = Gate()
+
+    def touch(self, now):
+        self.last = now
+        self.gate.touch(now)
 
     def look(self, pixels, now):
         self.watch.add(pixels, now)
+        # An image that is the same as the last one tells nothing new, but nothing bad either.
+        self.gate.add(self.watch.history[-1][1] in (None, "frozen"), now)
         if not self.watch.history[-1][1]:
             self.spots.add(pixels, now)
 
@@ -35,6 +73,9 @@ class View:
             return True, f"image not used: {self.problem}"
         wrong = self.watch.wrong()
         return bool(wrong), lens.SAYS[wrong] if wrong else "ok"
+
+    def is_blind(self, now):
+        return not self.gate.passes(self.report(now)[0], now)
 
 
 class InputNode(Node):
@@ -93,6 +134,7 @@ class ImageNode(InputNode):
             if str(error) != view.problem:
                 self.get_logger().error(f"image not used: {error}")
             view.problem = str(error)
+            view.gate.add(False, time.monotonic())
             return None
         view.problem = None
         return pixels
@@ -101,7 +143,7 @@ class ImageNode(InputNode):
         """Whether a camera cannot see, which stops the detections of all: the tracks of
         the others would look as if nobody were on its side."""
         now = time.monotonic()
-        blind = [view.name or "the camera" for view in self.views if view.report(now)[0]]
+        blind = [view.name or "the camera" for view in self.views if view.is_blind(now)]
         if blind != self.blind:
             if blind:
                 self.get_logger().error(f"no detections are published: {', '.join(blind)} cannot see")
@@ -117,7 +159,8 @@ class ImageNode(InputNode):
         for view in self.views:
             wrong, text = view.report(time.monotonic())
             if held and not wrong:
-                wrong, text = True, f"not used while {', '.join(self.blind)} cannot see"
+                own = (view.name or "the camera") in self.blind
+                wrong, text = True, "not used until it has seen well for a while" if own else f"not used while {', '.join(self.blind)} cannot see"
             elif view.spots.found and not wrong:
                 wrong, text = True, str(view.spots)  # sees enough to go on: no reason to hold the detections
             values = {"detections": view.detections, "share without anything to see": f"{view.watch.flat:.2f}",
