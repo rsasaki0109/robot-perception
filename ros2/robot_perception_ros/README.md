@@ -2,7 +2,8 @@
 
 ROS 2 node for robot-perception: 3D detections, or the 2D boxes of a camera, in, tracked objects with
 position, velocity, covariance and a stable ID out. Tested on ROS 2 Humble,
-Jazzy and Kilted.
+Jazzy and Kilted. For a real robot, follow
+[Onto your robot, step by step](../../docs/deploy.md).
 
 The tracking runs in `robot-perception stream` (started by the node as a child
 process); the node only converts messages and applies TF.

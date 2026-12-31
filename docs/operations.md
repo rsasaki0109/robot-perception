@@ -1,5 +1,7 @@
 # Running the tracker on a robot
 
+To put it onto a robot for the first time, follow [Onto your robot, step by step](deploy.md). This page is the reference.
+
 Accuracy on a benchmark is not enough for a tracker that a robot depends on.
 The pipeline has to tell when its output should not be trusted, report how
 uncertain each track is, and recover by itself when the input breaks. This
@@ -1857,6 +1859,9 @@ and [restarts it](#engine-process-supervision-ros-2).
   killed node after 0.4 to 0.5 s (longest 0.6 s). In exchange every scan is
   later: with 200 people at 10 Hz the tracks came after 28 ms instead of 18 ms.
   This package does not set it, because it concerns the whole robot.
+- **A driver may stop sending to anybody when a program that listens to it is killed.** On Jazzy, `ros2 topic hz` and `ros2 topic delay` on the topics of a made-up LiDAR driver were killed with SIGKILL just before `lidar_check_node` started: in 6 of 20
+  rounds no program got anything from this driver any more, not after 2 minutes, nor after the receiving node was started again. Only the driver's restart is left then; until then the robot stands, as there are no tracks. Ended by SIGINT it
+  happened in none of 56 rounds, and with `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` in none of 57 with SIGKILL. When `lidar_check_node` alone was killed, 180 times, it always got its clouds again, after 5.6 s at the latest.
 - Cyclone DDS (Humble only, 10 restarts) needed 0.35 s after a kill.
 - Until the first tracks arrive, a program knows nothing about people: treat it
   like an outage, not like an empty scene.
