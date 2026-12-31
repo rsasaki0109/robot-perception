@@ -1144,7 +1144,7 @@ the cover was gone. Without the parameter it drove on in 3 of 3.
 
 ### A LiDAR that cannot see
 
-The ROS 2 node [`lidar_check_node`](../ros2/robot_perception_ros#is-the-lidar-covered) finds a cover from the point cloud, also where nobody is. The ground, walls and trees give points nearly everywhere; a cover gives none,
+The ROS 2 node [`lidar_check_node`](../ros2/robot_perception_ros#is-the-lidar-covered) (`tracker.launch.py points:=<topic> stop_when_blind:=true`) finds a cover from the point cloud, also where nobody is. The ground, walls and trees give points nearly everywhere; a cover gives none,
 or only very close ones. It counts the points further away than 0.5 m in 36 directions of 10 degrees. A direction is blind when it has less than 20 % of the points of a usual one
 in the last minute, for 1 s, together with its neighbours over 30 degrees.
 

@@ -1,6 +1,9 @@
 """Starts the tracker node. Remap `detections` to your detector's topic; other
 parameters go into a YAML file given as `params_file`. A node that ends is started
-again after a second (not after Ctrl-C), unless `respawn:=false`."""
+again after a second (not after Ctrl-C), unless `respawn:=false`.
+
+With `points`, the LiDAR's clouds, lidar_check_node tells when it is covered; with
+`stop_when_blind:=true` the detections go through that node, and the robot stops with the Nav2 layer."""
 
 import time
 
@@ -10,12 +13,34 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+CHECKED = "lidar_check/detections"
+
 
 def tracker_node(context):
-    params_file = LaunchConfiguration("params_file").perform(context)
-    respawn = LaunchConfiguration("respawn").perform(context).lower() in ("true", "1")
-    nodes = []
-    if LaunchConfiguration("approach").perform(context).lower() in ("true", "1"):
+    def text(name):
+        return LaunchConfiguration(name).perform(context)
+
+    def yes(name):
+        return text(name).lower() in ("true", "1")
+
+    params_file, respawn, detections = text("params_file"), yes("respawn"), text("detections")
+    points, stop, nodes = text("points"), yes("stop_when_blind"), []
+    # Rather no start than a robot that does not stop.
+    if text("mode") == "camera_only":
+        if points or stop:
+            raise RuntimeError("`points` and `stop_when_blind` are for a LiDAR; for a camera see detector_node and image_check_node")
+    elif stop and not points:
+        raise RuntimeError("`stop_when_blind` needs `points`, the topic of the LiDAR's clouds")
+    if points:
+        nodes.append(Node(
+            package="robot_perception_ros", executable="lidar_check_node", name="lidar_check",
+            # Not from the file: the topics below depend on it.
+            parameters=([params_file] if params_file else []) + [{"stop_when_blind": stop}],
+            remappings=[("points", points), ("detections_in", detections), ("detections", CHECKED)],
+            output="screen", respawn=respawn, respawn_delay=1.0))
+        if stop:
+            detections = CHECKED
+    if yes("approach"):
         nodes.append(Node(
             package="robot_perception_ros", executable="approach_node", name="approach",
             parameters=[{"base_frame": LaunchConfiguration("base_frame")}] + ([params_file] if params_file else []),
@@ -34,7 +59,7 @@ def tracker_node(context):
             # The same for every start of the node, so that it does not use ids again.
             "ids_since": time.monotonic(),
         }] + ([params_file] if params_file else []),
-        remappings=[("detections", LaunchConfiguration("detections")),
+        remappings=[("detections", detections),
                     ("camera_info", LaunchConfiguration("camera_info")), ("colors", LaunchConfiguration("colors"))],
         output="screen",
         respawn=respawn,
@@ -45,6 +70,9 @@ def tracker_node(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("detections", default_value="detections", description="the detector's topic"),
+        DeclareLaunchArgument("points", default_value="", description="the LiDAR's point clouds: also tell when it is covered"),
+        DeclareLaunchArgument("stop_when_blind", default_value="false",
+                              description="true, with points: no tracks while the LiDAR is covered, so that the robot stops"),
         DeclareLaunchArgument("tracking_frame", default_value="odom", description="a fixed frame"),
         DeclareLaunchArgument("mode", default_value="lidar_only",
                               description="lidar_only: 3D detections; camera_only: 2D boxes of a camera"),
@@ -56,6 +84,6 @@ def generate_launch_description():
                               description="camera_only: false if the detector sees the raw image"),
         DeclareLaunchArgument("engine_executable", default_value="robot-perception"),
         DeclareLaunchArgument("params_file", default_value="", description="YAML file with node parameters"),
-        DeclareLaunchArgument("respawn", default_value="true", description="start the node again when it ends"),
+        DeclareLaunchArgument("respawn", default_value="true", description="start a node again when it ends"),
         OpaqueFunction(function=tracker_node),
     ])
