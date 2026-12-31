@@ -27,8 +27,8 @@ test -x install/robot_perception_ros/lib/robot_perception_ros/lidar_check_node
 test -x install/robot_perception_ros/lib/robot_perception_ros/approach_node
 ros2 run robot_perception_ros check_camera --help > /dev/null
 
-# With the check of the LiDAR's clouds.
-python3 "$packages/../scripts/ci/lidar_launch_check.py" "$engine"
+# With the checks whether the LiDAR or the cameras see.
+python3 "$packages/../scripts/ci/covered_launch_check.py" "$engine"
 
 cat > params.yaml <<'YAML'
 robot_perception_node:

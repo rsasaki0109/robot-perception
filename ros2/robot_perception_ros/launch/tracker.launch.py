@@ -2,18 +2,37 @@
 parameters go into a YAML file given as `params_file`. A node that ends is started
 again after a second (not after Ctrl-C), unless `respawn:=false`.
 
-With `points`, the LiDAR's clouds, lidar_check_node tells when it is covered; with
-`stop_when_blind:=true` the detections go through that node, and the robot stops with the Nav2 layer."""
+With `points`, the LiDAR's clouds, or `image`, those of the camera, lidar_check_node or image_check_node tells
+when it cannot see; with `stop_when_blind:=true` the detections go through that node, and the robot stops with
+the Nav2 layer. Several `cameras` are taken from the file; their images come from <name>/image."""
 
 import time
+from pathlib import Path
 
+import yaml
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-CHECKED = "lidar_check/detections"
+def cameras(path):
+    """The names of several cameras in a parameter file."""
+    found = []
+
+    def walk(part):
+        for key, value in part.items() if isinstance(part, dict) else ():
+            if key == "ros__parameters" and isinstance(value, dict):
+                names = [name for name in value.get("cameras") or [] if name]
+                if names and names not in found:
+                    found.append(names)
+            else:
+                walk(value)
+
+    walk(yaml.safe_load(Path(path).read_text()))
+    if len(found) > 1:
+        raise RuntimeError(f"different `cameras` in {path}: {found}")
+    return found[0] if found else []
 
 
 def tracker_node(context):
@@ -23,27 +42,36 @@ def tracker_node(context):
     def yes(name):
         return text(name).lower() in ("true", "1")
 
-    params_file, respawn, detections = text("params_file"), yes("respawn"), text("detections")
-    points, stop, nodes = text("points"), yes("stop_when_blind"), []
+    params_file, respawn, stop = text("params_file"), yes("respawn"), yes("stop_when_blind")
+    file, nodes, detections = [params_file] if params_file else [], [], [("detections", text("detections"))]
+    camera = text("mode") == "camera_only"
+    seen, other = ("image", "points") if camera else ("points", "image")
     # Rather no start than a robot that does not stop.
-    if text("mode") == "camera_only":
-        if points or stop:
-            raise RuntimeError("`points` and `stop_when_blind` are for a LiDAR; for a camera see detector_node and image_check_node")
-    elif stop and not points:
-        raise RuntimeError("`stop_when_blind` needs `points`, the topic of the LiDAR's clouds")
-    if points:
+    if text(other):
+        raise RuntimeError(f"`{other}` is not for mode {text('mode')}, which takes `{seen}`")
+    names = cameras(params_file) if camera and params_file else []
+    if stop and not text(seen) and not names:
+        raise RuntimeError(f"`stop_when_blind` needs `{seen}`, the topic of the sensor that is checked")
+    if text(seen) or stop:
+        check = "image_check" if camera else "lidar_check"
+        if names:
+            inputs = []
+            detections = [(f"{name}/detections", f"{name}/detections") for name in names]
+        else:
+            inputs = [(seen + end, text(seen) + end) for end in (("", "/compressed") if camera else ("",))]
+        checked = [(name, name[:-len("detections")] + check + "/detections") for name, _ in detections]
         nodes.append(Node(
-            package="robot_perception_ros", executable="lidar_check_node", name="lidar_check",
+            package="robot_perception_ros", executable=check + "_node", name=check,
             # Not from the file: the topics below depend on it.
-            parameters=([params_file] if params_file else []) + [{"stop_when_blind": stop}],
-            remappings=[("points", points), ("detections_in", detections), ("detections", CHECKED)],
+            parameters=[{"compressed": yes("compressed")}] * camera + file + [{"stop_when_blind": stop}],
+            remappings=inputs + [(name + "_in", topic) for name, topic in detections] + checked,
             output="screen", respawn=respawn, respawn_delay=1.0))
         if stop:
-            detections = CHECKED
+            detections = checked
     if yes("approach"):
         nodes.append(Node(
             package="robot_perception_ros", executable="approach_node", name="approach",
-            parameters=[{"base_frame": LaunchConfiguration("base_frame")}] + ([params_file] if params_file else []),
+            parameters=[{"base_frame": LaunchConfiguration("base_frame")}] + file,
             output="screen", respawn=respawn, respawn_delay=1.0))
     return nodes + [Node(
         package="robot_perception_ros",
@@ -58,8 +86,8 @@ def tracker_node(context):
             "rectified": ParameterValue(LaunchConfiguration("rectified"), value_type=bool),
             # The same for every start of the node, so that it does not use ids again.
             "ids_since": time.monotonic(),
-        }] + ([params_file] if params_file else []),
-        remappings=[("detections", detections),
+        }] + file,
+        remappings=detections + [
                     ("camera_info", LaunchConfiguration("camera_info")), ("colors", LaunchConfiguration("colors"))],
         output="screen",
         respawn=respawn,
@@ -72,7 +100,9 @@ def generate_launch_description():
         DeclareLaunchArgument("detections", default_value="detections", description="the detector's topic"),
         DeclareLaunchArgument("points", default_value="", description="the LiDAR's point clouds: also tell when it is covered"),
         DeclareLaunchArgument("stop_when_blind", default_value="false",
-                              description="true, with points: no tracks while the LiDAR is covered, so that the robot stops"),
+                              description="true, with points or image: no tracks while the sensor cannot see, so that the robot stops"),
+        DeclareLaunchArgument("image", default_value="", description="camera_only: its images: also tell when it cannot see"),
+        DeclareLaunchArgument("compressed", default_value="false", description="with image: take <image>/compressed instead"),
         DeclareLaunchArgument("tracking_frame", default_value="odom", description="a fixed frame"),
         DeclareLaunchArgument("mode", default_value="lidar_only",
                               description="lidar_only: 3D detections; camera_only: 2D boxes of a camera"),

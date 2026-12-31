@@ -439,3 +439,26 @@ def test_only_warns_by_default(ros):
         assert published[0].message == "ok" and "upper left" in published[1].message
     finally:
         node.destroy_node()
+
+
+@pytest.mark.parametrize("gap", [0.5, 1.2, 1.9, 5.0])
+@pytest.mark.parametrize("before", [10, 15])
+def test_a_covered_camera_stays_covered_over_a_gap(gap, before):
+    """Few or no images in the last second do not show that it sees again. A good one does, after the usual time."""
+    watch, now, covered = lens.Watch(), 0.0, scene(0, 0.0, 90.0)
+    for k in range(20):
+        now += 0.1
+        watch.add(scene(k), now)
+    for _ in range(before):
+        now += 0.1
+        watch.add(covered, now)
+    assert watch.wrong() == "covered"
+    now += gap
+    for _ in range(12):
+        watch.add(covered, now)
+        assert watch.wrong(), f"at {now:.1f} s"
+        now += 0.1
+    for k in range(35):
+        watch.add(scene(k), now)
+        now += 0.1
+    assert watch.wrong() is None

@@ -82,6 +82,7 @@ ros2 launch robot_perception_ros camera.launch.py model:=$PWD/yolox_s.onnx \
 
 This starts two nodes: `detector_node` finds people in the images, on the CPU, and the tracker node places and follows them. It needs
 the same `camera_info` and TF as below. For raw images, which are not rectified, add `rectified:=false`; for `<image>/compressed`, `compressed:=true`.
+With `stop_when_blind:=true` [the robot stops](../../docs/camera-only.md#stop-while-a-camera-cannot-see) while the camera cannot see.
 The detector says in its log how long an image takes. If they come faster, it takes the newest and leaves out the others.
 [Which network?](../../docs/camera-only.md#which-detector)
 
@@ -94,7 +95,7 @@ The detector says in its log how long an image takes. If they come faster, it ta
 | `compressed` | `false` | take JPEG or PNG from `image/compressed` |
 | `colors` | `true` | tell the tracker what people wear (topic `colors`), so that [those who cross](../../docs/camera-only.md#people-who-cross) keep their ids more often |
 | `check_images` | `true` | warn in `/diagnostics` when the images are dark, covered, blurred or always the same, or when there is [a spot on the lens](../../docs/camera-only.md#a-spot-on-the-lens): [a camera that cannot see](../../docs/camera-only.md#a-camera-that-cannot-see) |
-| `stop_when_blind` | `false` | publish no detections, of any camera, while one cannot see: [the robot stops](../../docs/camera-only.md#stop-while-a-camera-cannot-see) with the Nav2 layer. Needs `check_images` |
+| `stop_when_blind` | `false` | publish no detections, of any camera, while one cannot see: [the robot stops](../../docs/camera-only.md#stop-while-a-camera-cannot-see) with the Nav2 layer. Needs `check_images`. Also an argument of the launch file, but the file counts |
 | `cameras` | `[""]` | names of several cameras, `<name>/image` each; the time for an image counts for every one |
 
 Uncompressed images of 1 MB and more often do not arrive if the camera's driver publishes them as best effort: in a test on one computer, 12 to 15 of 80 came
@@ -106,16 +107,16 @@ compressed or smaller images, if `/diagnostics` tells of gaps.
 `detector_node` looks at the images itself. With another detector, `image_check_node` tells in `/diagnostics` when [a camera cannot see](../../docs/camera-only.md#a-camera-that-cannot-see):
 
 ```bash
-ros2 run robot_perception_ros image_check_node --ros-args -r image:=/camera/image_rect
+ros2 launch robot_perception_ros tracker.launch.py mode:=camera_only image:=/camera/image_rect \
+    detections:=/my_detector/boxes camera_info:=/camera/camera_info ...
 ```
 
-To [stop the robot](../../docs/camera-only.md#stop-while-a-camera-cannot-see) then, let the boxes go through this node. It passes them on unchanged as `detections`, for the tracker node, but only while every camera sees:
+To [stop the robot](../../docs/camera-only.md#stop-while-a-camera-cannot-see) then, add `stop_when_blind:=true`. The boxes then go through this node, which passes them on to the tracker, unchanged, as `image_check/detections`, but only while every camera sees.
+Without `image` the launch file refuses to start then. If the node ends, it is started again; tracks came back 1.5 to 3.5 s after it was killed.
 
-```bash
-ros2 run robot_perception_ros image_check_node --ros-args -p stop_when_blind:=true \
-    -r image:=/camera/image_rect -r detections_in:=/my_detector/boxes
-```
+With [several cameras](#several-cameras) the launch file takes their names from `params_file`, and `<name>/image` for each; `image:=image` or `stop_when_blind:=true` starts the node.
 
+Without the launch file: `ros2 run robot_perception_ros image_check_node`, with the topics `image`, `detections_in` and `detections`.
 The parameters `compressed` and `cameras` (`<name>/image`, `<name>/detections_in`, `<name>/detections`) are the same as above. It takes `Detection2DArray`. The way through the node took 0.4 ms (median), and
 the node 7 % of a core for 1280x720 images at 10 Hz, 23 % for 1920x1080 at 30 Hz.
 
