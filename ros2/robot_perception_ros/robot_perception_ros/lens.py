@@ -57,6 +57,7 @@ class Watch:
         self.last = None  # the last sample
         self.history = deque()  # (time, what is wrong, whether there is next to nothing in the image)
         self.flat, self.sharp = 0.0, 1.0
+        self.before = None  # what was wrong until the last image
 
     def add(self, pixels, now):
         seen = sample(pixels)
@@ -69,11 +70,14 @@ class Watch:
         # One that is at least as old stays, to know that the time has passed.
         while len(self.history) > 1 and now - self.history[1][0] >= LASTS_S:
             self.history.popleft()
+        # After a gap there are few images. As long as they are no better, it does not see again.
+        self.before = self._lasting() or (self.before and self.history[-1][1])
 
     def wrong(self):
         """What has been wrong with most images for LASTS_S, or for BLANK_LASTS_S if they show nothing; or None."""
-        if not self.history:
-            return None
+        return self.before
+
+    def _lasting(self):
         images, now = list(self.history), self.history[-1][0]
         begin = next((k for k in range(len(images) - 1, -1, -1) if now - images[k][0] >= BLANK_LASTS_S), len(images))
         return _most([wrong for _, wrong, blank in images[begin:] if blank], len(images) - begin) or (
