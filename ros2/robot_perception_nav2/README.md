@@ -74,20 +74,33 @@ In an open place (`--open`), with somebody crossing, the robot arrived within 40
 
 ### Among several people
 
-The same drive of 8 m through several people at once (`--cloud --tree --stop-when-blind --people 6 --width 4 --layers both`): some walk along the corridor in both directions, some across, some stand in pairs. 24 runs each, with other
-movements than those the settings were compared on:
+The same drive of 8 m through several people at once (`--cloud --tree --stop-when-blind --people 6 --width 4 --layers both`): some walk along the corridor in both directions, some across, some stand in pairs. 24 runs each:
 
 | corridor, people within 14 m | obstacle layer: arrived within 40 s / drove towards people closer than 0.5 m | both layers | both, `max_uncertainty: 0.0` |
 | --- | --- | --- | --- |
-| 10 m wide, 6 | 24 / 7 | 19 / 0 | 23 / 1 |
-| 10 m wide, 10 | 24 / 5 | 20 / 0 | 23 / 0 |
-| 4 m wide, 3 | 17 / 13 | 10 / 2 | 13 / 7 |
-| 4 m wide, 6 | 16 / 23 | 10 / 0 | 8 / 1 |
+| 10 m wide, 6 | 24 / 5 | 24 / 0 | 24 / 0 |
+| 10 m wide, 10 | 24 / 6 | 22 / 0 | 24 / 0 |
+| 4 m wide, 3 | 24 / 3 | 24 / 0 | 24 / 1 |
+| 4 m wide, 6 | 24 / 9 | 21 / 0 | 22 / 0 |
 
-- **With this layer the robot hardly ever drives at people: 2 times in 96 runs, with the obstacle layer alone 48 times.** The price: it stands more, and in a narrow corridor it often does not get through. Nav2 finds no way that keeps clear of everybody and waits.
-- **In a wide place with many people and a LiDAR, `max_uncertainty: 0.0` lets it stand less**, for one person approached in 48 runs. In a narrow corridor it does not help, and the robot approached 8 people instead of 2. So the default stays. With a camera leave it: the positions are less certain, and it was not tried.
-- A smaller `radius` lets the robot through more often, but it drives closer to people. A shorter `prediction_time` changes little.
-- **People here are harder than real ones:** they walk straight on and also into a robot that stands. That happened in all settings, 82 times in the 96 runs with both layers. Real people step aside, so expect fewer waits, but it was not measured.
+- **With this layer the robot drove at nobody in 96 runs, with the obstacle layer alone at 23 people.** The price: it stands a little more, and 5 of the 96 runs took longer than 40 s.
+- `max_uncertainty: 0.0` changes little. The default stays.
+
+These people do not look at the robot. With `--yield` a part of them, or all, walk around it and around each other. Both layers, 24 runs each:
+
+| corridor, people within 14 m | nobody makes way: arrived / people who walked closer than 0.5 m to the robot | half of them do | all do |
+| --- | --- | --- | --- |
+| 10 m wide, 6 | 24 / 6 | 24 / 6 | 24 / 1 |
+| 10 m wide, 10 | 22 / 17 | 21 / 9 | 23 / 0 |
+| 4 m wide, 3 | 24 / 9 | 23 / 5 | 23 / 7 |
+| 4 m wide, 6 | 21 / 28 | 21 / 18 | 16 / 12 |
+
+- **People who make way come close less often, but the robot does not arrive sooner.** Among 6 people in a corridor 4 m wide it arrived less often: who waits or walks around stays near the robot for longer
+  (1.3 people within 1.5 m on average instead of 1.0), and it waits as well.
+- The robot drove at nobody in these runs either.
+- How they make way is made up, not measured on real people. Do not rely on it: some people do not look.
+- An earlier version of this page said that the robot often does not get through a corridor 4 m wide (20 of 48 runs). That came from the simulation: people who crossed went to and fro in one place and closed the corridor like a door.
+  Now they walk on along the wall before they come back.
 
 | parameter | default | meaning |
 | --- | --- | --- |
@@ -98,7 +111,7 @@ movements than those the settings were compared on:
 | `prediction_cost` | `200` | cost of the way ahead, falling to a quarter; below 253, so that the robot may still cross it |
 | `min_speed` | `0.2` | slower objects (m/s) are taken to stand |
 | `min_speed_deviations` | `1.0` | so are those whose speed is less than this many of its standard deviations (`0`: only `min_speed` counts) |
-| `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position. [`0.0` in wide places with many people](#among-several-people) |
+| `max_uncertainty` | `0.5` | at most this much (m) is added to the radius for the standard deviation of the position |
 | `max_age` | `0.5` | tracks older than this (s, from the time stamp of the detections) are not used. With a slow camera detector [more is needed](#with-a-slow-detector) |
 | `require_tracks` | `true` | not "current" without recent tracks. `false`: the robot drives on as if nobody were there |
 | `block_behaviors` | `true` | without recent tracks the robot itself is an obstacle, so that Nav2 [does not turn or back up](#when-nav2-recovers) either. Only with `require_tracks` |
