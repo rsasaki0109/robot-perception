@@ -133,9 +133,13 @@ def main():
     args = parser.parse_args()
     from PIL import Image
 
-    people = []
+    people, images = [], {}
     for path in sorted(p for p in args.image_dir.iterdir() if p.suffix in (".png", ".jpg")):
-        lines = (args.boxes / f"{int(re.findall(r'[0-9]+', path.stem)[-1]):06d}.txt").read_text().splitlines()
+        number = int(re.findall(r"[0-9]+", path.stem)[-1])
+        if number in images:  # the boxes of one have overwritten those of the other
+            sys.exit(f"{images[number].name} and {path.name} have the same number: rename one and detect again")
+        images[number] = path
+        lines = (args.boxes / f"{number:06d}.txt").read_text().splitlines()
         boxes = [tuple(map(float, line.split()[4:8])) for line in lines if line.startswith("Pedestrian")]
         people += [(path, box) for box in free(boxes, Image.open(path).size) if box[3] - box[1] >= max(args.heights)]
     people = random.Random(1).sample(people, min(args.people, len(people)))
