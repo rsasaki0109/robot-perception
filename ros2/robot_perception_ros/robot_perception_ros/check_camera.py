@@ -10,7 +10,6 @@ import yaml
 from derived_object_msgs.msg import ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rcl_interfaces.srv import GetParameters
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.parameter import parameter_value_to_python
@@ -20,7 +19,7 @@ from sensor_msgs.msg import CameraInfo
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection2DArray
 
-from robot_perception_ros import check, convert
+from robot_perception_ros import check, convert, running
 
 PARAMETERS = ("base_frame", "tracking_frame", "ground_z", "rectified", "max_age", "min_score")
 FIND_S = 8.0  # for the discovery of the nodes
@@ -208,17 +207,8 @@ def main():
     arguments = parser.parse_args(remove_ros_args(sys.argv)[1:])
     if not arguments.seconds > 0.0:
         parser.error("--seconds must be more than 0")
-    rclpy.init()
-    node, code = CheckNode(), 1
-    try:
-        code = run(node, arguments.seconds)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
-    return code
+    code = running.run(CheckNode, lambda node: run(node, arguments.seconds))
+    return 1 if code is None else code
 
 
 if __name__ == "__main__":

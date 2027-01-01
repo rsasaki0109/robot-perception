@@ -10,13 +10,11 @@ Publishes:   /diagnostics (diagnostic_msgs/DiagnosticArray, 1 Hz): a status for
 Several `cameras`: <name>/image, <name>/detections_in and <name>/detections for each.
 """
 
-import signal
 import time
 
-import rclpy
-from rclpy.executors import ExternalShutdownException
 from vision_msgs.msg import Detection2DArray
 
+from robot_perception_ros.running import run
 from robot_perception_ros.views import ImageNode
 
 EVERY_S = 0.08  # more images than about 10 a second tell nothing new
@@ -54,18 +52,7 @@ class ImageCheckNode(ImageNode):
 
 
 def main():
-    rclpy.init()
-    node = ImageCheckNode()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        # As in the tracker node: `ros2 launch` and the terminal both send SIGINT.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run(ImageCheckNode)
 
 
 if __name__ == "__main__":

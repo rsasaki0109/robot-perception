@@ -7,17 +7,15 @@ Publishes:   /diagnostics (diagnostic_msgs/DiagnosticArray, 1 Hz): whether somet
              detections, with `stop_when_blind`: detections_in, but nothing while the LiDAR cannot see
 """
 
-import signal
 import time
 
-import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rcl_interfaces.msg import ParameterDescriptor
-from rclpy.executors import ExternalShutdownException
 from sensor_msgs.msg import PointCloud2
 from vision_msgs.msg import Detection3DArray
 
 from robot_perception_ros import cloud
+from robot_perception_ros.running import run
 from robot_perception_ros.views import MAX_SILENT_S, Gate, InputNode
 
 EVERY_S = 0.08  # more scans than about 10 a second tell nothing new
@@ -98,18 +96,7 @@ class LidarCheckNode(InputNode):
 
 
 def main():
-    rclpy.init()
-    node = LidarCheckNode()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        # As in the tracker node: `ros2 launch` and the terminal both send SIGINT.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run(LidarCheckNode)
 
 
 if __name__ == "__main__":

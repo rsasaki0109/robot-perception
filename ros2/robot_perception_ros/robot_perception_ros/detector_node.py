@@ -19,18 +19,16 @@ not looked at for the longest time.
 """
 
 import os
-import signal
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-import rclpy
-from rclpy.executors import ExternalShutdownException
 from sensor_msgs.msg import Image
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
 from robot_perception_ros import colors, yolox
+from robot_perception_ros.running import run
 from robot_perception_ros.views import ImageNode
 
 TIMED = 20  # images
@@ -175,22 +173,7 @@ class DetectorNode(ImageNode):
 
 
 def main():
-    rclpy.init()
-    node = DetectorNode()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    except Exception:
-        # Told to end while it looked at an image: there is nobody to publish to any more.
-        if rclpy.ok():
-            raise
-    finally:
-        # As in the tracker node: `ros2 launch` and the terminal both send SIGINT.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run(DetectorNode)
 
 
 if __name__ == "__main__":
