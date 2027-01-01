@@ -79,12 +79,21 @@ class DetectorNode(ImageNode):
             colors_publisher = self.create_publisher(Image, prefix + "colors", 10) if with_colors else None
             self.watch(name, publisher.topic_name, self.keep, publisher, colors_publisher)
         # The executor calls it after the subscriptions: then the newest image of every camera is here.
-        self.waiting, self.turns = {}, {}  # name of the camera -> arguments of look(), number of its last turn
+        self.waiting, self.turns = {}, {}  # name of the camera -> arguments of look(); number of its last turn
         self.next = self.create_guard_condition(self.look_at_next)
         self.start(self.check_images)
 
     def keep(self, message, view, *more):
-        self.waiting[view.name] = message, view, *more
+        """Checks every image that gets here, also those that the network has no time for: with three cameras and a slow
+        network, one camera may have to wait for more than a second."""
+        now = time.monotonic()
+        view.touch(now)
+        pixels = self.pixels(message, view)
+        if pixels is None:
+            return  # Nothing is published: "nobody there" would be wrong.
+        if self.check_images:
+            view.look(pixels, now)
+        self.waiting[view.name] = message.header, pixels, view, *more
         self.next.trigger()
 
     def look_at_next(self):
@@ -98,21 +107,15 @@ class DetectorNode(ImageNode):
             self.next.trigger()
         self.look(*image)
 
-    def look(self, message, view, publisher, colors_publisher=None):
-        started = time.monotonic()
-        view.touch(started)
-        pixels = self.pixels(message, view)
-        if pixels is None:
-            return  # Nothing is published: "nobody there" would be wrong.
-        if self.check_images:
-            view.look(pixels, started)
+    def look(self, header, pixels, view, publisher, colors_publisher=None):
         if self.stop_when_blind and self.is_blind():
             return
+        started = time.monotonic()
         found = self.detector(pixels)
         if found and colors_publisher is not None and colors_publisher.get_subscription_count():
             # First, so that they are there when the detections are.
-            colors_publisher.publish(colors_of(message.header, pixels, found))
-        publisher.publish(message_of(message.header, found))
+            colors_publisher.publish(colors_of(header, pixels, found))
+        publisher.publish(message_of(header, found))
         view.touch(time.monotonic())
         if self.times is not None:
             self.times.append(time.monotonic() - started)

@@ -1,6 +1,7 @@
 """The person detector without its network: images in, boxes out."""
 
 import io
+import math
 import threading
 import time
 
@@ -252,7 +253,8 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
             clock[0] += 0.1
             for view, out, make in zip(node.views, outs, (scene, right)):
                 if make:
-                    node.look(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out)
+                    node.keep(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out)
+                    node.look_at_next()
         return [out.count - n for out, n in zip(outs, before)]
 
     from unittest import mock
@@ -318,6 +320,48 @@ def test_two_cameras_and_a_detector_that_is_too_slow(ros):
     assert all(len(m.detections) == 1 for m in got["left"])
     assert all(m.detections == [] for m in got["right"]), "an empty image is reported, too"
     assert sorted(late)[len(late) // 2] < 0.4
+
+
+@pytest.mark.parametrize("seconds", [0.1, 0.2, 0.4])
+def test_a_slow_network_does_not_make_cameras_blind(ros, seconds):
+    """Three cameras, 10 images a second each, and a network that takes `seconds`: only a cover stops the detections."""
+    from unittest import mock
+
+    clock = [100.0]
+
+    def slow(pixels):
+        clock[0] += seconds
+        return []
+
+    node = DetectorNode(slow, parameter_overrides=[
+        Parameter("cameras", value=["a", "b", "c"]), Parameter("stop_when_blind", value=True)])
+    node.times, out = None, mock.Mock()
+
+    def run(until, last=scene):
+        """How many looks, and how long after the first image the last one was."""
+        begin, count, end = clock[0], out.publish.call_count, 0.0
+        while clock[0] < begin + until:
+            clock[0] = math.floor(clock[0] * 10 + 1) / 10
+            for view, make in zip(node.views, (scene, scene, last)):
+                if make:
+                    node.keep(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out)
+            before = out.publish.call_count
+            node.look_at_next()
+            end = clock[0] - begin if out.publish.call_count > before else end
+        return out.publish.call_count - count, end
+
+    try:
+        with mock.patch("robot_perception_ros.views.time.monotonic", lambda: clock[0]):
+            run(3)
+            looks, _ = run(10)
+            assert looks >= 0.9 * 10 / (seconds + 0.1)
+            _, end = run(6, lambda k: scene(k, 0.0, 3.0))
+            assert end < 1.0 + 2 * (seconds + 0.1)
+            assert run(3)[1] > 2.5, "goes on by itself"
+            _, end = run(6, None)
+            assert end < 1.0 + 2 * (seconds + 0.1)
+    finally:
+        node.destroy_node()
 
 
 def test_cameras_take_turns_whatever_comes_first(ros):
