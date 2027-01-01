@@ -320,6 +320,30 @@ def test_two_cameras_and_a_detector_that_is_too_slow(ros):
     assert sorted(late)[len(late) // 2] < 0.4
 
 
+def test_cameras_take_turns_whatever_comes_first(ros):
+    looks = []
+    node = DetectorNode(lambda pixels: looks.append(int(pixels[0, 0, 0])) or [], parameter_overrides=[
+        Parameter("cameras", value=["a", "b", "c"]), Parameter("check_images", value=False)])
+    try:
+        def come(camera, value):
+            node.keep(image("rgb8", np.full((4, 6, 3), value)), node.views[camera], node.create_publisher(Detection2DArray, "out", 1))
+
+        for k in range(1, 5):  # While it looks at one, new ones come, the first camera's always first.
+            for camera in range(3):
+                come(camera, 10 * k + camera)
+            node.look_at_next()
+        assert looks == [10, 21, 32, 40]
+        node.look_at_next()
+        assert looks[-1] == 41
+        come(0, 50)  # A camera that sends nothing holds up nobody.
+        node.look_at_next()
+        node.look_at_next()
+        node.look_at_next()
+        assert looks[5:] == [42, 50]
+    finally:
+        node.destroy_node()
+
+
 def test_subscribes_the_way_the_camera_publishes(ros):
     from rclpy.qos import QoSProfile, ReliabilityPolicy
 
