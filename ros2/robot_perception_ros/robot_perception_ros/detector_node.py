@@ -20,6 +20,7 @@ not looked at for the longest time.
 
 import signal
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -30,6 +31,7 @@ from robot_perception_ros import colors, yolox
 from robot_perception_ros.views import ImageNode
 
 TIMED = 20  # images
+CHECK_EVERY_S = 0.18  # five images a second of each camera are enough to tell, and JPEGs take time to read
 
 
 def message_of(header, found):
@@ -78,45 +80,64 @@ class DetectorNode(ImageNode):
             publisher = self.create_publisher(Detection2DArray, prefix + "detections", 10)
             colors_publisher = self.create_publisher(Image, prefix + "colors", 10) if with_colors else None
             self.watch(name, publisher.topic_name, self.keep, publisher, colors_publisher)
+        self.waiting, self.turns = {}, {}  # name of the camera -> its newest image; number of its last turn
+        self.checked = {}  # name of the camera -> when
+        # Only the network runs in the other thread. Meanwhile this one goes on taking and checking images: those that
+        # come while nobody takes them get lost, and a camera would seem to be silent.
+        self.worker, self.busy = ThreadPoolExecutor(1), None  # busy: (result to come, its publishers)
         # The executor calls it after the subscriptions: then the newest image of every camera is here.
-        self.waiting, self.turns = {}, {}  # name of the camera -> arguments of look(); number of its last turn
-        self.next = self.create_guard_condition(self.look_at_next)
+        self.next = self.create_guard_condition(self.go_on)
         self.start(self.check_images)
 
     def keep(self, message, view, *more):
-        """Checks every image that gets here, also those that the network has no time for: with three cameras and a slow
-        network, one camera may have to wait for more than a second."""
+        """Checks images also while the network is busy: with three cameras and a slow network, one camera may have to
+        wait for its turn for more than a second."""
         now = time.monotonic()
         view.touch(now)
-        pixels = self.pixels(message, view)
-        if pixels is None:
-            return  # Nothing is published: "nobody there" would be wrong.
-        if self.check_images:
+        pixels = None
+        if self.check_images and now - self.checked.get(view.name, -CHECK_EVERY_S) >= CHECK_EVERY_S:
+            self.checked[view.name] = now
+            pixels = self.pixels(message, view)
+            if pixels is None:
+                return
             view.look(pixels, now)
-        self.waiting[view.name] = message.header, pixels, view, *more
+        self.waiting[view.name] = message, pixels, view, *more
         self.next.trigger()
+
+    def go_on(self):
+        """Publishes what the network has found, and gives it the next image."""
+        if self.busy is not None:
+            if not self.busy[0].done():
+                return
+            self.publish_found()
+        self.look_at_next()
 
     def look_at_next(self):
         """In the order in which the images come, one camera could get twice as many looks as another."""
         if not self.waiting:
             return
+        if self.stop_when_blind and self.is_blind():
+            self.waiting.clear()
+            return
         name = min(self.waiting, key=lambda name: self.turns.get(name, 0))
         self.turns[name] = max(self.turns.values(), default=0) + 1
-        image = self.waiting.pop(name)
-        if self.waiting:
+        message, pixels, view, publisher, colors_publisher = self.waiting.pop(name)
+        if pixels is None:
+            pixels = self.pixels(message, view)
+        if pixels is None:
             self.next.trigger()
-        self.look(*image)
+            return  # Nothing is published: "nobody there" would be wrong.
+        header = message.header
+        with_colors = colors_publisher is not None and colors_publisher.get_subscription_count() > 0
+        result = self.worker.submit(self.look, header, pixels, with_colors)
+        self.busy = result, publisher, colors_publisher
+        result.add_done_callback(lambda _: self.next.trigger())
 
-    def look(self, header, pixels, view, publisher, colors_publisher=None):
-        if self.stop_when_blind and self.is_blind():
-            return
+    def look(self, header, pixels, with_colors):
+        """In the other thread: (detections, colors or None)."""
         started = time.monotonic()
         found = self.detector(pixels)
-        if found and colors_publisher is not None and colors_publisher.get_subscription_count():
-            # First, so that they are there when the detections are.
-            colors_publisher.publish(colors_of(header, pixels, found))
-        publisher.publish(message_of(header, found))
-        view.touch(time.monotonic())
+        result = message_of(header, found), colors_of(header, pixels, found) if found and with_colors else None
         if self.times is not None:
             self.times.append(time.monotonic() - started)
             if len(self.times) == TIMED:
@@ -124,6 +145,21 @@ class DetectorNode(ImageNode):
                 self.get_logger().info(f"{pixels.shape[1]}x{pixels.shape[0]} images take {1e3 * typical:.0f} ms each: "
                                        f"at most {1 / typical:.0f} a second")
                 self.times = None
+        return result
+
+    def publish_found(self):
+        """Waits for the network if it is not ready. Its errors are raised here."""
+        (result, publisher, colors_publisher), self.busy = self.busy, None
+        detections, its_colors = result.result()
+        if self.stop_when_blind and self.is_blind():
+            return  # since the network began
+        if its_colors is not None:
+            colors_publisher.publish(its_colors)  # First, so that they are there when the detections are.
+        publisher.publish(detections)
+
+    def destroy_node(self):
+        self.worker.shutdown()  # It would trigger what is gone.
+        super().destroy_node()
 
 
 def main():

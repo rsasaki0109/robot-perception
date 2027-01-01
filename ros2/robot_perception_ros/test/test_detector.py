@@ -1,9 +1,9 @@
 """The person detector without its network: images in, boxes out."""
 
 import io
-import math
 import threading
 import time
+from concurrent.futures import Future
 
 import pytest
 
@@ -253,8 +253,10 @@ def test_stops_the_detections_while_a_camera_is_blind(ros):
             clock[0] += 0.1
             for view, out, make in zip(node.views, outs, (scene, right)):
                 if make:
-                    node.keep(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out)
+                    node.keep(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out, None)
                     node.look_at_next()
+                    if node.busy:
+                        node.publish_found()
         return [out.count - n for out, n in zip(outs, before)]
 
     from unittest import mock
@@ -327,40 +329,93 @@ def test_a_slow_network_does_not_make_cameras_blind(ros, seconds):
     """Three cameras, 10 images a second each, and a network that takes `seconds`: only a cover stops the detections."""
     from unittest import mock
 
-    clock = [100.0]
+    clock, ready = [100.0], []  # ready: (when, result)
 
-    def slow(pixels):
-        clock[0] += seconds
-        return []
+    class Worker:
+        def submit(self, *_):
+            ready.append((clock[0] + seconds - 1e-6, Future()))
+            return ready[-1][1]
 
-    node = DetectorNode(slow, parameter_overrides=[
+        def shutdown(self):
+            pass
+
+    node = DetectorNode(list, parameter_overrides=[
         Parameter("cameras", value=["a", "b", "c"]), Parameter("stop_when_blind", value=True)])
-    node.times, out = None, mock.Mock()
+    node.worker, out = Worker(), mock.Mock()
 
-    def run(until, last=scene):
-        """How many looks, and how long after the first image the last one was."""
+    def run(until, last=scene, every=1):
+        """How many detections, and how long after the first image the last ones came. Of `last`, one in `every` arrives."""
         begin, count, end = clock[0], out.publish.call_count, 0.0
-        while clock[0] < begin + until:
-            clock[0] = math.floor(clock[0] * 10 + 1) / 10
-            for view, make in zip(node.views, (scene, scene, last)):
+        for k in range(round(10 * until)):
+            clock[0] += 0.1
+            for view, make in zip(node.views, (scene, scene, last if k % every == 0 else None)):
                 if make:
-                    node.keep(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out)
+                    node.keep(image("rgb8", make(int(clock[0] * 10 + 0.5))), view, out, None)
             before = out.publish.call_count
-            node.look_at_next()
+            if ready and ready[0][0] <= clock[0]:
+                ready.pop(0)[1].set_result((None, None))
+            node.go_on()
             end = clock[0] - begin if out.publish.call_count > before else end
         return out.publish.call_count - count, end
 
     try:
         with mock.patch("robot_perception_ros.views.time.monotonic", lambda: clock[0]):
             run(3)
-            looks, _ = run(10)
-            assert looks >= 0.9 * 10 / (seconds + 0.1)
-            _, end = run(6, lambda k: scene(k, 0.0, 3.0))
-            assert end < 1.0 + 2 * (seconds + 0.1)
+            assert run(10)[0] >= 0.9 * 10 / seconds
+            assert run(10, every=5)[0] >= 0.9 * 10 / seconds, "most images of a camera get lost"
+            assert run(6, lambda k: scene(k, 0.0, 3.0))[1] <= 1.2, "covered"
             assert run(3)[1] > 2.5, "goes on by itself"
-            _, end = run(6, None)
-            assert end < 1.0 + 2 * (seconds + 0.1)
+            assert run(6, None)[1] <= 1.1, "one camera stops"
     finally:
+        node.destroy_node()
+
+
+def test_images_are_taken_while_the_network_runs(ros):
+    """Else they get lost, and the camera seems to be silent."""
+    go_on = threading.Event()
+    node = DetectorNode(lambda pixels: [] if go_on.wait(20) else None, parameter_overrides=[Parameter("cameras", value=["a", "b", "c"])])
+    other = rclpy.create_node("camera_driver")
+    publishers = [other.create_publisher(Image, name + "/image", 10) for name in "abc"]
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    taken = lambda: min(len(view.watch.history) for view in node.views)  # noqa: E731
+
+    def send(until):
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not until():
+            for publisher in publishers:
+                publisher.publish(image("rgb8", scene()))
+            for _ in range(10):
+                executor.spin_once(timeout_sec=0.01)
+        return until()
+
+    try:
+        assert send(lambda: node.busy)
+        busy = node.busy
+        assert send(lambda: taken() >= 5) and node.busy is busy
+        go_on.set()
+        assert send(lambda: node.busy is not busy)
+    finally:
+        go_on.set()
+        executor.shutdown()
+        node.destroy_node()
+        other.destroy_node()
+
+
+def test_an_error_of_the_network_ends_the_node(ros):
+    def broken(pixels):
+        raise RuntimeError("no such layer")
+
+    node = DetectorNode(broken)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    try:
+        node.keep(image("rgb8", scene()), node.views[0], node.create_publisher(Detection2DArray, "out", 1), None)
+        with pytest.raises(RuntimeError, match="no such layer"):
+            for _ in range(100):
+                executor.spin_once(timeout_sec=0.1)
+    finally:
+        executor.shutdown()
         node.destroy_node()
 
 
@@ -370,19 +425,24 @@ def test_cameras_take_turns_whatever_comes_first(ros):
         Parameter("cameras", value=["a", "b", "c"]), Parameter("check_images", value=False)])
     try:
         def come(camera, value):
-            node.keep(image("rgb8", np.full((4, 6, 3), value)), node.views[camera], node.create_publisher(Detection2DArray, "out", 1))
+            node.keep(image("rgb8", np.full((4, 6, 3), value)), node.views[camera], node.create_publisher(Detection2DArray, "out", 1), None)
+
+        def look():
+            node.look_at_next()
+            if node.busy:
+                node.publish_found()
 
         for k in range(1, 5):  # While it looks at one, new ones come, the first camera's always first.
             for camera in range(3):
                 come(camera, 10 * k + camera)
-            node.look_at_next()
+            look()
         assert looks == [10, 21, 32, 40]
-        node.look_at_next()
+        look()
         assert looks[-1] == 41
         come(0, 50)  # A camera that sends nothing holds up nobody.
-        node.look_at_next()
-        node.look_at_next()
-        node.look_at_next()
+        look()
+        look()
+        look()
         assert looks[5:] == [42, 50]
     finally:
         node.destroy_node()
