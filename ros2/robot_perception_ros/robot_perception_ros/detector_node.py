@@ -14,7 +14,8 @@ Publishes:   detections (vision_msgs/Detection2DArray), for every image that was
              each camera, whether its images can show people at all (lens.py)
 
 If images come faster than the CPU can look at them, it always takes the newest
-one and leaves out the others.
+one and leaves out the others. Of several cameras, it looks next at the one it has
+not looked at for the longest time.
 """
 
 import signal
@@ -76,8 +77,26 @@ class DetectorNode(ImageNode):
             prefix = name + "/" if name else ""
             publisher = self.create_publisher(Detection2DArray, prefix + "detections", 10)
             colors_publisher = self.create_publisher(Image, prefix + "colors", 10) if with_colors else None
-            self.watch(name, publisher.topic_name, self.look, publisher, colors_publisher)
+            self.watch(name, publisher.topic_name, self.keep, publisher, colors_publisher)
+        # The executor calls it after the subscriptions: then the newest image of every camera is here.
+        self.waiting, self.turns = {}, {}  # name of the camera -> arguments of look(), number of its last turn
+        self.next = self.create_guard_condition(self.look_at_next)
         self.start(self.check_images)
+
+    def keep(self, message, view, *more):
+        self.waiting[view.name] = message, view, *more
+        self.next.trigger()
+
+    def look_at_next(self):
+        """In the order in which the images come, one camera could get twice as many looks as another."""
+        if not self.waiting:
+            return
+        name = min(self.waiting, key=lambda name: self.turns.get(name, 0))
+        self.turns[name] = max(self.turns.values(), default=0) + 1
+        image = self.waiting.pop(name)
+        if self.waiting:
+            self.next.trigger()
+        self.look(*image)
 
     def look(self, message, view, publisher, colors_publisher=None):
         started = time.monotonic()
