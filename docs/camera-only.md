@@ -533,7 +533,7 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
 | `yolox_s`, 2 | 2 | 158 to 190 ms | 1.3 | 279 / 457 ms | 582 ms / 1.2 s | 0, 0, 0 |
 | `yolox_s`, 2 | 3 | 150 to 178 ms | 1.3 | 238 / 399 ms | 473 ms / 1.8 s | 0, 0, 0 |
 
-- **Three cameras work on two cores.** `yolox_tiny` needs no other setting there. For one core, and for `yolox_s`, set `max_age` by [the rule](../ros2/robot_perception_nav2#with-a-slow-detector): here about 0.9 and 1.3 s. The 6 late loops with 0.9 came
+- **Three cameras work on two cores.** `yolox_tiny` hardly needs another setting there (0.6 s). For one core, and for `yolox_s`, set `max_age` [as the tracker says](../ros2/robot_perception_nav2#with-a-slow-detector): here about 1.0 and 1.2 s. The 6 late loops with 0.9 came
   when something else slowed the machine down to 232 ms per image.
 - **Prefer `yolox_tiny` with two cores.** `yolox_s` looks at each camera only about twice a second, and with 1.3 s the robot notices 0.8 s later than with the default when the tracks stop: 0.64 m at 0.8 m/s.
 - **The cameras take turns now.** Before, the detector node looked at whatever image came first, and one of two or three cameras could get up to 1.4 times as many looks as another, or more. In the same runs with the version before,

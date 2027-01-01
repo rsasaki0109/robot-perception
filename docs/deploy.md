@@ -54,6 +54,7 @@ What is special about your robot goes into a file, `robot.yaml`:
 robot_perception_node:
   ros__parameters:
     class_map: ["person:2", "pedestrian:2"]  # the names your detector uses; 2 is a person
+    max_age: 0.5                             # s, the same as in Nav2, see step 5
     # stop_when_blind: true                  # LiDAR: see step 6 before you use it
 ```
 
@@ -126,8 +127,8 @@ global_costmap:
 
 - The **obstacle layer** sees walls and things, which the tracks do not have. With a 3D LiDAR, give it [a second source that clears with points on the ground](../ros2/robot_perception_nav2#together-with-the-obstacle-layer):
   otherwise people who walked by may stay in the costmap in open places, and the robot stands before them.
-- `max_age`: when no tracks are younger than this, the robot stops. 0.5 s is right for a LiDAR at 10 Hz. For the detector that is included, its log says how long an image takes:
-  [2 x that x the number of cameras + 0.2 s](../ros2/robot_perception_nav2#with-a-slow-detector), at least 0.5 s.
+- `max_age`: when no tracks are younger than this, the robot stops. 0.5 s is right for a LiDAR at 10 Hz. A camera's detector may need more: let everything run for a few minutes, Nav2, too, and take the largest
+  `max_age_needed_s` [from `/diagnostics`](../ros2/robot_perception_nav2#with-a-slow-detector), but at least 0.5 s. Put it into both costmaps **and** into the tracker's `max_age` in `robot.yaml`; then the tracker warns when it is no longer enough.
 - **Three cameras** and the included detector: two cores of a PC are enough [with `yolox_tiny`](camera-only.md#on-the-same-cores) for a simulated robot with Nav2. Measure the time per image on your own computer.
 - **Many people:** the robot rather waits than drives at somebody. In simulation it drove 8 m within 40 s [in most runs](../ros2/robot_perception_nav2#among-several-people):
 
@@ -197,6 +198,7 @@ Do it again after every change of the sensor's place, the detector or Nav2's par
 | `not used until ... seen well for a while` | Nothing: half a second after a start or a cover |
 | `blind_sector` | People on one side are gone at once: look at the sensor and the detector |
 | `pose_delay`, `heading_error`, `pose_jump` | The localization or its time stamps: [late poses](operations.md#late-poses) |
+| `tracks get X s old before the next ones come: max_age has to be Y s` | [Raise `max_age`](../ros2/robot_perception_nav2#with-a-slow-detector) in both costmaps and in the tracker, or take a faster detector. If it was enough before: what else keeps the computer busy? |
 | `overloaded`, `tracks X s old when published` | [Too much load](operations.md#overload): fewer `threads` or a smaller network for the camera, a faster computer |
 | `position_std_too_small` | Put the values it names into [`class_position_std`](operations.md#too-small-position-errors) |
 

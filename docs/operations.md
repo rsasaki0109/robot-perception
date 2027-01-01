@@ -474,7 +474,11 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value
   `processing_delay_ms` is the longest delay since the last message.
-- "tracks X s old when published" → WARN: more than 0.5 s after the time stamp of the
+- "tracks get X s old before the next ones come: max_age has to be Y s" → WARN: who uses the tracks, like the Nav2 layer,
+  drops them after `max_age` (the node's parameter should say the same, 0.5 s) and would do so again and again though nothing is broken.
+  X is from the last 30 s without the oldest 1 %; Y, also the value `max_age_needed_s`, has a fifth and 0.05 s to spare.
+  Gaps of 3 s and more do not count: those are outages.
+- "tracks X s old when published" → WARN: more than `max_age` after the time stamp of the
   detections, though the node needed less. The value `track_age_ms`, the largest since the
   last message, adds what came before the node: the detector and the network. It compares
   the time stamps with this computer's clock; a negative value means that they are ahead of it.
