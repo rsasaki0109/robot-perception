@@ -151,18 +151,17 @@ pair is forbidden. An unknown class (`None`) is compatible with any class.
 ### Linear assignment
 
 The cost matrix is solved with a shortest-augmenting-path Hungarian
-(Kuhn–Munkres) implementation. "Unmatched" is represented *inside* the problem:
-one dummy column is added per row and one dummy row per column, with explicit
-unmatched costs, and forbidden pairs are set to a large finite sentinel so they
-can never be chosen and never block a valid pair. Forbidden pairs are passed as
-non-finite and are sanitized internally (a non-finite value is treated as
-"forbidden", not as "cheap").
+(Jonker–Volgenant style) implementation. "Unmatched" is represented *inside*
+the problem: every row can also take a place of its own at the unmatched cost.
+Forbidden pairs are passed as non-finite and are never looked at (a non-finite
+value is treated as "forbidden", not as "cheap").
 
-Because there are no allowed edges between disconnected parts of the gating
-graph, the problem is decomposed into connected components first and each
-component is solved independently. This is exact (the global optimum is the
-union of component optima) and makes many separated objects near-linear rather
-than cubic. Rectangular problems, empty rows/columns and all-forbidden cases
+Each row is added with a search that only follows allowed pairs and stops at
+the first free column or the cheapest row to leave unmatched, so it stays near
+the object it started from. This is exact, and fast also where many objects
+stand so close that all of them are connected through their gates. If two
+solutions cost the same, a row keeps what it had before a later one came.
+Rectangular problems, empty rows/columns and all-forbidden cases
 are handled explicitly.
 
 ## Track lifecycle
@@ -247,4 +246,4 @@ cargo bench -p robot-perception-core -- --warm-up-time 1 --measurement-time 2 --
 
 The 3D benchmark is dominated by the `O(N²)` gating/cost construction (a
 squared-Mahalanobis evaluation per track/observation pair) rather than by the
-linear assignment, which is decomposed by connected components.
+linear assignment, which only follows allowed pairs.
