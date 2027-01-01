@@ -551,8 +551,8 @@ fn class_prior_is_applied_only_in_camera_assisted_mode() {
                 t,
             ));
         }
-        // Ambiguous LiDAR batch at t=1s: two detections symmetric around the
-        // prediction at x=10.
+        // Ambiguous LiDAR batch: two detections around the prediction at
+        // x=10, the one of the other class a little nearer.
         let t2 = Timestamp::from_nanos(500_000_000);
         inputs.push((
             lidar_batch(
@@ -561,7 +561,7 @@ fn class_prior_is_applied_only_in_camera_assisted_mode() {
                 t2,
                 vec![
                     lidar_detection(Vector3::new(9.9, 0.0, 0.0), Some(1)),
-                    lidar_detection(Vector3::new(10.1, 0.0, 0.0), Some(2)),
+                    lidar_detection(Vector3::new(10.09, 0.0, 0.0), Some(2)),
                 ],
             ),
             t2,

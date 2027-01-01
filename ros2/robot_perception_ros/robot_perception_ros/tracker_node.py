@@ -217,6 +217,8 @@ class TrackerNode(Node):
         self.untransformed = 0
         self.invalid = 0
         self.unusable = 0
+        self.too_many = 0  # left out because of `max_detections`
+        self.max_detections = p("max_detections", 500).value
         self.ignored_classes = convert.IgnoredClasses()
         self.max_backlog = p("max_backlog", 2).value
         self.backlog = convert.Backlog(self.max_backlog * len(self.sources), p("max_age", 0.5).value)
@@ -481,6 +483,11 @@ class TrackerNode(Node):
                 "shape": self.box_shape(orientation, size, rotation),
             })
 
+        if 0 < self.max_detections < len(accepted):
+            self.too_many += len(accepted) - self.max_detections
+            score_of = (lambda d: d[2]) if self.camera_only else (lambda d: d["score"])
+            accepted = sorted(accepted, key=score_of, reverse=True)[:self.max_detections]
+
         source.sequence += 1
         now_ns = self.get_clock().now().nanoseconds
         if self.camera_only:
@@ -598,7 +605,9 @@ class TrackerNode(Node):
             problems.append((convert.DIAGNOSTIC_WARN, f"{self.invalid} invalid detections left out"))
         if self.unusable:
             problems.append((convert.DIAGNOSTIC_ERROR, f"{self.unusable} arrays of detections could not be used, see the log"))
-        self.untransformed = self.invalid = self.unusable = 0
+        if self.too_many:
+            problems.append((convert.DIAGNOSTIC_WARN, f"{self.too_many} detections left out: more than {self.max_detections} at once (max_detections)"))
+        self.untransformed = self.invalid = self.unusable = self.too_many = 0
         if self.camera_only:
             problems.extend((convert.DIAGNOSTIC_ERROR, s.label(s.problem)) for s in self.sources if s.camera is None)
         if not self.engine_running():

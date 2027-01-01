@@ -1306,8 +1306,10 @@ impl Cartesian3DTracker {
                             self.config.appearance_weight * appearance_distance.unwrap_or(0.0);
                         let total = cost + self.config.coasting_penalty * spread + looks;
                         // Just inside the gate: an unmatched track costs as
-                        // much as the gate.
-                        let limit = self.config.gate_squared_mahalanobis - COASTING_MARGIN;
+                        // much as the gate. Of several there, the nearest is
+                        // the cheapest.
+                        let gate = self.config.gate_squared_mahalanobis;
+                        let limit = gate - COASTING_MARGIN * (1.0 - 0.5 * cost / gate);
                         Some(total.min(limit.max(cost)))
                     }
                     None => Some(cost),
@@ -2218,6 +2220,8 @@ mod tests {
         assert_eq!(run(2.0, 1.4), Some(TrackId::new(2)));
         // Alone in reach, it still gets it, however large the penalty.
         assert_eq!(run(1.0e3, -3.0), Some(TrackId::new(1)));
+        // The same where the penalty makes both as dear as allowed.
+        assert_eq!(run(1.0e3, 2.9), Some(TrackId::new(2)));
     }
 
     #[test]
