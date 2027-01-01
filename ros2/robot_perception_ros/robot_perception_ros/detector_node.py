@@ -18,7 +18,10 @@ one and leaves out the others. Of several cameras, it looks next at the one it h
 not looked at for the longest time.
 """
 
+import os
 import signal
+import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,6 +34,7 @@ from robot_perception_ros import colors, yolox
 from robot_perception_ros.views import ImageNode
 
 TIMED = 20  # images
+NICE = 5  # priority of the network below everything else: whoever takes big images too late loses them, and Nav2 has deadlines
 CHECK_EVERY_S = 0.18  # five images a second of each camera are enough to tell, and JPEGs take time to read
 
 
@@ -53,6 +57,11 @@ def colors_of(header, pixels, found):
     """An `Image` with a row for each box."""
     rows = colors.describe(pixels, [box for _, box, _ in found])
     return Image(header=header, height=len(rows), width=colors.LENGTH, step=colors.LENGTH, encoding="mono8", data=rows.tobytes())
+
+
+def step_back():
+    if sys.platform == "linux":  # elsewhere it would be the whole process
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), min(19, os.getpriority(os.PRIO_PROCESS, 0) + NICE))
 
 
 class DetectorNode(ImageNode):
@@ -84,7 +93,7 @@ class DetectorNode(ImageNode):
         self.checked = {}  # name of the camera -> when
         # Only the network runs in the other thread. Meanwhile this one goes on taking and checking images: those that
         # come while nobody takes them get lost, and a camera would seem to be silent.
-        self.worker, self.busy = ThreadPoolExecutor(1), None  # busy: (result to come, its publishers)
+        self.worker, self.busy = ThreadPoolExecutor(1, initializer=step_back), None  # busy: (result to come, its publishers)
         # The executor calls it after the subscriptions: then the newest image of every camera is here.
         self.next = self.create_guard_condition(self.go_on)
         self.start(self.check_images)

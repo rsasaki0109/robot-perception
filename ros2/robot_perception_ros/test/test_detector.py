@@ -1,6 +1,8 @@
 """The person detector without its network: images in, boxes out."""
 
 import io
+import os
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -372,8 +374,13 @@ def test_a_slow_network_does_not_make_cameras_blind(ros, seconds):
 
 def test_images_are_taken_while_the_network_runs(ros):
     """Else they get lost, and the camera seems to be silent."""
-    go_on = threading.Event()
-    node = DetectorNode(lambda pixels: [] if go_on.wait(20) else None, parameter_overrides=[Parameter("cameras", value=["a", "b", "c"])])
+    go_on, nice = threading.Event(), []
+
+    def network(pixels):
+        nice.append(os.getpriority(os.PRIO_PROCESS, threading.get_native_id()))
+        return [] if go_on.wait(20) else None
+
+    node = DetectorNode(network, parameter_overrides=[Parameter("cameras", value=["a", "b", "c"])])
     other = rclpy.create_node("camera_driver")
     publishers = [other.create_publisher(Image, name + "/image", 10) for name in "abc"]
     executor = SingleThreadedExecutor()
@@ -393,6 +400,9 @@ def test_images_are_taken_while_the_network_runs(ros):
         assert send(lambda: node.busy)
         busy = node.busy
         assert send(lambda: taken() >= 5) and node.busy is busy
+        if sys.platform == "linux":
+            own = os.getpriority(os.PRIO_PROCESS, 0)
+            assert nice == [min(19, own + 5)], "only the network steps back"
         go_on.set()
         assert send(lambda: node.busy is not busy)
     finally:
