@@ -217,7 +217,7 @@ class TrackerNode(Node):
         self.invalid = 0
         self.ignored_classes = convert.IgnoredClasses()
         self.max_backlog = p("max_backlog", 2).value
-        self.backlog = convert.Backlog(self.max_backlog * len(self.sources))
+        self.backlog = convert.Backlog(self.max_backlog * len(self.sources), p("max_age", 0.5).value)
         self.start_time = self.get_clock().now()
         self.start_engine()
         if self.engine_timeout > 0.0:
@@ -540,7 +540,7 @@ class TrackerNode(Node):
             self.blind.save()
         if self.blind.problem:
             problems.append((convert.DIAGNOSTIC_WARN, f"after a restart the robot would not know what is blind: {self.blind.problem}"))
-        overload, delay_values = self.backlog.take()
+        overload, delay_values = self.backlog.take(time.monotonic())
         problems.extend(overload)
         unknown, class_values = self.ignored_classes.report()
         problems.extend(unknown)

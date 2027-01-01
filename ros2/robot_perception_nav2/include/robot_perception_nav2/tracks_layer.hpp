@@ -1,7 +1,9 @@
 #ifndef ROBOT_PERCEPTION_NAV2__TRACKS_LAYER_HPP_
 #define ROBOT_PERCEPTION_NAV2__TRACKS_LAYER_HPP_
 
+#include <deque>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "derived_object_msgs/msg/object_with_covariance_array.hpp"
@@ -43,9 +45,13 @@ private:
   /// recent tracks, or no transform for them.
   bool circles(std::vector<Circle> & out);
 
+  /// Called when new tracks have come after `last`: warns if it regularly takes longer than `max_age`.
+  void watch(const Tracks & last);
+
   rclcpp::Subscription<Tracks>::SharedPtr subscription_;
   std::mutex mutex_;
   Tracks::ConstSharedPtr tracks_;
+  std::deque<std::pair<rclcpp::Time, double>> late_;  // when tracks came too late, and how old the ones before were
   std::vector<Circle> circles_;
 
   double radius_, vehicle_radius_, prediction_time_, min_speed_, min_speed_deviations_, max_uncertainty_, max_age_;

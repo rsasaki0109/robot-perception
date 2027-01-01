@@ -74,6 +74,7 @@ def test_all_is_well():
     (lambda s: setattr(s.boxes[0], "ages", [-0.7] * 100), "delay of the boxes"),
     (lambda s: setattr(s.boxes[0], "looks", (True, "too dark")), "image"),
     (lambda s: setattr(s, "track_ages", [0.7] * 100), "tracks"),
+    (lambda s: s.diagnostics.extend([("tracks get 0.60 s old before the next ones come: max_age has to be 0.8 s", {"max_age_needed_s": "0.8"})] * 9), "tracks"),
     (lambda s: setattr(s, "most_tracks", 0), "tracks"),
     (lambda s: setattr(s.boxes[0], "silent", 5.0), "detections"),
     (lambda s: s.diagnostics.append(("camera_height", {"camera_height camera": "0.9 m above (fault)"})), "camera_height"),
@@ -86,6 +87,12 @@ def test_only_what_is_wrong_is_to_check(change, item):
     found = states(seen)
     assert [what for what, state in found.items() if state == CHECK] == [item]
     assert check.report(check.verdicts(seen))[1] == 1
+
+
+def test_old_tracks_are_well_if_nav2_waits_for_them():
+    seen = good()
+    seen.max_age, seen.track_ages, seen.boxes[0].ages = 1.0, [0.7] * 100, [0.6] * 100
+    assert {state for state, _, _ in check.verdicts(seen)} == {OK}
 
 
 def test_a_height_that_may_be_wrong_is_waited_for():

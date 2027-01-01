@@ -260,8 +260,8 @@ def test_backlog_is_busy_until_the_tracks_are_published():
     assert backlog.busy(0.2)
     backlog.published(200, 0.3, age=0.22)  # 100 was rejected
     assert not backlog.busy(0.3)
-    assert backlog.take() == ([], [("processing_delay_ms", "200.0"), ("track_age_ms", "250.0")])
-    assert backlog.take() == ([], [])
+    assert backlog.take(1.0) == ([], [("processing_delay_ms", "200.0"), ("track_age_ms", "250.0")])
+    assert backlog.take(1.0) == ([], [])
 
 
 def test_backlog_reports_skipped_scans_and_late_tracks():
@@ -269,7 +269,7 @@ def test_backlog_reports_skipped_scans_and_late_tracks():
     backlog.sent(100, received=0.0, now=0.0)
     backlog.skip(3)
     backlog.published(100, 0.7, age=0.8)
-    problems, _ = backlog.take()
+    problems, _ = backlog.take(1.0)
     assert problems == [(convert.DIAGNOSTIC_WARN, "overloaded: 3 scans skipped"),
                         (convert.DIAGNOSTIC_WARN, "tracks published 0.7 s late")]
 
@@ -279,9 +279,35 @@ def test_backlog_reports_old_tracks_though_the_node_was_quick():
     for age in (0.4, 0.6):  # below and above the limit of 0.5 s
         backlog.sent(100, received=0.0, now=0.0)
         backlog.published(100, 0.01, age)
-        problems, values = backlog.take()
+        problems, values = backlog.take(1.0)
         assert ("track_age_ms", f"{age * 1e3:.1f}") in values
         assert problems == ([(convert.DIAGNOSTIC_WARN, "tracks 0.6 s old when published")] if age > 0.5 else [])
+
+
+def test_backlog_tells_how_old_the_tracks_get():
+    backlog, now = convert.Backlog(limit=2, max_age=0.5), 0.0
+
+    def come(count, every, age):
+        nonlocal now
+        for _ in range(count):
+            now += every
+            backlog.published(0, now, age)
+        return backlog.take(now)
+
+    problems, values = come(40, 0.1, 0.1)
+    assert not problems and "max_age_needed_s" not in dict(values), "too few to tell"
+    problems, values = come(100, 0.1, 0.1)  # 0.2 s old when the next ones come
+    assert not problems and dict(values)["max_age_needed_s"] == "0.3"
+    come(1, 2.0, 0.1)
+    come(1, 9.0, 0.1)
+    assert come(20, 0.1, 0.1) == ([], [("track_age_ms", "100.0"), ("max_age_needed_s", "0.3")]), "a pause is not a slow detector"
+    problems, values = come(60, 0.3, 0.3)
+    assert problems == [(convert.DIAGNOSTIC_WARN, "tracks get 0.60 s old before the next ones come: max_age has to be 0.8 s")]
+    assert dict(values)["max_age_needed_s"] == "0.8"
+    problems, _ = come(301, 0.1, 0.1)
+    assert not problems, "fast again for 30 s"
+    backlog.max_age = 0.0
+    assert not come(100, 0.3, 0.6)[0], "nobody asked"
 
 
 def test_backlog_does_not_wait_forever_for_rejected_scans():

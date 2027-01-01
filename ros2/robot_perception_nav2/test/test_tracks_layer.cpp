@@ -12,6 +12,7 @@
 #include "pluginlib/class_loader.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "robot_perception_nav2/tracks_layer.hpp"
+#include "rcutils/logging.h"
 #include "tf2_ros/buffer.h"
 
 using robot_perception_nav2::TracksLayer;
@@ -95,6 +96,29 @@ protected:
 };
 
 constexpr int kLethal = nav2_costmap_2d::LETHAL_OBSTACLE;
+
+int too_short = 0;  // warnings that max_age is
+
+TEST_F(Costmap, SaysThatMaxAgeIsTooShortForASlowDetectorOnly)
+{
+  start({rclcpp::Parameter("tracks_layer.max_age", 0.3)});
+  const auto before = rcutils_logging_get_output_handler();
+  rcutils_logging_set_output_handler(
+    [](const rcutils_log_location_t *, int, const char *, rcutils_time_point_value_t, const char * format, va_list *) {
+      too_short += std::string(format).find("is too short") != std::string::npos;
+    });
+  for (int k = 0; k < 5; ++k) {
+    see(3.05, 5.05);  // new ones every 0.1 s
+  }
+  see(3.05, 5.05, 0.0, 5.0);  // nothing for 5 s, once
+  see(3.05, 5.05);
+  EXPECT_EQ(too_short, 0);
+  for (int k = 0; k < 5; ++k) {
+    see(3.05, 5.05, 0.0, 0.25);
+  }
+  EXPECT_EQ(too_short, 1);
+  rcutils_logging_set_output_handler(before);
+}
 
 TEST_F(Costmap, APersonIsLethalAndGoneWhereItWas)
 {
