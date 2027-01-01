@@ -35,20 +35,17 @@ exponential back-off (tracks start afresh; published ids stay unique).
 import json
 import math
 import os
-import signal
 import subprocess
 import tempfile
 import threading
 import time
 from collections import deque
 
-import rclpy
 from derived_object_msgs.msg import ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import TransformStamped
 from rclpy.clock import ClockType
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.subscription import Subscription
@@ -59,6 +56,7 @@ from vision_msgs.msg import Detection2DArray, Detection3DArray
 from visualization_msgs.msg import MarkerArray
 
 from robot_perception_ros import blind, camera, convert, detections, markers, tracks
+from robot_perception_ros.running import run
 from robot_perception_ros.templates import ArrayWriter
 
 
@@ -520,7 +518,12 @@ class TrackerNode(Node):
     def read_engine(self, engine):
         for line in engine.stdout:
             self.backlog.output(True, time.monotonic())
-            self.handle_output(line)
+            try:
+                self.handle_output(line)
+            except Exception:
+                # Told to end meanwhile, which is no error. Goes on reading, or the engine could not end.
+                if self.context.ok() and not self.shutting_down:
+                    raise
             self.backlog.output(False, time.monotonic())
         code = engine.wait()
         if self.shutting_down:
@@ -614,23 +617,7 @@ class TrackerNode(Node):
 
 
 def main():
-    rclpy.init()
-    node = TrackerNode()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    except Exception:
-        # Told to end at the wrong moment, which is no error.
-        if rclpy.ok():
-            raise
-    finally:
-        # On Ctrl-C both the terminal and `ros2 launch` send SIGINT; the second
-        # one must not interrupt the cleanup.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run(TrackerNode)
 
 
 if __name__ == "__main__":

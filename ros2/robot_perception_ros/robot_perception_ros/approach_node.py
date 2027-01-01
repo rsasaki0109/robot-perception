@@ -4,19 +4,17 @@ Takes `tracks` and TF. Publishes for every array of tracks `approach/warning` (B
 (who, in how many seconds, from where). A help to be noticed, not a safety function."""
 
 import math
-import signal
 
-import rclpy
 from derived_object_msgs.msg import ObjectWithCovarianceArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from robot_perception_ros.approach import Watch
+from robot_perception_ros.running import run
 
 
 class ApproachNode(Node):
@@ -103,22 +101,7 @@ class ApproachNode(Node):
 
 
 def main():
-    rclpy.init()
-    node = ApproachNode()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    except Exception:
-        # Told to end at the wrong moment, which is no error.
-        if rclpy.ok():
-            raise
-    finally:
-        # As in the tracker node: `ros2 launch` and the terminal both send SIGINT.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run(ApproachNode)
 
 
 if __name__ == "__main__":

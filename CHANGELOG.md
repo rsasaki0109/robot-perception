@@ -45,6 +45,7 @@ to trust them, and hands them to Nav2.
   Nor does a restart of the tracker node or its engine while a side is blind.
   Dirt on a part of the lens is reported after two minutes of driving.
 - ROS 2: the tracker measures how old the tracks get before the next ones come, and says in `/diagnostics` which `max_age` the Nav2 layer needs (`max_age_needed_s`). It warns when its new parameter `max_age` is too short, `check_camera` says what to set, and the Nav2 layer tells slow tracks from missing ones in its log.
+- ROS 2: a node that is told to end while it starts, or while it publishes, ends without an error in the log. Before, the tracker left one in 15 of 180 times with 100 people around.
 - ROS 2: with `stop_when_blind` the detector node checks images also while the network runs. With three cameras and a slow detector, the robot stands 0.3 to 1.2 s sooner (median) after a lens is covered, and on two
   cores or more it no longer stopped without a fault (18 runs for each of three setups).
 - ROS 2: with several cameras the detector node takes turns. Before, one camera could get far more looks than another, and with a slow detector and three cameras one of them waited up to 3 s. Three cameras, the detector, the tracker and Nav2 run on two cores.
