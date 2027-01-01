@@ -14,7 +14,6 @@ OK, UNSURE, CHECK = "OK", "UNSURE", "CHECK"
 NOTE = "NOTE"  # not known, and maybe never: does not count
 
 MIN_RATE = 3.0  # images per second; with 3.3 the positions stayed as good (docs/camera-only.md)
-MAX_AGE_S = 0.5  # the Nav2 layer stops the robot when the tracks are older
 MAX_AHEAD_S = 0.05
 MAX_SILENT_S = 2.0
 MIN_BOXES = 20
@@ -57,6 +56,7 @@ class Seen:
     tracking_frame: str = "odom"
     ground_z: float = 0.0
     rectified: bool = True
+    max_age: float = 0.5  # the Nav2 layer stops the robot when the tracks are older
     cameras: list = field(default_factory=list)
     boxes: list = field(default_factory=list)
     track_ages: list = field(default_factory=list)  # s, of each message with tracks
@@ -213,7 +213,7 @@ def of_boxes(seen, b):
     yield CHECK if rate < MIN_RATE else OK, b.topic, text
     age = median(b.ages)
     text = f"{1e3 * age:.0f} ms after the time stamp of their image"
-    if age > MAX_AGE_S:
+    if age > (seen.max_age or math.inf):
         yield CHECK, "delay of the boxes", text + (
             ": too old for Nav2. Does the camera stamp the images when it takes them, with the clock of this computer? Is the detector too slow?")
     elif age < -MAX_AHEAD_S:
@@ -268,8 +268,14 @@ def of_tracks(seen):
     if seen.track_ages:
         age = median(seen.track_ages)
         text = f"up to {seen.most_tracks} people at once, {1e3 * age:.0f} ms after the time stamp of the image"
-        if age > MAX_AGE_S:
-            yield CHECK, "tracks", text + ": the Nav2 layer takes them for lost beyond 500 ms"
+        # What the tracker said last: the first may still come from the start.
+        slow = next((values["max_age_needed_s"] for message, values in seen.diagnostics[-1:]
+                     if "max_age has to be" in message and "max_age_needed_s" in values), None)
+        if slow:
+            yield CHECK, "tracks", text + (f", but older until the next ones come: set max_age of the Nav2 layer, and of the tracker, to {slow} s, "
+                                           "or take a faster detector")
+        elif age > (seen.max_age or math.inf):
+            yield CHECK, "tracks", text + f": the Nav2 layer takes them for lost beyond {1e3 * seen.max_age:.0f} ms"
         elif not seen.most_tracks and any(b.boxes >= MIN_BOXES for b in seen.boxes):
             yield CHECK, "tracks", "nobody, though there are boxes: were they farther than 25 m away, or never seen twice?"
         else:
@@ -297,7 +303,7 @@ def of_tracks(seen):
         found = of_two(seen, "camera_time_offset", left, right)
         if found:
             yield CHECK if found[1] else OK, f"camera_time_offset {left} / {right}", found[0]
-    known = re.compile(r"camera_(height|pitch|yaw|time_offset|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|"
+    known = re.compile(r"camera_(height|pitch|yaw|time_offset|no_position)$|no tracking output yet$|high_latency$|no transform |tracks .* old when published$|tracks get .* max_age has to be .*$|"
                        r"(.*: )?(no camera_info$|no transform |no detections for )")
     for text, count in said.items():
         if count >= max(2, OFTEN * len(seen.diagnostics)) and not known.match(text) and not (

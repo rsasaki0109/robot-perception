@@ -5,6 +5,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/layered_costmap.hpp"
@@ -50,8 +51,34 @@ void TracksLayer::onInitialize()
   subscription_ = node->create_subscription<Tracks>(
     topic, rclcpp::QoS(2), [this](Tracks::ConstSharedPtr message) {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (tracks_) {
+        watch(*tracks_);
+      }
       tracks_ = message;
     }, options);
+}
+
+void TracksLayer::watch(const Tracks & last)
+{
+  const auto now = clock_->now();
+  const double age = (now - rclcpp::Time(last.header.stamp, clock_->get_clock_type())).seconds();
+  // After a longer time they did not come slowly but not at all.
+  if (age > max_age_ && age < 3.0) {
+    late_.emplace_back(now, age);
+  }
+  while (!late_.empty() && (now - late_.front().first).seconds() > 30.0) {
+    late_.pop_front();
+  }
+  if (late_.size() >= 3) {
+    double oldest = 0.0;
+    for (const auto & late : late_) {
+      oldest = std::max(oldest, late.second);
+    }
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 30000,
+      "%s: the tracks keep coming, but get up to %.2f s old before the next ones: max_age %.2f is too short for this detector or "
+      "computer, and the robot hesitates. The tracker says in /diagnostics what it has to be (max_age_needed_s)",
+      name_.c_str(), oldest, max_age_);
+  }
 }
 
 bool TracksLayer::circles(std::vector<Circle> & out)

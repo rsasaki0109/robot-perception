@@ -438,6 +438,7 @@ def main():
     focal = WIDTH / 2 / math.tan(math.radians(args.view / 2))
 
     import rclpy
+    from diagnostic_msgs.msg import DiagnosticArray
     from derived_object_msgs.msg import ObjectWithCovarianceArray
     from geometry_msgs.msg import PoseStamped, TransformStamped, Twist, TwistStamped
     from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
@@ -465,7 +466,7 @@ def main():
     noise = random.Random(args.seed + 1000)
     robot = {"x": 0.0, "y": 0.0, "a": 0.0, "v": 0.0, "w": 0.0, "commanded": 0.0}
     world = {"person": None, "closest": math.inf, "speed": 0.0, "tall": 1.7, "pitch": 0.0, "trace": [], "tracks": [],
-             "warned": None, "ahead": None, "covered": (math.inf, math.inf), "motion": [], "group": [], "crowd": [], "walk": None, "into": {}, "why": {}, "history": [], "seen": set(), "failed": [], "things": [], "thing": math.inf, "walls": (0.0, 0.0, 0.0)}
+             "warned": None, "ahead": None, "needed": [], "covered": (math.inf, math.inf), "motion": [], "group": [], "crowd": [], "walk": None, "into": {}, "why": {}, "history": [], "seen": set(), "failed": [], "things": [], "thing": math.inf, "walls": (0.0, 0.0, 0.0)}
     waiting = []  # (when to publish, camera, detections)
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
@@ -516,6 +517,15 @@ def main():
         times["tracks"].append(age(message.header.stamp))
 
     node.create_subscription(ObjectWithCovarianceArray, "tracks", on_tracks, 2)
+
+    def on_diagnostics(message):
+        for status in message.status:
+            if status.name.endswith(": tracking"):
+                needed = next((float(v.value) for v in status.values if v.key == "max_age_needed_s"), None)
+                if needed:
+                    world["needed"].append((round(time.monotonic(), 1), needed, "max_age has to be" in status.message))
+
+    node.create_subscription(DiagnosticArray, "/diagnostics", on_diagnostics, 10)
 
     def on_warning(message):
         if message.data and world["warned"] is None:
@@ -735,7 +745,7 @@ def main():
 
         try:
             start(sys.executable, "-m", "robot_perception_ros.tracker_node", "--ros-args",
-                  "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}",
+                  "-p", f"engine_executable:={args.engine}", "-p", f"mode:={'camera_only' if camera else 'lidar_only'}", "-p", f"max_age:={args.max_age}",
                   "-p", f"stop_when_blind:={str(args.stop_when_blind and not args.cloud).lower()}",
                   *(("-p", f"cameras:={json.dumps(names)}") if camera and names else ()))
             if args.cloud:
@@ -876,10 +886,11 @@ def main():
                     process.kill()
     if args.json:
         args.json.write_text(json.dumps({"sensor": args.sensor, "ros": distro, "seed": args.seed, "view": args.view,
-                                         "detector": args.detector, "times": times, "runs": runs}))
+                                         "detector": args.detector, "times": times, "needed": world["needed"], "runs": runs}))
     print(f"{args.sensor}{f' with {args.detector}' if args.detector else ''}, {distro}\n{summary(runs)}\n"
           "ms, median / 95 % / largest: "
-          f"boxes {spread(times['boxes'])} old and from each camera {spread(times['looks'])} apart, tracks {spread(times['tracks'])} old, commands {spread(times['commands'])} apart",
+          f"boxes {spread(times['boxes'])} old and from each camera {spread(times['looks'])} apart, tracks {spread(times['tracks'])} old, commands {spread(times['commands'])} apart\n"
+          f"max_age {args.max_age:g} s, the tracker says it has to be {world['needed'][-1][1] if world['needed'] else '-'} s",
           flush=True)
     os._exit(0)  # rclpy's threads do not matter any more
 

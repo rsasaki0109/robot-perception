@@ -360,6 +360,7 @@ In recordings of 40 more such approaches with the camera, one was missed and nin
 | `publish_tentative` | `false` | also publish unconfirmed tracks |
 | `tf_timeout` | `0.1` | seconds an array may wait for its transform, from when the node got to it; time when the node stood still does not count |
 | `stop_when_blind` | `false` | publish no tracks while a side of the LiDAR is covered where at least three people were, so that [the robot stops](../../docs/operations.md#stop-while-a-side-is-blind) with the Nav2 layer. In mode `camera_only` it is a parameter of the [detector](#a-camera-instead-of-a-lidar) |
+| `max_age` | `0.5` | what the Nav2 layer's [`max_age`](../robot_perception_nav2#with-a-slow-detector) is (s): `/diagnostics` warns when the tracks regularly get older before the next ones come, and says what it has to be (0: no warning). It changes nothing else |
 | `input_timeout` | `1.0` | seconds without detections before `/diagnostics` reports ERROR |
 | `max_backlog` | `2` | scans in the engine at once; while it is full, only the newest array waits and older ones are skipped, so that the tracks stay current (0: never skip, e.g. to replay a bag faster than real time; more than 50 arrays that arrive while the node is busy are still lost) |
 | `engine_timeout` | `5.0` | seconds without a reaction to a scan before the engine counts as hung and is restarted (0 disables) |

@@ -123,12 +123,23 @@ empty array of tracks is fine (also from a covered sensor, unless `stop_when_bli
 ### With a slow detector
 
 `max_age` has to be more than the age of the tracks when they arrive **plus** the time until the next ones. Otherwise the robot hesitates although
-nothing is broken: Nav2 waits for the costmap, "Control loop missed its desired rate" appears, and at worst it ends the action. With the
-[person detector](../robot_perception_ros#a-camera-instead-of-a-lidar), look at how long an image takes in its log and set
+nothing is broken: Nav2 waits for the costmap, "Control loop missed its desired rate" appears, and at worst it ends the action.
 
-`max_age` = 2 x (time per image) x (number of cameras) + 0.2 s, but at least 0.5 s,
+**The tracker measures what it has to be**, with any detector: `max_age_needed_s` in its `/diagnostics`, from the last 30 s, with a fifth and 0.05 s to spare. It varies by some tenths, so let the robot drive for a few minutes
+with everything running, and take the largest value, but at least 0.5 s. Put it into `max_age` of both costmaps and of the [tracker node](../robot_perception_ros#parameters), which warns when that is not enough. This layer warns, too: "the tracks keep coming, but get up to X s old ...".
 
-for example 0.8 for two cameras and 110 to 150 ms, or 0.9 for three and 110 ms. [Measured](../../docs/camera-only.md#driving-with-nav2). The price: when the tracks really stop, the robot stops
+Three cameras among 6 people (simulated, [the same as here](../../docs/camera-only.md#on-the-same-cores)), 12 runs for each row. First with 0.5 s, then with the middle value that the tracker had named:
+
+| detector, cores | named | Nav2 late, 0.5 s / as named | arrived, 0.5 s / as named |
+| --- | --- | --- | --- |
+| `yolox_tiny`, 1 | 1.1, 0.9 s | 135 / 3 | 12 / 12 |
+| `yolox_tiny`, 2 | 0.6, 0.6 s | 3 / 2 | 12 / 12 |
+| `yolox_s`, 2 | 1.2, 1.2 s | 608 / 5 | **7** / 12 |
+| `yolox_s`, 3 | 1.0, 0.9 s | 117 / 3 | 12 / 12 |
+
+When other programs took most of these cores for 60 s, the tracker warned after 2 s and until 28 s after they had ended.
+
+To guess it beforehand: 2 x (time per image, from the log of the [person detector](../robot_perception_ros#a-camera-instead-of-a-lidar)) x (number of cameras) + 0.2 s, for example 0.9 for three cameras and 110 ms. The price: when the tracks really stop, the robot stops
 that much later, at 0.8 m/s about 0.25 m for 0.3 s.
 
 ### When Nav2 recovers

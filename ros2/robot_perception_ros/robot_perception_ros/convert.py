@@ -381,9 +381,14 @@ class Backlog:
     # When the engine writes nothing for this long, it rejected the scans.
     NO_OUTPUT_S = 1.0
     LATE_S = 0.5
+    # How old the newest tracks get: judged over OVER_S, without the oldest 1 %, and from SURE of them on. Older than
+    # BROKEN_S, they did not come slowly but not at all.
+    OVER_S, SURE, BROKEN_S = 30.0, 50, 3.0
 
-    def __init__(self, limit):
+    def __init__(self, limit, max_age=LATE_S):
         self.limit = limit  # 0: never busy
+        self.max_age = max_age  # of who uses the tracks (s), 0: unknown
+        self.newest, self.oldest = None, deque()  # (time, age) of the last tracks; (time, age that the ones before had reached)
         self.lock = threading.Lock()
         self.scans = deque()
         self.progress = float("-inf")
@@ -425,6 +430,9 @@ class Backlog:
         are those of all scans before it, or they were rejected."""
         with self.lock:
             self.worst_age = age if self.worst_age is None else max(self.worst_age, age)
+            if self.newest is not None and (reached := self.newest[1] + now - self.newest[0]) < self.BROKEN_S:
+                self.oldest.append((now, reached))
+            self.newest = now, age
             if all(stamp != stamp_ns for stamp, _ in self.scans):
                 return
             while True:
@@ -449,9 +457,12 @@ class Backlog:
         with self.lock:
             self.skipped += count
 
-    def take(self):
+    def take(self, now):
         """(problems, values) for `diagnostic_status` since the last call."""
         with self.lock:
+            while self.oldest and now - self.oldest[0][0] > self.OVER_S:
+                self.oldest.popleft()
+            reached = sorted(reached for _, reached in self.oldest)
             skipped, delay, age = self.skipped, self.worst_delay, self.worst_age
             self.skipped, self.worst_delay, self.worst_age = 0, None, None
         problems, values = [], []
@@ -463,8 +474,17 @@ class Backlog:
                 problems.append((DIAGNOSTIC_WARN, f"tracks published {delay:.1f} s late"))
         if age is not None:
             values.append(("track_age_ms", f"{age * 1e3:.1f}"))
-            if age > self.LATE_S and (delay or 0.0) <= self.LATE_S:
-                problems.append((DIAGNOSTIC_WARN, f"tracks {age:.1f} s old when published"))
+        slow = False
+        if len(reached) >= self.SURE:
+            reached = reached[int(0.99 * (len(reached) - 1))]
+            # Somebody who uses them gets them a little later.
+            needed = math.ceil(10 * (1.2 * reached + 0.05)) / 10
+            values.append(("max_age_needed_s", f"{needed:.1f}"))
+            slow = 0 < self.max_age < reached
+            if slow:
+                problems.append((DIAGNOSTIC_WARN, f"tracks get {reached:.2f} s old before the next ones come: max_age has to be {needed:.1f} s"))
+        if not slow and age is not None and 0 < self.max_age < age and (delay or 0.0) <= self.LATE_S:
+            problems.append((DIAGNOSTIC_WARN, f"tracks {age:.1f} s old when published"))
         return problems, values
 
 
