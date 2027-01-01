@@ -150,7 +150,7 @@ A dead driver, detector or tracker stops the robot by itself, as there are no tr
 | | What to set | Stops when | Does not notice |
 | --- | --- | --- | --- |
 | **LiDAR: use this** | launch argument `stop_when_blind:=true`, with `points` | 40 degrees or more give hardly any points, or no cloud comes for 1 s. Nobody has to be there | dirt or a film that lets half of the points through, less than 40 degrees, a detector that finds nobody |
-| **Camera: use this** | launch argument `stop_when_blind:=true`, with your own detector also `image` | an image is dark, covered, blurred or always the same, or none comes for 1 s | a [spot on the lens](camera-only.md#a-spot-on-the-lens) (only a warning), a detector that finds nobody |
+| **Camera: use this** | launch argument `stop_when_blind:=true`, with your own detector also `image` | an image is dark, covered, blurred or always the same, or none comes for 1 s. Three cameras need [two cores or more](camera-only.md#stop-while-a-camera-cannot-see) | a [spot on the lens](camera-only.md#a-spot-on-the-lens) (only a warning), a detector that finds nobody |
 | LiDAR, in addition | `stop_when_blind: true` in `robot.yaml` | three or more people on one side are gone at the same time: also when the detector fails there | fewer than three people |
 
 The third one can wait for long: it ends only when somebody is seen on that side again. Use it where there are always people, and where somebody can help the robot.

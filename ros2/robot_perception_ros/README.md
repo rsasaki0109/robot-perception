@@ -83,7 +83,7 @@ ros2 launch robot_perception_ros camera.launch.py model:=$PWD/yolox_s.onnx \
 
 This starts two nodes: `detector_node` finds people in the images, on the CPU, and the tracker node places and follows them. It needs
 the same `camera_info` and TF as below. For raw images, which are not rectified, add `rectified:=false`; for `<image>/compressed`, `compressed:=true`.
-With `stop_when_blind:=true` [the robot stops](../../docs/camera-only.md#stop-while-a-camera-cannot-see) while the camera cannot see.
+With `stop_when_blind:=true` [the robot stops](../../docs/camera-only.md#stop-while-a-camera-cannot-see) while the camera cannot see. With three cameras, this needs [two cores or more](../../docs/camera-only.md#stop-while-a-camera-cannot-see).
 The detector says in its log how long an image takes. If they come faster, it takes the newest and leaves out the others. Several cameras take turns.
 [Which network?](../../docs/camera-only.md#which-detector)
 
