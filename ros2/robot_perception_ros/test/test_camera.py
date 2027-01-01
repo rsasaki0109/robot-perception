@@ -88,7 +88,7 @@ class Scene(Node):
         self.create_subscription(DiagnosticArray, "/diagnostics", self.diagnostics.append, 10)
         self.t0 = self.get_clock().now()
 
-    def step(self, calibrated=True, people=None, silent=()):
+    def step(self, calibrated=True, people=None, silent=(), change=None):
         now = self.get_clock().now()
         t = (now - self.t0).nanoseconds * 1e-9
         robot = TransformStamped()
@@ -122,6 +122,8 @@ class Scene(Node):
                 hypothesis.hypothesis.class_id, hypothesis.hypothesis.score = "person", 0.9
                 detection.results.append(hypothesis)
                 msg.detections.append(detection)
+            if change is not None:
+                change(msg)
             messages.append((name, msg))
         self.tf.sendTransform(transforms)
         for name, msg in messages:
@@ -166,6 +168,29 @@ def tracked(scene_cameras=None, **parameters):
         scene.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+@pytest.mark.parametrize("cameras", [[""], ["front", "back"]])
+def test_strange_boxes_cost_nothing_but_themselves(cameras):
+    def add(x, height):
+        def change(message):
+            box = Detection2D(results=[ObjectHypothesisWithPose()])
+            box.results[0].hypothesis.class_id, box.results[0].hypothesis.score = "person", 0.9
+            box.bbox.center.position.x, box.bbox.center.position.y = x, 200.0
+            box.bbox.size_x, box.bbox.size_y = 50.0, height
+            message.detections.append(box)
+        return change
+
+    changes = {10: add(1e308, 100.0), 13: add(1e12, 100.0), 16: add(300.0, 1e-320), 19: add(math.nan, 100.0),
+               22: lambda message: setattr(message.header.stamp, "sec", -5)}
+    with tracked({name: 180.0 * k for k, name in enumerate(cameras)}, cameras=cameras) as scene:
+        for k in range(30):
+            scene.step(change=changes.get(k))
+            time.sleep(0.1)
+    assert len(scene.tracks) >= 27 * len(cameras), len(scene.tracks)
+    messages = " ".join(s.message for a in scene.diagnostics for s in a.status)
+    assert "invalid detections left out" in messages and "could not be used" in messages, messages
+    assert "engine" not in messages
 
 
 def test_a_person_walks_from_one_camera_into_the_next():

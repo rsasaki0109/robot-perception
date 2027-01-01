@@ -30,5 +30,5 @@ def rgb_of_file(data):
 
     try:
         return np.asarray(Image.open(io.BytesIO(bytes(data))).convert("RGB"))
-    except OSError as error:
+    except Exception as error:  # Each format has its own errors for broken files, and there is one for huge images.
         raise ValueError(f"not a readable image: {error}") from None

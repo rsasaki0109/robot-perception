@@ -97,7 +97,7 @@ Each `lidar_frame` record has a `health` object:
 | `camera_time_offset` | degraded | `camera_only`: from at least 8 people whom two cameras see while the robot turns, their time stamps are more than 30 ms apart for the same moment, beyond twice the uncertainty; `camera_time_offset` names the other camera and tells how much. `heading_error` and `position_std_too_small` may follow from it. See [camera-only.md](camera-only.md#time-stamps-of-two-cameras) | A driver that stamps images when they arrive instead of when they are taken, clocks that are not synchronised |
 | `camera_no_position` | degraded | `camera_only`: for 2 s, more than half of the people within 15 m, judged by the height of their boxes, got no position; `unplaced_people` has the counts and the height of the camera in the setup. See [camera-only.md](camera-only.md#is-the-camera-where-you-think) | A wrong camera height or `ground_z`, a camera frame that is not the optical one |
 | `filter_inconsistent` | degraded | The moving average of the scans' mean NIS exceeds 12 | Motion or detection noise is larger than configured, so the covariance is too small |
-| `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite values, a covariance that is not positive definite |
+| `detections_rejected` | degraded | Single detections were invalid and left out; the rest of the scan was used | Non-finite or impossibly large values, a covariance that is not positive definite |
 | `batch_rejected` | degraded | A batch was invalid and skipped | A wrong frame, or every detection invalid |
 | `batches_dropped` | degraded | Batches were late, duplicated, or overflowed the reorder buffer | Network jitter, or a reorder window that is too small |
 | `time_outlier` | degraded | A scan was dropped because its time stamp jumped and the next one's did not | One wrong time stamp |
@@ -472,7 +472,8 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
   to the detections and only while it runs: after a pause (a busy computer) the transforms
   are there but not read yet. It used to run from their time stamp, and each of 6 pauses
   of 0.2 or 0.4 s cost a scan that could be used.
-- "N invalid detections left out" → WARN: they had a NaN or an infinity.
+- "N invalid detections left out" → WARN: they had a NaN or an infinity, or a box in the image without a width or height.
+- "N arrays of detections could not be used, see the log" → ERROR: the message itself is broken, or its time stamp is negative.
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value
   `processing_delay_ms` is the longest delay since the last message.
@@ -910,8 +911,8 @@ deviation of 0.036 m for an actual error of 0.037 m per axis.
 
 ### Invalid input
 
-A detection with non-finite values or a covariance that is not positive
-definite is left out, and the rest of its scan is used (`detections_rejected`);
+A detection with non-finite values, a covariance that is not positive
+definite, or a position of more than 1e8 m or a velocity of more than 1e8 m/s is left out, and the rest of its scan is used (`detections_rejected`);
 the `observation_index` in the output then counts the detections that were
 used. A batch that cannot be processed (a wrong frame, only invalid detections,
 a numerical failure) is skipped. The

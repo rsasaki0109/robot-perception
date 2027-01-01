@@ -112,7 +112,7 @@ def box_shape(size, rotation):
     """Engine shape of a box: `size` (length, width, height) along its own axes
     and `rotation` (3x3) of the box in the tracking frame. None without a
     usable size (detectors that report positions only)."""
-    if not all(math.isfinite(v) and v > 0.0 for v in size):
+    if not all(0.0 < v < 1e6 for v in size):
         return None
     length, width, height = size
     (a, b, c), (d, e, f), (g, h, i) = rotation

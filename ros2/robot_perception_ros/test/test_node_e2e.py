@@ -406,6 +406,28 @@ def test_a_nan_costs_only_its_detection():
     assert any("invalid detections left out" in m for m in warnings), scene.messages()
 
 
+def test_strange_detections_cost_nothing_but_themselves():
+    def add(change):
+        def broken(message):
+            detection = copy.deepcopy(message.detections[0])
+            change(detection.bbox.center)
+            message.detections.append(detection)
+        return broken
+
+    changes = {
+        10: add(lambda center: setattr(center.position, "x", 1e308)),
+        15: add(lambda center: setattr(center.orientation, "w", 1e-200)),
+        20: add(lambda center: setattr(center.orientation, "w", math.nan)),
+        25: lambda message: setattr(message.header.stamp, "sec", -5),
+        30: lambda message: [setattr(d.results[0].pose, "covariance", [1e308] * 36) for d in message.detections[:1]],
+    }
+    scene = run_scene(scans=40, changes=changes)
+    assert len(scene.tracks) >= 37, len(scene.tracks)
+    assert ids(scene.tracks[8]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    messages = " ".join(m for _, m in scene.messages())
+    assert "detections_rejected" in messages and "could not be used" in messages, scene.messages()
+
+
 def test_late_poses_are_corrected_and_the_correction_is_published():
     # The robot stands and turns left and right; TF is 0.15 s late. Stamps run
     # four times as fast as the clock, as the delay takes 20 s to find.

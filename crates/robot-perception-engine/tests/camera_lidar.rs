@@ -1320,7 +1320,10 @@ mod operations {
         let mut bad = lidar_detection(Vector3::new(20.0, 0.0, 0.0), Some(1));
         bad.covariance = Matrix3::zeros();
         let good = |x: f64| lidar_detection(Vector3::new(x, 0.0, 0.0), Some(1));
-        engine.ingest(lidar_batch(1, 5, t, vec![bad, good(5.01), good(10.01)]), t);
+        // Finite, but the squares of it are not.
+        let far = good(1e300);
+        let detections = vec![bad, good(5.01), far, good(10.01)];
+        engine.ingest(lidar_batch(1, 5, t, detections), t);
         engine.poll(t).unwrap();
         let frames = engine.take_lidar_frames();
         assert_eq!(frames.len(), 6);
@@ -1329,7 +1332,7 @@ mod operations {
         assert!(last.tracks.iter().all(|t| !t.prediction_only));
         let health = last.health.as_ref().unwrap();
         assert_eq!(health.faults, vec!["detections_rejected".to_string()]);
-        assert_eq!(health.events.rejected_detections, 1);
+        assert_eq!(health.events.rejected_detections, 2);
         assert_eq!(health.events.rejected_batches, 0);
     }
 

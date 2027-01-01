@@ -216,6 +216,7 @@ class TrackerNode(Node):
         # with a NaN or infinity.
         self.untransformed = 0
         self.invalid = 0
+        self.unusable = 0
         self.ignored_classes = convert.IgnoredClasses()
         self.max_backlog = p("max_backlog", 2).value
         self.backlog = convert.Backlog(self.max_backlog * len(self.sources), p("max_age", 0.5).value)
@@ -335,10 +336,26 @@ class TrackerNode(Node):
         if self.queue and self.queue_timer.is_canceled():
             self.queue_timer.reset()
 
+    def read_usable(self, data):
+        """The `Detections` of a serialized array, or None if it cannot be used at all."""
+        try:
+            array = self.read_array(data)
+        except Exception as error:  # other languages can send texts that are not UTF-8, for example
+            problem = f"{type(error).__name__}: {error}"
+        else:
+            if array.stamp_ns >= 0:
+                return array
+            problem = "its time stamp is negative"  # ROS has no such times
+        self.unusable += 1
+        self.get_logger().error(f"detections not used: {problem}", throttle_duration_sec=5.0)
+        return None
+
     def sort_in(self, entry):
         """Several cameras: the queue is in the order of the stamps."""
         msg, received, since, source = entry
-        msg = self.read_array(msg)
+        msg = self.read_usable(msg)
+        if msg is None:
+            return
         source.arrive(msg.stamp_ns, received, [s for s in self.sources if s is not source], self.camera_wait)
         at = len(self.queue)
         while at > 0 and self.queue[at - 1][0].stamp_ns > msg.stamp_ns:
@@ -381,7 +398,10 @@ class TrackerNode(Node):
                 return
             msg, received, since, source = self.queue[0]
             if isinstance(msg, bytes):
-                msg = self.read_array(msg)
+                msg = self.read_usable(msg)
+                if msg is None:
+                    self.queue.popleft()
+                    continue
                 self.queue[0] = (msg, received, since, source)
             waited = self.waiting.read(time.monotonic()) - since
             if any(waited < other.worth_waiting(msg.stamp_ns, time.monotonic(), self.camera_wait)
@@ -438,8 +458,10 @@ class TrackerNode(Node):
             if score < self.min_score:
                 continue
             if self.camera_only:
-                if convert.is_finite((*position, *size), (), score) and min(size) > 0.0:
-                    accepted.append((source.camera.box(position, size), label, score, color))
+                box = source.camera.box(position, size) if convert.is_finite((*position, *size), (), score) and min(size) > 0.0 else None
+                # Not all numbers are left apart by the lens, or if they are large.
+                if box is not None and convert.is_finite(box) and box[0] < box[2] and box[1] < box[3]:
+                    accepted.append((box, label, score, color))
                 else:
                     self.invalid += 1
                 continue
@@ -447,9 +469,13 @@ class TrackerNode(Node):
             if not convert.is_finite(position, covariance, score):
                 self.invalid += 1
                 continue
+            position, covariance = convert.transform_point(rotation, translation, position), convert.rotate_covariance(rotation, covariance)
+            if not convert.is_finite(position, covariance):  # too large
+                self.invalid += 1
+                continue
             accepted.append({
-                "position": convert.transform_point(rotation, translation, position),
-                "covariance": convert.rotate_covariance(rotation, covariance),
+                "position": position,
+                "covariance": covariance,
                 "class_label": label,
                 "score": score,
                 "shape": self.box_shape(orientation, size, rotation),
@@ -476,8 +502,8 @@ class TrackerNode(Node):
 
     @staticmethod
     def box_shape(orientation, size, rotation):
-        if not any(orientation):
-            return None  # never set
+        if not 1e-6 < sum(v * v for v in orientation) < 1e6:
+            return None  # never set, or not a number
         return convert.box_shape(size, convert.matmul(rotation, convert.quaternion_to_matrix(*orientation)))
 
     def handle_output(self, line):
@@ -570,7 +596,9 @@ class TrackerNode(Node):
                              f"{self.untransformed} scans dropped"))
         if self.invalid:
             problems.append((convert.DIAGNOSTIC_WARN, f"{self.invalid} invalid detections left out"))
-        self.untransformed = self.invalid = 0
+        if self.unusable:
+            problems.append((convert.DIAGNOSTIC_ERROR, f"{self.unusable} arrays of detections could not be used, see the log"))
+        self.untransformed = self.invalid = self.unusable = 0
         if self.camera_only:
             problems.extend((convert.DIAGNOSTIC_ERROR, s.label(s.problem)) for s in self.sources if s.camera is None)
         if not self.engine_running():

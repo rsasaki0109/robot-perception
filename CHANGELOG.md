@@ -45,6 +45,8 @@ to trust them, and hands them to Nav2.
   Nor does a restart of the tracker node or its engine while a side is blind.
   Dirt on a part of the lens is reported after two minutes of driving.
 - ROS 2: the tracker measures how old the tracks get before the next ones come, and says in `/diagnostics` which `max_age` the Nav2 layer needs (`max_age_needed_s`). It warns when its new parameter `max_age` is too short, `check_camera` says what to set, and the Nav2 layer tells slow tracks from missing ones in its log.
+- One strange detection no longer costs more than itself. Before, a finite but impossibly large position (1e308) made the engine drop every track, and a direction of NaN, or a box without extent, the whole scan and
+  those of the next second. A negative time stamp, a quaternion of almost 0 or a huge compressed image no longer ends a ROS 2 node.
 - ROS 2: an unexpected error while the tracker node publishes a frame costs only that frame. Before, the first one ended the tracks for good while the node went on. If nothing can be published for more than
   3 s, the node ends, and the launch file starts it again.
 - ROS 2: a node that is told to end while it starts, or while it publishes, ends without an error in the log. Before, the tracker left one in 15 of 180 times with 100 people around.
