@@ -91,16 +91,17 @@ class DetectorNode(ImageNode):
             self.watch(name, publisher.topic_name, self.keep, publisher, colors_publisher)
         self.waiting, self.turns = {}, {}  # name of the camera -> its newest image; number of its last turn
         self.checked = {}  # name of the camera -> when
-        # Only the network runs in the other thread. Meanwhile this one goes on taking and checking images: those that
-        # come while nobody takes them get lost, and a camera would seem to be silent.
-        self.worker, self.busy = ThreadPoolExecutor(1, initializer=step_back), None  # busy: (result to come, its publishers)
+        # Only the network runs in the other thread. With `stop_when_blind` this one goes on taking and checking images
+        # meanwhile: those that come while nobody takes them get lost, and a camera would seem to be silent. That slows the
+        # network down, so without it this one waits.
+        self.worker, self.busy = ThreadPoolExecutor(1, initializer=step_back if self.stop_when_blind else None), None  # busy: (result to come, its publishers)
         # The executor calls it after the subscriptions: then the newest image of every camera is here.
         self.next = self.create_guard_condition(self.go_on)
         self.start(self.check_images)
 
     def keep(self, message, view, *more):
-        """Checks images also while the network is busy: with three cameras and a slow network, one camera may have to
-        wait for its turn for more than a second."""
+        """Checks images before the network has time for them: with three cameras and a slow network, one camera may
+        have to wait for its turn for more than a second."""
         now = time.monotonic()
         view.touch(now)
         pixels = None
@@ -141,6 +142,8 @@ class DetectorNode(ImageNode):
         result = self.worker.submit(self.look, header, pixels, with_colors)
         self.busy = result, publisher, colors_publisher
         result.add_done_callback(lambda _: self.next.trigger())
+        if not self.stop_when_blind:
+            self.publish_found()
 
     def look(self, header, pixels, with_colors):
         """In the other thread: (detections, colors or None)."""

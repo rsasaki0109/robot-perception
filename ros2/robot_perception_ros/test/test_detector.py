@@ -380,7 +380,8 @@ def test_images_are_taken_while_the_network_runs(ros):
         nice.append(os.getpriority(os.PRIO_PROCESS, threading.get_native_id()))
         return [] if go_on.wait(20) else None
 
-    node = DetectorNode(network, parameter_overrides=[Parameter("cameras", value=["a", "b", "c"])])
+    node = DetectorNode(network, parameter_overrides=[
+        Parameter("cameras", value=["a", "b", "c"]), Parameter("stop_when_blind", value=True)])
     other = rclpy.create_node("camera_driver")
     publishers = [other.create_publisher(Image, name + "/image", 10) for name in "abc"]
     executor = SingleThreadedExecutor()
