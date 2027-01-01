@@ -146,6 +146,16 @@ class SimulationTest(unittest.TestCase):
         self.assertGreater(sum((a > 0) != (b > 0) for a, b in zip(ways, ways[1:])), 8)
         self.assertLess(max(map(abs, ways)), 1.7)
 
+    def test_people_at_the_edge_of_a_wide_image(self):
+        share = {}
+        for degrees in (0, 45, -58, 58, 60):
+            misses, noise = Misses(), random.Random(1)
+            share[degrees] = sum(misses.found(100, noise, degrees) for _ in range(20000)) / 20000
+        self.assertEqual(share[0], share[45])
+        self.assertAlmostEqual(share[58] / share[0], 0.8, delta=0.03)
+        self.assertEqual(share[-58], share[58])
+        self.assertLess(share[60], share[58])
+
     def test_what_the_robot_knew(self):
         history = [[(False, 0.1, True, False), (k >= 15, 3.0 if k < 20 else 0.2, False, k < 10)] for k in range(25)]
         self.assertEqual(why(history, 1), {"detected": 0.5, "outside": 0.0, "hidden": 0.25, "tracked": 0.25, "off_m": 3.0})

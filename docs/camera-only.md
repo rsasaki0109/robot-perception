@@ -87,6 +87,28 @@ The time is per image with 2 and with 4 threads of a 2.1 GHz Xeon, without a GPU
 - **Few images are enough.** With every third image only, 3.3 a second, the errors up to 15 m stayed the same and 0 to 3 % fewer labels were found.
 - Within 5 m there are only a few dozen labels in these recordings: too few to compare the networks.
 
+### At the edge of a wide image
+
+A rectified image stretches people the more sideways the farther they are from its middle: at 55 degrees they are 1.7 times as wide for their height. Does the detector still find them?
+400 people who stand free in 324 CODa images, put by calculation at that angle of an image with a view of 120 degrees, which ends at 60. Found by `yolox_tiny`, by their height in the network's input:
+
+| Height | 0 degrees | 30 | 45 | 50 | 55 | 58 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 28 px | 56 % | 72 % | 70 % | 70 % | 59 % | 48 % |
+| 40 px | 88 % | 90 % | 89 % | 89 % | 80 % | 72 % |
+| 56 px | 95 % | 97 % | 95 % | 93 % | 90 % | 80 % |
+| 90 px | 99 % | 99 % | 98 % | 96 % | 92 % | 80 % |
+| 150 px | 100 % | 100 % | 99 % | 98 % | 90 % | 75 % |
+
+- **Up to 50 degrees hardly anything is lost, at 55 a little, at 58 about a fifth.** So do not count on the outermost 5 degrees of such an image, and let images overlap a little if you can. Views up to 90 degrees are not affected.
+- It is the stretching: at the same place but not stretched, 98 to 99 % of those with 90 px or more were found at 58 degrees.
+- **`yolox_s` loses less:** at 55 degrees at most 5 % of those with 40 px or more, at 58 degrees 4 to 16 % (200 people).
+- The boxes stay good: for people of 40 px or more, feet and height were off by at most 3 % of the height.
+- These are computed images, not those of a real wide lens, which is also blurred and dark at the edge. An image that is not rectified stretches people less; that was not measured.
+- Compare the columns, not the numbers with the table above: here only people count whom `yolox_l` found and nothing hides.
+
+[`scripts/camera/wide_lens.py`](../scripts/camera/wide_lens.py) repeats this with your images, and `scripts/nav2/drive.py` misses that many people at the edge.
+
 ### Tracks where nobody is
 
 In the same 451 images, with the labels of all people, also those who sit or ride, `min_score` of the ROS 2 node from 0.3 to 0.6. People and tracks are summed over the images; a track counts as
@@ -431,9 +453,11 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
 | --- | --- | --- |
 | one camera, 90 degrees | 1 / 1 / 7 | 20 / 20 / 16 |
 | two, 90 degrees, 40 degrees to the left and right | 0 / 1 / 2 | 20 / 20 / 15 |
-| two, 120 degrees, 60 degrees to the left and right | 0 / 1 / 3 | 20 / 20 / 16 |
+| two, 120 degrees, 60 degrees to the left and right (*) | 0 / 1 / 3 | 20 / 20 / 16 |
 | three, 90 degrees, ahead and 80 degrees to each side | 0 / 2 / 2 | 20 / 20 / 17 |
 | LiDAR | **0 / 0 / 0** | 20 / 19 / 18 |
+
+(*) Without the people whom the detector misses [at the edge of a wide image](#at-the-edge-of-a-wide-image). So is the view of 120 degrees with one camera below.
 
 - **The reason is what no camera looks at.** All 9 people of the first row were outside the image for at least 1.8 of the 2 s before, and 10 of 12 in 40 more runs. None of the 20 in the table was hidden behind somebody else.
 - **They come to the robot from the side and from behind, while it drives on.** In 100 runs with one camera somebody got within 0.75 m of the driving robot 29 times. 2 s before, they were behind the robot in 17, beside the image in 10 and in it in 2.
@@ -450,19 +474,20 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
   | two cameras, 90 degrees each | 10 | 66 |
 
   The same setup gave 8 and 12 in two sets of 40 runs, so the first four rows do not differ clearly. Slower does not mean safer here: the robot is among the people for longer.
-- **Where to point the cameras: three with a view of 120 degrees, all around, were best.** Half of the runs with 6 people and half with 10. The best looking ones and those they compete with were run again with other movements:
+- **Where to point the cameras: three with a view of 120 degrees, all around, were best.** Half of the runs with 6 people and half with 10. The best looking ones and those they compete with were run again with other movements. More people are missed [at the edge of the images with 120 degrees](#at-the-edge-of-a-wide-image):
 
   | | people it drove towards, closer than 0.5 m, in 80 runs | in 80 new runs | arrived within 40 s, all runs |
   | --- | --- | --- | --- |
   | two, 90 degrees, 40 degrees to the left and right | 10 | 12 | 136 of 160 |
   | two, 90 degrees, ahead and back | 12 | | 69 of 80 |
-  | two, 120 degrees, 60 degrees to the left and right | 9 | 11 | 143 of 160 |
-  | two, 120 degrees, ahead and back | 4 | 7 | 140 of 160 |
+  | two, 120 degrees, 60 degrees to the left and right | 8 | 7 | 143 of 160 |
+  | two, 120 degrees, ahead and back | 3 | 7 | 142 of 160 |
   | three, 90 degrees, ahead and 80 degrees to each side | 8 | 5 | 148 of 160 |
   | three, 90 degrees, ahead and 120 degrees to each side | 14 | | 69 of 80 |
-  | three, 120 degrees, ahead and 120 degrees to each side | **3** | **3** | 150 of 160 |
+  | three, 120 degrees, ahead and 120 degrees to each side | **1** | **3** | 151 of 160 |
 
-  - With cameras all around, the people it still drove towards had all been in the image, and in 5 of the 6 cases it was at 0.3 m/s or less. Of the 11 with two cameras ahead and back, 10 came from outside the images, and the robot was faster in 7.
+  - With cameras all around, the people it still drove towards had all been in the image, and in 3 of the 4 cases it was at 0.3 m/s or less. Of the 10 with two cameras ahead and back, 8 came from outside the images, and the robot was faster in 7.
+  - The misses at the edge made no difference that can be seen. Without them the three rows with 120 degrees had 20, 11 and 6 people in all 160 runs instead of 15, 10 and 4: that is chance, not a gain.
   - With two cameras, ahead and back may be better than left and right if they see 120 degrees; the new runs do not show it clearly. **With 90 degrees do not do it:** it was no better, and in 1 of 40 runs with one person who crosses (`--kinds crosses`) the robot drove to within 0.22 m.
     With the other places no robot drove closer than 0.5 m to somebody who crosses, in 40 runs each.
   - Cameras whose images do not overlap [cannot be compared with each other](../ros2/robot_perception_ros#check-a-camera-after-mounting-it). Check the direction and the time stamps of each one yourself.

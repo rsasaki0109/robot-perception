@@ -45,6 +45,7 @@ to trust them, and hands them to Nav2.
   Nor does a restart of the tracker node or its engine while a side is blind.
   Dirt on a part of the lens is reported after two minutes of driving.
 - Measured how a robot with one to three cameras drives among several people. With one it should not: it drives on when somebody outside the image comes close. A wider view, half the speed or not driving backwards did not change that; a second camera halved it. Of the places for two or three cameras, three with 120 degrees each, all around, were best.
+- `scripts/camera/wide_lens.py` measures how well YOLOX finds people at the edge of a wide image: up to 50 degrees from the middle as well as in it, at 58 degrees about a fifth fewer. `scripts/nav2/drive.py` takes that into account; the best place for the cameras stays the same.
 - `scripts/nav2/drive.py --people N` drives through several people at once. With `--yield` a part of them makes way for the robot. The README of the Nav2 layer says how well that goes.
 - `scripts/nav2/drive.py` also drives with Nav2's obstacle layer. In open places it needs points on the ground to clear people who walked by; the docs say how.
 - Nav2 layer: without recent tracks the robot's own place is an obstacle (`block_behaviors`), so that Nav2's recovery does not turn or back up while a sensor is covered.
