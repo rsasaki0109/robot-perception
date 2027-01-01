@@ -225,8 +225,8 @@ robot-perception/
   lifting).
 - Box size clamping after prediction is a documented modeling choice; the
   covariance does not model the clamp.
-- The linear assignment and Kalman filter are `O(n^3)` in the number of tracks
-  / state dimension per update; no gating tree or track management optimization
+- The linear assignment is `O(n^3)` in the number of tracks at worst (all within
+  one gate); no gating tree or track management optimization
   is implemented.
 - `cargo bench` measures only the tracking core, not detection or video I/O, so
   its numbers are **not** an end-to-end FPS figure.

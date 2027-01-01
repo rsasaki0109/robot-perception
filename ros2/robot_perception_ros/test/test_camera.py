@@ -70,6 +70,14 @@ def test_unusable_cameras_are_refused():
         Camera(CameraInfo(width=640, height=480), rectified=True)
     with pytest.raises(ValueError, match="unknown distortion"):
         Camera(camera_info("something", (0.1,)), rectified=False)
+    for field, index, value, problem in (("p", 2, math.nan, "not numbers"), ("r", 4, math.inf, "not numbers"),
+                                         ("r", 0, 3.0, "not a rotation"), ("p", 0, 1e308, "impossible"), ("p", 6, 1e9, "impossible")):
+        info = camera_info()
+        if field == "r":
+            info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        getattr(info, field)[index] = value
+        with pytest.raises(ValueError, match=problem):
+            Camera(info, rectified=True)
 
 
 class Scene(Node):

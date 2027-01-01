@@ -473,6 +473,7 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
   are there but not read yet. It used to run from their time stamp, and each of 6 pauses
   of 0.2 or 0.4 s cost a scan that could be used.
 - "N invalid detections left out" → WARN: they had a NaN or an infinity, or a box in the image without a width or height.
+- "N detections left out: more than 500 at once (max_detections)" → WARN: a detector reports far too much; the ones with the highest score were used.
 - "N arrays of detections could not be used, see the log" → ERROR: the message itself is broken, or its time stamp is negative.
 - "overloaded: N scans skipped" and "tracks published X s late" (more than
   0.5 s after the detections reached the node) → WARN. The value

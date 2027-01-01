@@ -1,15 +1,16 @@
 //! Minimum-cost linear assignment.
 //!
-//! This is a real combinatorial solver (a shortest-augmenting-path
-//! implementation of the Hungarian / Kuhn–Munkres algorithm, `O(n^3)`), not a
-//! greedy nearest-neighbour pass.
+//! This is a real combinatorial solver (shortest augmenting paths with dual
+//! prices, as in the Hungarian / Jonker–Volgenant algorithms), not a greedy
+//! nearest-neighbour pass.
 //!
-//! "Unmatched" is represented *inside* the problem: the cost matrix is padded
-//! with one dummy column per row and one dummy row per column, weighted by
-//! explicit unmatched costs. Forbidden pairs are encoded as non-finite costs
-//! and are replaced internally by a large finite sentinel that is guaranteed
-//! to be worse than every feasible alternative, so a forbidden pair can never
-//! be selected and can never block a valid one.
+//! "Unmatched" is part of the problem: every row may also take a place of its
+//! own at the unmatched cost. Forbidden pairs are encoded as non-finite costs
+//! and are never looked at, so only pairs that can be matched cost time: a
+//! search ends near the row it started from, however many others there are.
+
+use core::cmp::Ordering;
+use std::collections::BinaryHeap;
 
 use crate::error::NumericError;
 
@@ -40,11 +41,6 @@ pub struct Assignment {
 ///
 /// Returns [`NumericError`] only for non-finite unmatched costs or inconsistent
 /// dimensions.
-/// The assignment decomposes exactly over the connected components of the
-/// "allowed pair" bipartite graph: a pair is allowed when its cost is finite.
-/// There are no edges between components, so the globally optimal assignment is
-/// the union of the per-component optima. This makes the common case of many
-/// well-separated objects near-linear instead of cubic.
 pub fn linear_assignment(
     costs: &[Vec<f64>],
     num_columns: usize,
@@ -70,256 +66,269 @@ pub fn linear_assignment(
         });
     }
 
-    // Largest finite cost (including unmatched costs) determines the sentinel.
-    let mut max_finite = unmatched_row_cost.max(unmatched_column_cost);
-    for row in costs {
-        for &c in row {
-            if c.is_finite() {
-                max_finite = max_finite.max(c);
+    // Every column left over costs the same, so a pair only has to beat that.
+    // A pair that costs more than leaving both unmatched is never used.
+    let edges: Vec<Vec<(usize, f64)>> = costs
+        .iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .filter(|(_, c)| c.is_finite())
+                .map(|(j, &c)| (j, c - unmatched_column_cost))
+                .filter(|&(_, c)| c < unmatched_row_cost)
+                .collect()
+        })
+        .collect();
+
+    // Prices of rows and columns: `cost - row_price - column_price` is never
+    // negative, and zero for matched pairs. Free columns have price zero.
+    let mut row_price = vec![0.0; n_rows];
+    let mut column_price = vec![0.0; n_cols];
+    let mut column_of: Vec<Option<usize>> = vec![None; n_rows];
+    let mut row_of: Vec<Option<usize>> = vec![None; n_cols];
+    // Of the search of one row.
+    let mut distance = vec![f64::INFINITY; n_cols];
+    let mut reached_from = vec![0_usize; n_cols];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut settled: Vec<(usize, usize, f64)> = Vec::new();
+    let mut heap: BinaryHeap<Candidate> = BinaryHeap::new();
+
+    // If it costs the same, what the rows before have stays theirs; without
+    // a margin the rounding would decide.
+    let margin = 1e-9 * (unmatched_row_cost.abs() + unmatched_column_cost.abs() + 1.0);
+
+    for start in 0..n_rows {
+        // The cheapest way so far to end with a row left unmatched.
+        let mut unmatched = (f64::INFINITY, start); // (distance, its row)
+        let (mut row, mut base) = (start, 0.0);
+        let (total, free_column) = loop {
+            let offset = base - row_price[row];
+            if offset + unmatched_row_cost < unmatched.0 - margin {
+                unmatched = (offset + unmatched_row_cost, row);
             }
-        }
-    }
-    let sentinel = max_finite + max_finite.abs().max(1.0) * 1.0e6 + 1.0e9;
-
-    // Union rows and columns that share at least one allowed pair.
-    let total = n_rows + n_cols;
-    let mut union_find = UnionFind::new(total);
-    for (i, row) in costs.iter().enumerate() {
-        for (j, &cost) in row.iter().enumerate() {
-            if cost.is_finite() {
-                union_find.union(i, n_rows + j);
+            for &(j, cost) in &edges[row] {
+                let through = offset + cost - column_price[j];
+                if through < distance[j] && through < unmatched.0 - margin {
+                    if distance[j] == f64::INFINITY {
+                        touched.push(j);
+                    }
+                    distance[j] = through;
+                    reached_from[j] = row;
+                    heap.push(Candidate {
+                        distance: through,
+                        column: j,
+                    });
+                }
             }
+            // Outdated entries: the column was reached on a shorter way since.
+            let next = loop {
+                match heap.pop() {
+                    Some(c) if c.distance > distance[c.column] => {}
+                    other => break other,
+                }
+            };
+            match next {
+                Some(c) if c.distance < unmatched.0 - margin => match row_of[c.column] {
+                    None => break (c.distance, Some(c.column)),
+                    Some(owner) => {
+                        settled.push((c.column, owner, c.distance));
+                        // Not to be reached again, also not by rounding.
+                        distance[c.column] = f64::NEG_INFINITY;
+                        (row, base) = (owner, c.distance);
+                    }
+                },
+                _ => break (unmatched.0, None),
+            }
+        };
+        row_price[start] += total;
+        for (column, owner, at) in settled.drain(..) {
+            column_price[column] -= total - at;
+            row_price[owner] += total - at;
         }
-    }
-
-    let mut component_rows: Vec<Vec<usize>> = vec![Vec::new(); total];
-    let mut component_cols: Vec<Vec<usize>> = vec![Vec::new(); total];
-    for i in 0..n_rows {
-        let root = union_find.find(i);
-        component_rows[root].push(i);
-    }
-    for j in 0..n_cols {
-        let root = union_find.find(n_rows + j);
-        component_cols[root].push(j);
-    }
-
-    let mut pairs = Vec::new();
-    let mut unmatched_rows = Vec::new();
-    let mut unmatched_columns = Vec::new();
-
-    for root in 0..total {
-        let rows = &component_rows[root];
-        let cols = &component_cols[root];
-        if rows.is_empty() && cols.is_empty() {
-            continue;
+        // Hand the columns on, back to the row it started from.
+        let mut free = match free_column {
+            Some(column) => Some((column, reached_from[column])),
+            None => column_of[unmatched.1].take().map(|column| {
+                row_of[column] = None;
+                (column, reached_from[column])
+            }),
+        };
+        while let Some((column, row)) = free {
+            let given_up = column_of[row].replace(column);
+            row_of[column] = Some(row);
+            free = given_up.map(|column| (column, reached_from[column]));
         }
-        if rows.is_empty() {
-            unmatched_columns.extend_from_slice(cols);
-            continue;
+        for j in touched.drain(..) {
+            distance[j] = f64::INFINITY;
         }
-        if cols.is_empty() {
-            unmatched_rows.extend_from_slice(rows);
-            continue;
-        }
-
-        let sub_costs: Vec<Vec<f64>> = rows
-            .iter()
-            .map(|&i| cols.iter().map(|&j| costs[i][j]).collect())
-            .collect();
-        let local = solve_dense(
-            &sub_costs,
-            sentinel,
-            unmatched_row_cost,
-            unmatched_column_cost,
-        )?;
-        for (local_row, local_col) in local.pairs {
-            pairs.push((rows[local_row], cols[local_col]));
-        }
-        for local_row in local.unmatched_rows {
-            unmatched_rows.push(rows[local_row]);
-        }
-        for local_col in local.unmatched_columns {
-            unmatched_columns.push(cols[local_col]);
-        }
-    }
-
-    pairs.sort_unstable();
-    unmatched_rows.sort_unstable();
-    unmatched_columns.sort_unstable();
-
-    Ok(Assignment {
-        pairs,
-        unmatched_rows,
-        unmatched_columns,
-    })
-}
-
-/// Solves the dense assignment for one connected component: a set of rows and a
-/// set of columns, some pairs forbidden (non-finite cost), with explicit
-/// unmatched costs. Returns local indices.
-fn solve_dense(
-    costs: &[Vec<f64>],
-    sentinel: f64,
-    unmatched_row_cost: f64,
-    unmatched_column_cost: f64,
-) -> Result<Assignment, NumericError> {
-    let n_rows = costs.len();
-    let n_cols = costs.first().map_or(0, Vec::len);
-    let n = n_rows + n_cols;
-    // 1-indexed (n+1) x (n+1) cost matrix; index 0 is unused padding.
-    let mut a = vec![vec![sentinel; n + 1]; n + 1];
-    for i in 0..n_rows {
-        for j in 0..n_cols {
-            let c = costs[i][j];
-            a[i + 1][j + 1] = if c.is_finite() { c } else { sentinel };
-        }
-    }
-    for i in 0..n_rows {
-        a[i + 1][n_cols + 1 + i] = unmatched_row_cost;
-    }
-    for j in 0..n_cols {
-        a[n_rows + 1 + j][j + 1] = unmatched_column_cost;
-    }
-    // Dummy rows (unmatched columns) and dummy columns (unmatched rows) may
-    // pair with each other at zero cost: when real row `i` is matched to real
-    // column `j`, row `i`'s dummy column and column `j`'s dummy row are freed
-    // and must absorb each other.
-    for i in 0..n_cols {
-        for j in 0..n_rows {
-            a[n_rows + 1 + i][n_cols + 1 + j] = 0.0;
-        }
-    }
-
-    let assignment = hungarian_square(&a, n)?;
-
-    let mut pairs = Vec::new();
-    let mut row_matched = vec![false; n_rows];
-    let mut col_matched = vec![false; n_cols];
-    // `assignment[j]` is the 1-indexed row assigned to 1-indexed column j.
-    for j in 1..=n_cols {
-        let row = assignment[j];
-        if row >= 1 && row <= n_rows {
-            pairs.push((row - 1, j - 1));
-            row_matched[row - 1] = true;
-            col_matched[j - 1] = true;
-        }
+        heap.clear();
     }
 
     Ok(Assignment {
-        pairs,
-        unmatched_rows: (0..n_rows).filter(|&i| !row_matched[i]).collect(),
-        unmatched_columns: (0..n_cols).filter(|&j| !col_matched[j]).collect(),
+        pairs: (0..n_rows)
+            .filter_map(|i| column_of[i].map(|j| (i, j)))
+            .collect(),
+        unmatched_rows: (0..n_rows).filter(|&i| column_of[i].is_none()).collect(),
+        unmatched_columns: (0..n_cols).filter(|&j| row_of[j].is_none()).collect(),
     })
 }
 
-/// Disjoint-set forest with path halving and union by rank.
-struct UnionFind {
-    parent: Vec<usize>,
-    rank: Vec<u8>,
+/// A column and the length of a way to it; the shortest comes first.
+struct Candidate {
+    distance: f64,
+    column: usize,
 }
 
-impl UnionFind {
-    fn new(n: usize) -> Self {
-        UnionFind {
-            parent: (0..n).collect(),
-            rank: vec![0; n],
-        }
-    }
-
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        let (mut ra, mut rb) = (self.find(a), self.find(b));
-        if ra == rb {
-            return;
-        }
-        if self.rank[ra] < self.rank[rb] {
-            core::mem::swap(&mut ra, &mut rb);
-        }
-        self.parent[rb] = ra;
-        if self.rank[ra] == self.rank[rb] {
-            self.rank[ra] += 1;
-        }
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .distance
+            .total_cmp(&self.distance)
+            .then(other.column.cmp(&self.column))
     }
 }
 
-/// Hungarian algorithm on a complete square matrix.
-///
-/// `a` must be `(n+1) x (n+1)` with 1-indexed rows/columns; `a[0][*]` and
-/// `a[*][0]` are ignored. Returns `assignment[col] = row` (1-indexed) for each
-/// column `1..=n`. All entries must be finite.
-fn hungarian_square(a: &[Vec<f64>], n: usize) -> Result<Vec<usize>, NumericError> {
-    if n == 0 {
-        return Ok(vec![0; 1]);
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
-    let inf = f64::INFINITY;
-    let mut u = vec![0.0_f64; n + 1];
-    let mut v = vec![0.0_f64; n + 1];
-    let mut p = vec![0_usize; n + 1];
-    let mut way = vec![0_usize; n + 1];
-
-    for i in 1..=n {
-        p[0] = i;
-        let mut j0 = 0_usize;
-        let mut minv = vec![inf; n + 1];
-        let mut used = vec![false; n + 1];
-        loop {
-            used[j0] = true;
-            let i0 = p[j0];
-            let mut delta = inf;
-            let mut j1 = 0_usize;
-            for j in 1..=n {
-                if used[j] {
-                    continue;
-                }
-                let cur = a[i0][j] - u[i0] - v[j];
-                if cur < minv[j] {
-                    minv[j] = cur;
-                    way[j] = j0;
-                }
-                if minv[j] < delta {
-                    delta = minv[j];
-                    j1 = j;
-                }
-            }
-            if !delta.is_finite() {
-                return Err(NumericError::AssignmentFailed);
-            }
-            for j in 0..=n {
-                if used[j] {
-                    u[p[j]] += delta;
-                    v[j] -= delta;
-                } else {
-                    minv[j] -= delta;
-                }
-            }
-            j0 = j1;
-            if p[j0] == 0 {
-                break;
-            }
-        }
-        loop {
-            let j1 = way[j0];
-            p[j0] = p[j1];
-            j0 = j1;
-            if j0 == 0 {
-                break;
-            }
-        }
-    }
-
-    Ok(p)
 }
+
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Candidate {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plain `O(n^3)` algorithm on a padded matrix, to compare with.
+    fn solve_dense(
+        costs: &[Vec<f64>],
+        sentinel: f64,
+        unmatched_row_cost: f64,
+        unmatched_column_cost: f64,
+    ) -> Result<Assignment, NumericError> {
+        let n_rows = costs.len();
+        let n_cols = costs.first().map_or(0, Vec::len);
+        let n = n_rows + n_cols;
+        // 1-indexed (n+1) x (n+1) cost matrix; index 0 is unused padding.
+        let mut a = vec![vec![sentinel; n + 1]; n + 1];
+        for i in 0..n_rows {
+            for j in 0..n_cols {
+                let c = costs[i][j];
+                a[i + 1][j + 1] = if c.is_finite() { c } else { sentinel };
+            }
+        }
+        for i in 0..n_rows {
+            a[i + 1][n_cols + 1 + i] = unmatched_row_cost;
+        }
+        for j in 0..n_cols {
+            a[n_rows + 1 + j][j + 1] = unmatched_column_cost;
+        }
+        // Dummy rows (unmatched columns) and dummy columns (unmatched rows) may
+        // pair with each other at zero cost: when real row `i` is matched to real
+        // column `j`, row `i`'s dummy column and column `j`'s dummy row are freed
+        // and must absorb each other.
+        for i in 0..n_cols {
+            for j in 0..n_rows {
+                a[n_rows + 1 + i][n_cols + 1 + j] = 0.0;
+            }
+        }
+
+        let assignment = hungarian_square(&a, n)?;
+
+        let mut pairs = Vec::new();
+        let mut row_matched = vec![false; n_rows];
+        let mut col_matched = vec![false; n_cols];
+        // `assignment[j]` is the 1-indexed row assigned to 1-indexed column j.
+        for j in 1..=n_cols {
+            let row = assignment[j];
+            if row >= 1 && row <= n_rows {
+                pairs.push((row - 1, j - 1));
+                row_matched[row - 1] = true;
+                col_matched[j - 1] = true;
+            }
+        }
+
+        Ok(Assignment {
+            pairs,
+            unmatched_rows: (0..n_rows).filter(|&i| !row_matched[i]).collect(),
+            unmatched_columns: (0..n_cols).filter(|&j| !col_matched[j]).collect(),
+        })
+    }
+
+    /// Hungarian algorithm on a complete square matrix.
+    ///
+    /// `a` must be `(n+1) x (n+1)` with 1-indexed rows/columns; `a[0][*]` and
+    /// `a[*][0]` are ignored. Returns `assignment[col] = row` (1-indexed) for each
+    /// column `1..=n`. All entries must be finite.
+    fn hungarian_square(a: &[Vec<f64>], n: usize) -> Result<Vec<usize>, NumericError> {
+        if n == 0 {
+            return Ok(vec![0; 1]);
+        }
+        let inf = f64::INFINITY;
+        let mut u = vec![0.0_f64; n + 1];
+        let mut v = vec![0.0_f64; n + 1];
+        let mut p = vec![0_usize; n + 1];
+        let mut way = vec![0_usize; n + 1];
+
+        for i in 1..=n {
+            p[0] = i;
+            let mut j0 = 0_usize;
+            let mut minv = vec![inf; n + 1];
+            let mut used = vec![false; n + 1];
+            loop {
+                used[j0] = true;
+                let i0 = p[j0];
+                let mut delta = inf;
+                let mut j1 = 0_usize;
+                for j in 1..=n {
+                    if used[j] {
+                        continue;
+                    }
+                    let cur = a[i0][j] - u[i0] - v[j];
+                    if cur < minv[j] {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    if minv[j] < delta {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+                if !delta.is_finite() {
+                    return Err(NumericError::AssignmentFailed);
+                }
+                for j in 0..=n {
+                    if used[j] {
+                        u[p[j]] += delta;
+                        v[j] -= delta;
+                    } else {
+                        minv[j] -= delta;
+                    }
+                }
+                j0 = j1;
+                if p[j0] == 0 {
+                    break;
+                }
+            }
+            loop {
+                let j1 = way[j0];
+                p[j0] = p[j1];
+                j0 = j1;
+                if j0 == 0 {
+                    break;
+                }
+            }
+        }
+
+        Ok(p)
+    }
 
     fn total_cost(costs: &[Vec<f64>], assignment: &Assignment) -> f64 {
         assignment.pairs.iter().map(|&(i, j)| costs[i][j]).sum()
@@ -509,5 +518,53 @@ mod tests {
         let first = linear_assignment(&costs, 2, 10.0, 10.0).unwrap();
         let second = linear_assignment(&costs, 2, 10.0, 10.0).unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn of_equal_costs_the_first_row_keeps_its_column() {
+        // 15.99 and the unmatched 16.0 do not add up exactly.
+        let costs = vec![vec![15.99]; 5];
+        let result = linear_assignment(&costs, 1, 16.0, 0.0).unwrap();
+        assert_eq!(result.pairs, vec![(0, 0)]);
+        // A place that is as cheap as none is not taken.
+        let result = linear_assignment(&[vec![16.0]], 1, 16.0, 0.0).unwrap();
+        assert!(result.pairs.is_empty());
+    }
+
+    #[test]
+    fn same_as_the_dense_algorithm() {
+        let mut state: u64 = 7;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as f64) / ((1u64 << 31) as f64)
+        };
+        for round in 0..400 {
+            let (rows, columns) = (1 + (next() * 30.0) as usize, 1 + (next() * 30.0) as usize);
+            let allowed = [0.05, 0.2, 0.6, 1.0][round % 4];
+            let (row_cost, column_cost) = (next() * 12.0, next() * 4.0 * (round % 3) as f64);
+            // Also negative costs; no two sums are equal, so there is one answer.
+            let costs: Vec<Vec<f64>> = (0..rows)
+                .map(|_| {
+                    (0..columns)
+                        .map(|_| {
+                            if next() < allowed {
+                                next() * 15.0 - 2.0
+                            } else {
+                                f64::INFINITY
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let sparse = linear_assignment(&costs, columns, row_cost, column_cost).unwrap();
+            let dense = solve_dense(&costs, 1e9, row_cost, column_cost).unwrap();
+            let mut pairs = dense.pairs.clone();
+            pairs.sort_unstable();
+            assert_eq!(sparse.pairs, pairs, "round {round}");
+            assert_eq!(sparse.unmatched_rows, dense.unmatched_rows);
+            assert_eq!(sparse.unmatched_columns, dense.unmatched_columns);
+        }
     }
 }

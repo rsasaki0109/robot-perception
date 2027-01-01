@@ -428,6 +428,21 @@ def test_strange_detections_cost_nothing_but_themselves():
     assert "detections_rejected" in messages and "could not be used" in messages, scene.messages()
 
 
+def test_of_too_many_detections_the_best_are_used():
+    def crowd(message):
+        for k in range(300):
+            detection = copy.deepcopy(message.detections[0])
+            detection.bbox.center.position.x, detection.bbox.center.position.y = 20.0 + k % 20, 20.0 + k // 20
+            detection.results[0].hypothesis.score = 0.3
+            message.detections.insert(0, detection)
+
+    scene = run_scene(Parameter("max_detections", value=50), changes={scan: crowd for scan in range(10, 20)})
+    assert len(scene.tracks) >= 37, len(scene.tracks)
+    assert ids(scene.tracks[8]) <= ids(scene.tracks[-1])
+    warnings = [m for level, m in scene.messages() if level == DiagnosticStatus.WARN]
+    assert any("detections left out: more than 50 at once" in m for m in warnings), scene.messages()
+
+
 def test_late_poses_are_corrected_and_the_correction_is_published():
     # The robot stands and turns left and right; TF is 0.15 s late. Stamps run
     # four times as fast as the clock, as the delay takes 20 s to find.

@@ -116,6 +116,10 @@ class Camera:
             self.fx, self.fy, self.cx, self.cy = k[0], k[4], k[2], k[5]
         if not (self.fx > 0.0 and self.fy > 0.0 and self.width > 0 and self.height > 0):
             raise ValueError("camera_info is not calibrated")
+        if not all(math.isfinite(v) for v in (*k, *p, *r, *info.d)):
+            raise ValueError("camera_info has values that are not numbers")
+        if rectified and any(r) and any(abs(math.hypot(*row) - 1.0) > 0.01 for row in (r[:3], r[3:6], r[6:])):
+            raise ValueError("R in camera_info is not a rotation")
         # Turns a direction of the rectified camera into one of the raw camera.
         self.rotation = ([[r[0], r[3], r[6]], [r[1], r[4], r[7]], [r[2], r[5], r[8]]] if rectified and any(r)
                          else [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
@@ -125,6 +129,12 @@ class Camera:
             raise ValueError(f"unknown distortion model {info.distortion_model!r}: run the detector on the rectified image")
         self.d += [0.0] * (8 - len(self.d))
         self.distorted = any(self.d)
+        # The camera is kept once it is known: values that cannot be right would stay.
+        middle = self.undistort(self.width / 2, self.height / 2)
+        if not (all(0.01 < f / self.width < 1000.0 for f in (self.fx, self.fy))
+                and all(abs(at - size / 2) < 10.0 * size
+                        for at, size in ((self.cx, self.width), (self.cy, self.height), (middle[0], self.width), (middle[1], self.height)))):
+            raise ValueError("camera_info has impossible values")
 
     def distort(self, x, y):
         """Where the lens puts the direction (x, y, 1)."""
