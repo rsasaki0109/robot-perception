@@ -464,6 +464,8 @@ The node publishes one `diagnostic_msgs/DiagnosticStatus` at 1 Hz, named
   values have the latest latency, scan gap, NIS and [detection gaps](#gaps-in-the-detections)
   and the summed event counts.
 - "engine process not running" and, once, "engine exited with code X" → ERROR.
+- "tracks not published: ..." → ERROR: something unexpected went wrong in the node with a frame, and the log has the details. It leaves out that frame and goes on, with the same ids. If nothing can be published
+  for more than 3 s, the node ends, and the launch file starts it again: in 5 simulated runs, tracks came back 4.8 to 5.2 s after the last ones. Until then the robot stands with the Nav2 layer.
 - "no detections for X s" → ERROR, after `input_timeout`.
 - "no transform to odom: N scans dropped" → ERROR: TF did not know the frame or
   the time of the detections within `tf_timeout`. The time runs from when the node got

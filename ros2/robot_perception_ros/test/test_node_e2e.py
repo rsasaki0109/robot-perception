@@ -259,6 +259,28 @@ def test_a_crashed_engine_is_restarted_with_new_ids():
     assert any("engine" in m for m in errors), scene.messages()
 
 
+@pytest.mark.parametrize("failing", [{20}, set(range(20, 30))])
+def test_tracks_that_cannot_be_published_cost_only_their_scan(monkeypatch, failing):
+    """An error in the thread that reads the engine must not end it: nothing else brings the tracks back."""
+    publish, count = TrackerNode.publish, [0]
+
+    def broken(self, frame):
+        count[0] += 1
+        if count[0] in failing:
+            raise RuntimeError("something unexpected")
+        publish(self, frame)
+
+    monkeypatch.setattr(TrackerNode, "publish", broken)
+    scene = run_scene(scans=45)
+    assert len(scene.tracks) >= 42 - len(failing)
+    assert ids(scene.tracks[15]) == ids(scene.tracks[-1]) and len(ids(scene.tracks[-1])) == 2
+    last = scene.tracks[-1].header.stamp
+    assert abs(last.sec + 1e-9 * last.nanosec - scene.t0.nanoseconds * 1e-9 - 4.48) < 0.15
+    errors = [m for level, m in scene.messages() if level == DiagnosticStatus.ERROR]
+    assert any("something unexpected" in m for m in errors), scene.messages()
+    assert not any("engine" in m for m in errors), "it goes on"
+
+
 def test_a_hanging_engine_is_restarted():
     # Stopped for good, with so much waiting that writing to it blocks.
     def crowd(message):

@@ -79,8 +79,8 @@ def test_an_error_of_a_running_node_is_raised():
     assert run(lambda: Node("works"), lambda node: 3) == 3
 
 
-@pytest.mark.parametrize("running, shutting_down, quiet", [(True, False, False), (False, False, True), (True, True, True)])
-def test_tracks_that_come_while_the_tracker_ends(running, shutting_down, quiet):
+@pytest.mark.parametrize("running, shutting_down", [(False, False), (True, True)])
+def test_tracks_that_come_while_the_tracker_ends(running, shutting_down):
     from robot_perception_ros.tracker_node import TrackerNode
 
     lines = []
@@ -89,13 +89,25 @@ def test_tracks_that_come_while_the_tracker_ends(running, shutting_down, quiet):
         lines.append(line)
         raise RuntimeError("publisher's context is invalid")
 
-    node = SimpleNamespace(backlog=mock.Mock(), handle_output=publish, context=SimpleNamespace(ok=lambda: running),
-                           shutting_down=shutting_down, engine_failures=0, health=mock.Mock(), restart_engine=False,
-                           get_logger=mock.Mock())
-    engine = SimpleNamespace(stdout=["1", "2"], wait=lambda: 0)
-    if quiet:
-        TrackerNode.read_engine(node, engine)
-        assert lines == ["1", "2"], "else the engine could not end"
-    else:
-        with pytest.raises(RuntimeError):
-            TrackerNode.read_engine(node, engine)
+    node = mock.Mock(handle_output=publish, shutting_down=shutting_down, engine_failures=0, restart_engine=False)
+    node.context.ok = lambda: running
+    TrackerNode.read_engine(node, SimpleNamespace(stdout=["1", "2"], wait=lambda: 0))
+    assert lines == ["1", "2"], "else the engine could not end"
+    assert not node.output_failed.called, "no error"
+
+
+def test_the_tracker_ends_when_it_can_publish_nothing_any_more():
+    """Then the launch file starts it again."""
+    from robot_perception_ros.tracker_node import TrackerNode
+
+    def fail(times, failing=None):
+        node = mock.Mock(failing=failing, gave_up=None, GIVE_UP_S=TrackerNode.GIVE_UP_S, GIVE_UP=TrackerNode.GIVE_UP)
+        for now in times:
+            TrackerNode.output_failed(node, ValueError("broken"), now)
+        return node
+
+    assert fail([0.1 * k for k in range(30)]).gave_up is None, "not for long enough"
+    assert fail([0.0, 60.0]).gave_up is None, "a detector that hardly sends anything"
+    node = fail([0.1 * k for k in range(40)])
+    with pytest.raises(RuntimeError, match="no tracks"):
+        TrackerNode.supervise_engine(node)
