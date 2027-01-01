@@ -422,8 +422,8 @@ def main():
         parser.error("--cloud needs --sensor lidar")
     if (args.layers != "tracks" or args.things or args.open) and not args.cloud:
         parser.error("--layers, --things and --open need --cloud")
-    if args.people and (args.network or args.cover is not None):
-        parser.error("--people goes without --cover and --network")
+    if args.people and args.cover is not None:
+        parser.error("--people goes without --cover")
     half = args.width / 2
     if args.cover is not None and args.sensor != "lidar" and not (args.network and 0 <= args.cover < len(args.yaws)):
         parser.error("--cover needs --network and the number of a camera, or --sensor lidar")
@@ -470,7 +470,7 @@ def main():
     detector = Detector(DETECTORS[args.detector][0], [name for name, _ in sensors]) if args.detector else None
     misses = {}
     # With --network: boxes by camera and time stamp, until the real detector has done that image.
-    undone, photos, times = {}, [], {"boxes": [], "tracks": [], "commands": []}
+    undone, looked, photos, times = {}, {}, [], {"boxes": [], "looks": [], "tracks": [], "commands": []}
     if args.network:
         import numpy as np
         from PIL import Image as Photo
@@ -490,6 +490,10 @@ def main():
             if array:
                 detections[name].publish(array)
                 times["boxes"].append(age(stamp))
+                now = time.monotonic()
+                if name in looked:
+                    times["looks"].append(now - looked[name])
+                looked[name] = now
 
         for name, _ in sensors:
             node.create_subscription(Detection2DArray, f"load/{name}detections", lambda m, name=name: done(m, name), 10)
@@ -875,7 +879,7 @@ def main():
                                          "detector": args.detector, "times": times, "runs": runs}))
     print(f"{args.sensor}{f' with {args.detector}' if args.detector else ''}, {distro}\n{summary(runs)}\n"
           "ms, median / 95 % / largest: "
-          f"boxes {spread(times['boxes'])} old, tracks {spread(times['tracks'])} old, commands {spread(times['commands'])} apart",
+          f"boxes {spread(times['boxes'])} old and from each camera {spread(times['looks'])} apart, tracks {spread(times['tracks'])} old, commands {spread(times['commands'])} apart",
           flush=True)
     os._exit(0)  # rclpy's threads do not matter any more
 
