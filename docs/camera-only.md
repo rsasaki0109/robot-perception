@@ -623,15 +623,16 @@ Simulated drive at up to 0.8 m/s with the real detector (`yolox_tiny`), tracker 
 
 **Three cameras all around and a slow detector**, everything on the same few cores of a 2.8 GHz Xeon, before and after the detector node went on taking images while the network runs. For each row 12 runs with a cover, and 18 among 6 people without one (`--yaws 0 120 -120 --view 120`):
 
-| Network, its threads | Cores | Stood after | On the way until then | Stops without a cover, 18 runs | One camera's results apart, median |
-| --- | --- | --- | --- | --- | --- |
-| `yolox_tiny`, 2 | 2 | 2.0 to 2.3 s, now **1.5 to 2.1 s** | 1.2 to 1.5 m, now 0.9 to 1.5 m | 2, now **0** | 0.27 to 0.38 s, now 0.36 to 0.41 s |
-| `yolox_tiny`, 1 | 1 | 2.6 to 3.2 s, now **2.0 to 2.9 s** | 1.7 to 2.4 m, now 1.1 to 2.0 m | 8, now **7** | 0.41 to 0.54 s, now 0.48 to 0.57 s |
-| `yolox_s`, 2 | 2 | 2.3 to 4.1 s, now **1.6 to 2.4 s** | 1.7 to 2.8 m, now 1.0 to 1.6 m | 1, now **0** | 0.70 to 0.76 s, now 0.93 to 1.27 s |
-| `yolox_s`, 2 | 3 | 2.8 to 3.5 s, now **1.9 to 2.3 s** | 1.6 to 2.6 m, now 1.1 to 1.7 m | 0, now **0** | 0.61 to 0.82 s, now 0.82 to 0.87 s |
+| Network, its threads | Cores | Stood after | On the way until then | Stops without a cover, 18 runs |
+| --- | --- | --- | --- | --- |
+| `yolox_tiny`, 2 | 2 | 2.0 to 2.3 s, now **1.5 to 2.1 s** | 1.2 to 1.5 m, now 0.9 to 1.5 m | 2, now **0** |
+| `yolox_tiny`, 1 | 1 | 2.6 to 3.2 s, now **2.0 to 2.9 s** | 1.7 to 2.4 m, now 1.1 to 2.0 m | 8, now **7** |
+| `yolox_s`, 2 | 2 | 2.3 to 4.1 s, now **1.6 to 2.4 s** | 1.7 to 2.8 m, now 1.0 to 1.6 m | 1, now **0** |
+| `yolox_s`, 2 | 3 | 2.8 to 3.5 s, now **1.9 to 2.3 s** | 1.6 to 2.6 m, now 1.1 to 1.7 m | 0, now **0** |
 
 - **Use `stop_when_blind` with three cameras on two cores or more.** On one core so many images of 1 MB get lost on the way that nothing comes from a camera for more than a second. The robot then stops for a moment without a fault.
-- **It costs looks**: the network gives way to the images, so each camera gets fewer, most of all with `yolox_s` on two cores. Prefer `yolox_tiny` there, and set `max_age` [as the tracker says](../ros2/robot_perception_nav2#with-a-slow-detector). Without `stop_when_blind` the network comes first, as before.
+- **It hardly costs looks.** Measured in turn with the version before, 4 times 4 runs each on two cores: with `yolox_s`, results of one camera came every 0.72 to 0.99 s instead of every 0.67 to 0.83 s (median), a tenth more on average; with `yolox_tiny` every 0.21 to 0.26 s as before.
+  There were no stops without a fault, before 2. Without `stop_when_blind` the network comes first, as before.
 - One run on one core is left out of "stood after": the robot already stood 0.8 s after the cover, for a stop that had begun without it. In the 48 runs with a cover there were 5 such stops before, now 1 (`yolox_s` on two cores).
 
 What to know with any number of cameras:
