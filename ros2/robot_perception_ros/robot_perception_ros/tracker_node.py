@@ -39,6 +39,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 from collections import deque
 
 from derived_object_msgs.msg import ObjectWithCovarianceArray
@@ -67,6 +68,7 @@ def ns_to_stamp(ns):
 class TrackerNode(Node):
     MAX_WAITING = 50  # arrays in the subscription; more in one pause are lost without being counted
     MAX_ARRIVED = 3  # of those the newest that are used, unless `max_backlog` is 0
+    GIVE_UP_S, GIVE_UP = 3.0, 5  # without any tracks that could be published, and with so many that could not, the node ends
 
     def __init__(self, **kwargs):
         super().__init__("robot_perception_node", **kwargs)
@@ -208,6 +210,7 @@ class TrackerNode(Node):
         self.shutting_down = False
         self.engine_failures = 0
         self.restart_at = None
+        self.failing, self.gave_up = None, None  # (since when no tracks could be published, how many frames); the last error
         self.health = convert.HealthSummary()
         # Since the last /diagnostics: arrays without a transform, detections
         # with a NaN or infinity.
@@ -236,6 +239,8 @@ class TrackerNode(Node):
 
     def supervise_engine(self):
         """Restarts the engine once its back-off delay has passed."""
+        if self.gave_up is not None:
+            raise RuntimeError(f"no tracks could be published for more than {self.GIVE_UP_S:.0f} s") from self.gave_up
         if self.restart_at is None or self.shutting_down:
             return
         if self.get_clock().now() < self.restart_at:
@@ -511,19 +516,32 @@ class TrackerNode(Node):
                 text = f"no tracks are published: people around {direction:.0f} deg were lost at once, is the LiDAR covered?"
                 self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
                 self.get_logger().error(text, throttle_duration_sec=5.0)
+            self.failing = None
             stamp_ns = frame["timestamp_ns"]
             self.backlog.published(stamp_ns, time.monotonic(),
                                    (self.get_clock().now().nanoseconds - stamp_ns) * 1e-9)
+
+    def output_failed(self, error, now):
+        """A frame whose tracks could not be published is left out. If no other gets through, the node ends, so that the
+        launch file starts it again."""
+        self.backlog.clear()  # nothing waits for this one
+        text = f"tracks not published: {type(error).__name__}: {error}"
+        self.health.add_problem(convert.DIAGNOSTIC_ERROR, text)
+        self.get_logger().error(f"{text}\n{traceback.format_exc()}", throttle_duration_sec=5.0)
+        since, count = self.failing or (now, 0)
+        self.failing = since, count + 1
+        if now - since > self.GIVE_UP_S and count >= self.GIVE_UP:
+            self.gave_up = error  # raised where it ends the node
 
     def read_engine(self, engine):
         for line in engine.stdout:
             self.backlog.output(True, time.monotonic())
             try:
                 self.handle_output(line)
-            except Exception:
-                # Told to end meanwhile, which is no error. Goes on reading, or the engine could not end.
-                if self.context.ok() and not self.shutting_down:
-                    raise
+            except Exception as error:
+                # Goes on reading in any case: without this thread there are no tracks any more, and the engine cannot end.
+                if self.context.ok() and not self.shutting_down:  # else told to end meanwhile, which is no error
+                    self.output_failed(error, time.monotonic())
             self.backlog.output(False, time.monotonic())
         code = engine.wait()
         if self.shutting_down:

@@ -314,7 +314,8 @@ class HealthSummary:
 
     def add_problem(self, level, text):
         with self.lock:
-            self.problems.append((level, text))
+            if (level, text) not in self.problems:
+                self.problems.append((level, text))
 
     def take(self):
         """(health, problems) since the last call; without a new frame, the
