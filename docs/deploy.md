@@ -128,6 +128,7 @@ global_costmap:
   otherwise people who walked by may stay in the costmap in open places, and the robot stands before them.
 - `max_age`: when no tracks are younger than this, the robot stops. 0.5 s is right for a LiDAR at 10 Hz. For the detector that is included, its log says how long an image takes:
   [2 x that x the number of cameras + 0.2 s](../ros2/robot_perception_nav2#with-a-slow-detector), at least 0.5 s.
+- **Three cameras** and the included detector: two cores of a PC are enough [with `yolox_tiny`](camera-only.md#on-the-same-cores) for a simulated robot with Nav2. Measure the time per image on your own computer.
 - **Many people:** the robot rather waits than drives at somebody. In simulation it drove 8 m within 40 s [in most runs](../ros2/robot_perception_nav2#among-several-people):
 
   | | nobody makes way for it | all do |

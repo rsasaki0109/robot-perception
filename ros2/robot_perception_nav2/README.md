@@ -128,7 +128,7 @@ nothing is broken: Nav2 waits for the costmap, "Control loop missed its desired 
 
 `max_age` = 2 x (time per image) x (number of cameras) + 0.2 s, but at least 0.5 s,
 
-for example 0.8 for two cameras and 110 to 150 ms. [Measured](../../docs/camera-only.md#driving-with-nav2). The price: when the tracks really stop, the robot stops
+for example 0.8 for two cameras and 110 to 150 ms, or 0.9 for three and 110 ms. [Measured](../../docs/camera-only.md#driving-with-nav2). The price: when the tracks really stop, the robot stops
 that much later, at 0.8 m/s about 0.25 m for 0.3 s.
 
 ### When Nav2 recovers

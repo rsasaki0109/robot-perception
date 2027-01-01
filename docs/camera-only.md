@@ -522,7 +522,25 @@ To try your own settings, `scripts/nav2/drive.py` has `--layer`; compare at leas
 - Of the 84 runs, those with `nice` included, one was under 0.5 m (0.46 m; the robot stood). Six runs each are too few to compare distances.
 - The cores are those of a 2.1 GHz Xeon. A Raspberry Pi or a Jetson is slower: go by the time per image in the detector's log.
 
-`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras, `--detector yolox_s`, and `--network yolox_s.onnx --images DIR --cpus 2` to run it for real).
+**Three cameras all around**, 120 degrees each, among 6 people, on another machine: a 2.8 GHz Xeon that needed twice as long for an image. 18 runs for each row, in 3 measurements in turn:
+
+| Network, its threads | Cores | Time per image | `max_age` | tracks old, median / 95 % | one camera's results apart, median / longest | late |
+| --- | --- | --- | --- | --- | --- | --- |
+| `yolox_tiny`, 1 | 1 | 103 to 121 ms | 0.5 | 218 / 369 ms | 388 ms / 1.9 s | 24, 25, 80 |
+| `yolox_tiny`, 1 | 1 | 102 to 232 ms | 0.9 | 235 / 396 ms | 407 ms / 1.4 s | 0, 0, 6 |
+| `yolox_tiny`, 2 | 2 | 54 to 55 ms | 0.5 | 140 / 229 ms | 200 ms / 1.1 s | 0, 0, 0 |
+| `yolox_s`, 2 | 2 | 155 to 196 ms | 0.8 | 285 / 458 ms | 590 ms / 1.0 s | 2, 0, 6 |
+| `yolox_s`, 2 | 2 | 158 to 190 ms | 1.3 | 279 / 457 ms | 582 ms / 1.2 s | 0, 0, 0 |
+| `yolox_s`, 2 | 3 | 150 to 178 ms | 1.3 | 238 / 399 ms | 473 ms / 1.8 s | 0, 0, 0 |
+
+- **Three cameras work on two cores.** `yolox_tiny` needs no other setting there. For one core, and for `yolox_s`, set `max_age` by [the rule](../ros2/robot_perception_nav2#with-a-slow-detector): here about 0.9 and 1.3 s. The 6 late loops with 0.9 came
+  when something else slowed the machine down to 232 ms per image.
+- **Prefer `yolox_tiny` with two cores.** `yolox_s` looks at each camera only about twice a second, and with 1.3 s the robot notices 0.8 s later than with the default when the tracks stop: 0.64 m at 0.8 m/s.
+- **The cameras take turns now.** Before, the detector node looked at whatever image came first, and one of two or three cameras could get up to 1.4 times as many looks as another, or more. In the same runs with the version before,
+  a camera waited up to 3.1 instead of 1.2 s for `yolox_s` on 2 cores, and Nav2 was late 53, 12 and 40 times instead of 2, 0 and 6 with 0.8 s. With `yolox_tiny` on one core and 0.5 s, turns did not help: 17, 29 and 56 times.
+- The robot drove towards 4 people closer than 0.5 m in the 72 runs of the first, second, fourth and fifth row, before the change in 8. That is too few to tell them apart.
+
+`scripts/nav2/drive.py` repeats this (`--yaws 40 -40` for two cameras, `--yaws 0 120 -120 --view 120 --people 6` for three, `--detector yolox_s`, and `--network yolox_s.onnx --images DIR --cpus 2` to run it for real).
 
 ## Several cameras
 
