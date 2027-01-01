@@ -59,6 +59,8 @@ class ApproachNode(Node):
 
     def on_tracks(self, message):
         now = self.get_clock().now()
+        if message.header.stamp.sec < 0:
+            return  # `Time` raises an error
         age = (now - Time.from_msg(message.header.stamp, clock_type=now.clock_type)).nanoseconds * 1e-9
         if abs(age) > self.max_age:
             return

@@ -52,13 +52,16 @@ def test_images_that_cannot_be_read():
         images.rgb(short)
 
 
-def test_compressed_image():
+def test_compressed_image(monkeypatch):
     pillow = pytest.importorskip("PIL.Image")
     data = io.BytesIO()
     pillow.fromarray(np.full((4, 6, 3), (200, 10, 30), np.uint8)).save(data, "PNG")
     assert images.rgb_of_file(data.getvalue())[0, 0].tolist() == [200, 10, 30]
     with pytest.raises(ValueError, match="readable"):
         images.rgb_of_file(b"no image")
+    monkeypatch.setattr(pillow, "MAX_IMAGE_PIXELS", 10)  # more than twice as many are an error of its own
+    with pytest.raises(ValueError, match="readable"):
+        images.rgb_of_file(data.getvalue())
 
 
 def test_the_tracker_node_reads_the_boxes():

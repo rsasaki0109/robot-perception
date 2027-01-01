@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nalgebra::{Matrix3, Vector2, Vector3};
-use robot_perception_core::math::validate_covariance;
+use robot_perception_core::tracker::validate_detection;
 use robot_perception_core::{
     BBox2D, BatchReport3D, Cartesian3DTracker, Cartesian3DTrackerConfig, ClassLabel, ClassPrior,
     FrameId, ObservationAssociation, ObservationBatch3D, ObservationOutcome, Position3DObservation,
@@ -1159,9 +1159,7 @@ impl CameraAssistedLidarEngine {
         // One invalid detection must not cost the whole scan. If all of them
         // are, the tracker rejects the batch below.
         let valid = |d: &LidarDetection| {
-            d.position.iter().all(|v| v.is_finite())
-                && d.velocity.is_none_or(|v| v.iter().all(|x| x.is_finite()))
-                && validate_covariance(&d.covariance, "detection covariance").is_ok()
+            validate_detection(&d.position, d.velocity.as_ref(), &d.covariance).is_ok()
         };
         let valid_count = batch.detections.iter().filter(|d| valid(d)).count();
         let rejected = batch.detections.len() - valid_count;

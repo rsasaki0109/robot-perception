@@ -127,6 +127,9 @@ def test_the_node():
                 tracks.publish(message)
                 spin(0.1)
 
+        broken = ObjectWithCovarianceArray()
+        broken.header.stamp.sec = -5  # no time in ROS
+        tracks.publish(broken)
         drive(1.0, False)
         assert not any(warnings) and not details[-1].status
         details.clear()

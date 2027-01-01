@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 
-use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector3};
+use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector2, Vector3};
 
 use super::identity_risk::{pair_change_probabilities, IdentityRisk};
 use crate::assignment::{linear_assignment, Assignment};
@@ -895,6 +895,35 @@ pub struct Cartesian3DTracker {
     noise_log_scale: BTreeMap<SensorId, [f64; 2]>,
 }
 
+/// Coordinates (m) and velocities (m/s) beyond this are no measurement: it is more than any map projection or ECEF needs, and
+/// with much larger ones the sums over all tracks overflow.
+const MAX_MAGNITUDE: f64 = 1e8;
+
+/// Whether a detection can be used: finite, of a possible size, and with a
+/// positive definite covariance.
+pub fn validate_detection(
+    position: &Vector3<f64>,
+    velocity: Option<&Vector2<f64>>,
+    covariance: &Matrix3<f64>,
+) -> Result<(), TrackerError> {
+    for (values, context) in [
+        (Some(position.as_slice()), "position3d position"),
+        (velocity.map(|v| v.as_slice()), "position3d velocity"),
+    ] {
+        let values = values.unwrap_or_default();
+        if !values.iter().all(|x| x.is_finite()) {
+            return Err(InputError::NonFiniteValue { context }.into());
+        }
+        if values.iter().any(|x| x.abs() > MAX_MAGNITUDE) {
+            return Err(InputError::InconsistentObservation {
+                reason: "a position or velocity is impossibly large",
+            }
+            .into());
+        }
+    }
+    validate_covariance(covariance, "position3d measurement covariance")
+}
+
 impl Cartesian3DTracker {
     /// Creates a tracker, validating the configuration.
     pub fn new(config: Cartesian3DTrackerConfig) -> Result<Self, TrackerError> {
@@ -1137,19 +1166,11 @@ impl Cartesian3DTracker {
             }
         }
         for observation in &batch.observations {
-            if !observation.position.iter().all(|x| x.is_finite()) {
-                return Err(InputError::NonFiniteValue {
-                    context: "position3d position",
-                }
-                .into());
-            }
-            if matches!(&observation.velocity, Some(v) if !v.iter().all(|x| x.is_finite())) {
-                return Err(InputError::NonFiniteValue {
-                    context: "position3d velocity",
-                }
-                .into());
-            }
-            validate_covariance(&observation.covariance, "position3d measurement covariance")?;
+            validate_detection(
+                &observation.position,
+                observation.velocity.as_ref(),
+                &observation.covariance,
+            )?;
         }
         Ok(())
     }
@@ -2777,9 +2798,11 @@ mod tests {
             .process_batch(&batch(1, 0, 0, vec![observation(0.0, 0.0, 0.0)]))
             .unwrap();
         let before = tracker.snapshots();
-        let bad = batch(1, 1, 100_000_000, vec![observation(f64::NAN, 0.0, 0.0)]);
-        assert!(tracker.process_batch(&bad).is_err());
-        assert_eq!(tracker.snapshots(), before);
+        for x in [f64::NAN, f64::INFINITY, 1e9, -1e308] {
+            let bad = batch(1, 1, 100_000_000, vec![observation(x, 0.0, 0.0)]);
+            assert!(tracker.process_batch(&bad).is_err());
+            assert_eq!(tracker.snapshots(), before);
+        }
     }
 
     #[test]
